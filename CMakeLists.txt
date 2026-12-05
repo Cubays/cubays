@@ -1,0 +1,222 @@
+cmake_minimum_required(VERSION 3.21)
+project(Cubays VERSION 0.9.0 LANGUAGES C CXX)
+
+if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+  message(FATAL_ERROR "Cubays targets Cubase on Windows x64 and must be built with MSVC x64 "
+                      "(Cubase's C++ ABI: MSVC STL, /MD, release iterator layout).")
+endif()
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# Same CRT as Cubase (dynamic ucrt) - std::vector / heap objects cross the boundary.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+# Debug info is /Z7 (below): drop the /Zi CMake puts in its Debug / RelWithDebInfo flags, or cl warns (D9025).
+foreach(cfg DEBUG RELWITHDEBINFO)
+  foreach(lang C CXX)
+    string(REGEX REPLACE "/Z[iI]" "" CMAKE_${lang}_FLAGS_${cfg} "${CMAKE_${lang}_FLAGS_${cfg}}")
+  endforeach()
+endforeach()
+# C/C++ only: rc.exe rejects these switches.
+add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/utf-8> $<$<COMPILE_LANGUAGE:C,CXX>:/W3>
+                    $<$<COMPILE_LANGUAGE:CXX>:/permissive-> $<$<COMPILE_LANGUAGE:C,CXX>:/Z7>)   # debug info in the .obj: no shared vc140.pdb, reproducible PDB GUIDs
+add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _ITERATOR_DEBUG_LEVEL=0
+                        _WIN32_WINNT=0x0A00 WINVER=0x0A00 NTDDI_VERSION=0x0A00000C
+                        _CRT_SECURE_NO_WARNINGS)
+add_link_options(/DEBUG /OPT:REF /OPT:ICF)
+
+set(TP ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+
+# --- VST 3 interface headers (Steinberg, MIT) -----------------------------------
+# The stub and the core use pluginterfaces/ and compile its funknown.cpp. They are not part of the published repository:
+# VST3_PLUGINTERFACES_DIR = a folder that contains pluginterfaces/ (your own copy); empty = third_party/ when it has them
+# (the monorepo), else the pinned commit is fetched from GitHub at configure time (needs git and network once).
+set(VST3_PLUGINTERFACES_DIR "" CACHE PATH "Folder that contains pluginterfaces/ (VST 3 interface headers)")
+if(NOT VST3_PLUGINTERFACES_DIR AND EXISTS "${TP}/pluginterfaces/base/funknown.h")
+  set(VST3_PLUGINTERFACES_DIR "${TP}")
+endif()
+if(NOT VST3_PLUGINTERFACES_DIR)
+  set(VST3_IF_COMMIT 4f547e8e102b47de4a8b8aaf343c73b700786372)   # tag v3.8.1_build_84
+  set(VST3_PLUGINTERFACES_DIR "${CMAKE_CURRENT_BINARY_DIR}/vst3-${VST3_IF_COMMIT}")
+  set(pi "${VST3_PLUGINTERFACES_DIR}/pluginterfaces")
+  if(NOT EXISTS "${pi}/base/funknown.h")
+    find_package(Git REQUIRED)
+    file(REMOVE_RECURSE "${pi}")
+    file(MAKE_DIRECTORY "${pi}")
+    foreach(step "init;-q" "remote;add;origin;https://github.com/steinbergmedia/vst3_pluginterfaces"
+                 "fetch;-q;--depth;1;origin;${VST3_IF_COMMIT}" "-c;advice.detachedHead=false;checkout;-q;FETCH_HEAD")
+      execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${pi}" ${step} RESULT_VARIABLE rc ERROR_VARIABLE err)
+      if(rc)
+        file(REMOVE_RECURSE "${pi}")
+        message(FATAL_ERROR "Could not fetch the VST 3 interface headers (git ${step}: ${err}); "
+                            "set VST3_PLUGINTERFACES_DIR to a folder that contains pluginterfaces/")
+      endif()
+    endforeach()
+  endif()
+endif()
+
+# --- MinHook ---------------------------------------------------------------
+add_library(minhook STATIC
+  ${TP}/minhook/src/buffer.c ${TP}/minhook/src/hook.c ${TP}/minhook/src/trampoline.c
+  ${TP}/minhook/src/hde/hde64.c ${TP}/minhook/src/hde/hde32.c)
+target_include_directories(minhook PUBLIC ${TP}/minhook/include)
+
+# --- miniz (zip install + skin.srf inflate) ----------------------------------
+add_library(miniz STATIC
+  ${TP}/miniz/miniz.c ${TP}/miniz/miniz_tdef.c ${TP}/miniz/miniz_tinfl.c ${TP}/miniz/miniz_zip.c)
+target_include_directories(miniz PUBLIC ${TP}/miniz ${CMAKE_CURRENT_SOURCE_DIR}/loader/third_party_cfg)
+
+# --- SDK (header only) -------------------------------------------------------
+add_library(cubays_sdk INTERFACE)
+target_include_directories(cubays_sdk INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/sdk/include)
+
+# --- Stub: Cubays.dll (Shared Components "Service", rarely changes) --------
+add_library(Cubays SHARED
+  loader/stub/stub.cpp
+  ${VST3_PLUGINTERFACES_DIR}/pluginterfaces/base/funknown.cpp
+  loader/res/version.rc)
+target_include_directories(Cubays PRIVATE loader/src ${TP} ${VST3_PLUGINTERFACES_DIR})
+target_link_libraries(Cubays PRIVATE shell32 ole32 user32)
+# Deterministic output (no timestamps): install.ps1 compares hashes and only asks
+# for admin rights when the stub really changed.
+target_compile_options(Cubays PRIVATE /Brepro)
+target_link_options(Cubays PRIVATE /Brepro /DEBUG:NONE)   # no PDB: its GUID is not reproducible
+
+# --- Core: CubaysCore.dll (%APPDATA%\Cubays\runtime, loaded by the stub) ---
+add_library(CubaysCore SHARED
+  loader/src/core_main.cpp
+  loader/src/runtime.cpp
+  loader/src/log.cpp
+  loader/src/json.cpp
+  loader/src/keycmd.cpp
+  loader/src/keycmd_logic.cpp
+  loader/src/hooks.cpp
+  loader/src/symbols.cpp
+  loader/src/cubase.cpp
+  loader/src/embed.cpp
+  loader/src/childview.cpp
+  loader/src/topbar.cpp
+  loader/src/qc.cpp
+  loader/src/controller.cpp
+  loader/src/zonetab.cpp
+  loader/src/zone_logic.cpp
+  loader/src/zonecheck.cpp
+  loader/src/inspector.cpp
+  loader/src/inspector_logic.cpp
+  loader/src/tabhost.cpp
+  loader/src/canvas.cpp
+  loader/src/tooltip.cpp
+  loader/src/snapshot.cpp
+  loader/src/style.cpp
+  loader/src/model.cpp
+  loader/src/tracks_logic.cpp
+  loader/src/mods.cpp
+  loader/src/modsettings.cpp
+  loader/src/settingtext.cpp
+  loader/src/settings.cpp
+  loader/src/i18n.cpp
+  loader/src/watchdog.cpp
+  loader/src/api.cpp
+  loader/src/manager.cpp
+  loader/src/notice.cpp
+  loader/src/projectdata.cpp
+  loader/src/projectdata_logic.cpp
+  ${VST3_PLUGINTERFACES_DIR}/pluginterfaces/base/funknown.cpp)
+target_include_directories(CubaysCore PRIVATE loader/src loader/ui ${TP} ${VST3_PLUGINTERFACES_DIR})
+target_link_libraries(CubaysCore PRIVATE cubays_sdk minhook miniz
+  d2d1 dwrite dwmapi windowscodecs version shlwapi shell32 comdlg32 ole32 user32 bcrypt)
+
+# --- Settings UI module: runtime\ui\ui.dll, loaded like a mod (hot reload) -------
+# Everything that draws the Settings -> Mods page. Uses only the mod SDK plus the
+# loader-internal table in loader/ui/uiapi.h, so it can be rebuilt while Cubase runs.
+add_library(cubays_ui SHARED
+  loader/ui/main.cpp
+  loader/ui/modspage.cpp
+  loader/ui/skinui.cpp
+  loader/src/zone_logic.cpp)
+target_include_directories(cubays_ui PRIVATE loader/ui)
+target_link_libraries(cubays_ui PRIVATE cubays_sdk)
+set_target_properties(cubays_ui PROPERTIES OUTPUT_NAME "ui")
+
+# Offline check of the pure key-command logic (no Cubase): build/cubays-keycmd-selftest.exe
+add_executable(cubays_keycmd_selftest
+  loader/src/keycmd_logic.cpp
+  loader/src/json.cpp
+  loader/selftest/keycmd_selftest.cpp)
+set_target_properties(cubays_keycmd_selftest PROPERTIES OUTPUT_NAME "cubays-keycmd-selftest")
+target_include_directories(cubays_keycmd_selftest PRIVATE loader/src)
+
+# Offline check of the mod.json "text" setting logic (no Cubase): build/cubays-settingtext-selftest.exe
+add_executable(cubays_settingtext_selftest
+  loader/src/settingtext.cpp
+  loader/src/json.cpp
+  loader/selftest/settingtext_selftest.cpp)
+set_target_properties(cubays_settingtext_selftest PROPERTIES OUTPUT_NAME "cubays-settingtext-selftest")
+target_include_directories(cubays_settingtext_selftest PRIVATE loader/src)
+
+# Offline check of the zone tab view check steps (no Cubase): build/cubays-zonecheck-selftest.exe
+add_executable(cubays_zonecheck_selftest
+  loader/src/zonecheck.cpp
+  loader/selftest/zonecheck_selftest.cpp)
+set_target_properties(cubays_zonecheck_selftest PROPERTIES OUTPUT_NAME "cubays-zonecheck-selftest")
+target_include_directories(cubays_zonecheck_selftest PRIVATE loader/src)
+
+# Offline check of the track Inspector section logic (no Cubase): build/cubays-inspector-selftest.exe
+add_executable(cubays_inspector_selftest
+  loader/src/inspector_logic.cpp
+  loader/selftest/inspector_selftest.cpp)
+set_target_properties(cubays_inspector_selftest PROPERTIES OUTPUT_NAME "cubays-inspector-selftest")
+target_include_directories(cubays_inspector_selftest PRIVATE loader/src)
+target_link_libraries(cubays_inspector_selftest PRIVATE cubays_sdk)
+
+# Offline check of the zone bits, Location names and the channel column path check (no Cubase):
+# build/cubays-zones-selftest.exe
+add_executable(cubays_zones_selftest
+  loader/src/zone_logic.cpp
+  loader/selftest/zones_selftest.cpp)
+set_target_properties(cubays_zones_selftest PROPERTIES OUTPUT_NAME "cubays-zones-selftest")
+target_include_directories(cubays_zones_selftest PRIVATE loader/src)
+target_link_libraries(cubays_zones_selftest PRIVATE cubays_sdk)
+
+# Offline check of the per-track model logic (no Cubase): build/cubays-tracks-selftest.exe
+add_executable(cubays_tracks_selftest
+  loader/src/tracks_logic.cpp
+  loader/selftest/tracks_selftest.cpp)
+set_target_properties(cubays_tracks_selftest PROPERTIES OUTPUT_NAME "cubays-tracks-selftest")
+target_include_directories(cubays_tracks_selftest PRIVATE loader/src)
+
+# Offline check of the per-project data logic (no Cubase): build/cubays-projectdata-selftest.exe
+add_executable(cubays_projectdata_selftest
+  loader/src/projectdata_logic.cpp
+  loader/selftest/projectdata_selftest.cpp)
+set_target_properties(cubays_projectdata_selftest PROPERTIES OUTPUT_NAME "cubays-projectdata-selftest")
+target_include_directories(cubays_projectdata_selftest PRIVATE loader/src)
+target_link_libraries(cubays_projectdata_selftest PRIVATE bcrypt)
+
+# The selftests run with every build (a target with no output is always out of date; naming a selftest in COMMAND
+# builds it first): a failed check fails the build.
+add_custom_target(selftests ALL
+  COMMAND cubays_keycmd_selftest
+  COMMAND cubays_settingtext_selftest
+  COMMAND cubays_zonecheck_selftest
+  COMMAND cubays_inspector_selftest
+  COMMAND cubays_zones_selftest
+  COMMAND cubays_tracks_selftest
+  COMMAND cubays_projectdata_selftest
+  COMMENT "Running the selftests")
+
+# Mods are NOT built here: each mod is its own repository and builds against the SDK copy it carries
+# (cmake/CubaysMod.cmake is the shared build rule).
+
+# --- Staging: dist/ mirrors the install layout ---------------------------------
+set(DIST ${CMAKE_CURRENT_SOURCE_DIR}/dist)
+add_custom_target(dist ALL
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${DIST}/SharedComponents ${DIST}/runtime ${DIST}/runtime/ui ${DIST}/runtime/licenses
+  COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:Cubays> ${DIST}/SharedComponents/
+  # License + third-party notices travel with the binaries (BSD-2 / MIT want the notice in binary form).
+  COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE-EXCEPTION
+          ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.txt ${DIST}/runtime/licenses/
+  COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:CubaysCore> ${DIST}/runtime/
+  COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:cubays_ui> ${DIST}/runtime/ui/
+  DEPENDS Cubays CubaysCore cubays_ui
+  COMMENT "Staging dist/")
+add_dependencies(dist selftests)   # a failed selftest never leaves an updated dist (parallel generators too)

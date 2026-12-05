@@ -1,0 +1,581 @@
+// Mod key commands (keycmd.h).
+#include <windows.h>
+#include <shlobj.h>
+#include <algorithm>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <set>
+#include <sstream>
+#include <type_traits>
+#include <vector>
+#include "cubase.h"
+#include "hooks.h"
+#include "i18n.h"
+#include "keycmd.h"
+#include "keycmd_logic.h"
+#include "log.h"
+#include "mods.h"
+#include "runtime.h"
+#include "symbols.h"
+
+namespace cucu::keycmd {
+
+namespace {
+
+// Offsets / vslots (symbols.cpp "key commands"): used only once verifyManager() passed.
+struct Layout {
+    int icm = -1, bindings = -1, orphans = -1;
+    int vsRegister = -1, vsAddKey = -1, vsFindBinding = -1, vsAddHandler = -1, vsRemoveHandler = -1;
+    int listCount = -1, arrayAt = -1, listRemove = -1, listIterator = -1, iterNext = -1;
+    int keyKey = -1, keyCat = -1, keyName = -1, poolApplied = -1;
+} L;
+
+struct Entry {
+    std::string modId, cmdId;
+    bool registered = false;
+    std::string display;                 // pending retry text
+    CuCommandFn fn = nullptr;
+    void* user = nullptr;
+    HMODULE module = nullptr;            // the build that set fn
+    FireState fire;                      // once-per-press record (shouldFire)
+    uint64_t repeatLogged = 0;           // press whose dropped repeats were logged
+};
+
+std::map<std::string, Entry> g_cmds;     // Cubase name -> entry. Never erased: Cubase has no unregister.
+std::set<std::string> g_unloading;       // mods between CubaysModExit and the next CubaysModMain
+bool g_active = false;                   // manager verified, handler added
+bool g_late = false;                     // Key Commands.xml may be loaded: registrations take the late path
+bool g_zh = false;
+void* g_mgr = nullptr;                   // GCommandManager* (a static object: lives as long as the process)
+int g_ticker = 0, g_tick = 0, g_retryTicks = 0;
+bool g_restored = false;
+bool g_captureOk = true;                 // false: the file load could not be confirmed, the shadow is left alone
+bool g_lateStartSeen = false;
+std::set<std::string> g_listed;          // Cubays commands Key Commands.xml listed at start (read before Cubase loads it)
+bool g_listedOk = false;
+Shadow g_shadow;
+bool g_shadowBlocked = false;            // keycommands.json is there but could not be read: never written this session
+HHOOK g_msgHook = nullptr;
+KeyState g_keys;                         // what the UI thread removed from its queue (message hook)
+
+// ------------------------------------------------------------------ guarded calls into Cubase
+bool sehInvoke(void (*fn)(void*), void* ctx)
+{
+    __try { fn(ctx); return true; }
+    __except (cb::faultFilterOuter()) { return false; }
+}
+template <class F> bool guarded(F&& f)
+{
+    using T = std::remove_reference_t<F>;
+    return sehInvoke([](void* c) { (*static_cast<T*>(c))(); }, (void*)&f);
+}
+
+void* icm() { return (char*)g_mgr + L.icm; }
+
+std::string fstr(void* obj, int off) { return cb::fstringText((char*)obj + off); }
+
+// Walks the live binding array (GKeyCommand objects). Never keeps a pointer: Reset / Clear / load free them.
+template <class F> void eachBinding(F&& f)
+{
+    void* arr = (char*)g_mgr + L.bindings;
+    int n = cb::vcall<int>(arr, L.listCount);
+    for (int i = 0; i < n; ++i)
+        if (void* k = cb::vcall<void*>(arr, L.arrayAt, i)) f(k);
+}
+
+std::map<std::string, std::vector<uint32_t>> liveBindings()
+{
+    std::map<std::string, std::vector<uint32_t>> r;
+    eachBinding([&](void* k) {
+        if (fstr(k, L.keyCat) == kCategory) r[fstr(k, L.keyName)].push_back(cb::at<uint32_t>(k, L.keyKey));
+    });
+    return r;
+}
+
+// Which command a key is bound to ("" = free). ICommandManager::findBinding (0x367e700) matches on the normalised
+// key hash (GKeyCommand+0x14: a letter in character form and the same letter in virtual-key form differ in their raw
+// value, not in the hash), exactly the check Cubase's own register makes before it re-binds an orphan (0x367bf80).
+// A miss only feeds its "unknown key" counter (a status line after 10000 identical misses in a row).
+std::string keyOwner(uint32_t key)
+{
+    void* k = cb::vcall<void*>(icm(), L.vsFindBinding, &key);
+    return k ? fstr(k, L.keyCat) + "/" + fstr(k, L.keyName) : std::string();
+}
+
+// Rule 6 of the review: a late register re-attaches our orphan (a file binding parked because the command did not
+// exist at load) and Cubase then takes its key away from whatever command holds it now. Drop those orphans first.
+void dropStealingOrphans(const std::string& name)
+{
+    void* list = (char*)g_mgr + L.orphans;
+    std::vector<void*> drop;
+    void* it = cb::vcall<void*>(list, L.listIterator);
+    if (!it) return;
+    while (void* k = cb::vcall<void*>(it, L.iterNext)) {
+        if (fstr(k, L.keyCat) != kCategory || fstr(k, L.keyName) != name) continue;
+        uint32_t key = cb::at<uint32_t>(k, L.keyKey);
+        std::string who = keyOwner(key);
+        if (who.empty()) continue;
+        CU_LOGI("key commands: %s - parked binding %08X dropped, the key belongs to %s", name.c_str(), key, who.c_str());
+        drop.push_back(k);
+    }
+    cb::vcall<void>(it, 0, 1);                       // iterator's deleting destructor
+    // The orphan list owns its items (mode 1, set in the manager ctor 0x3679b50): remove releases the GKeyCommand.
+    for (void* k : drop) cb::vcall<char>(list, L.listRemove, k);
+}
+
+// ICommandManager::register(cat, name, desc16, key*, group) -> GCommand* (0 while registration is frozen).
+bool registerOne(const std::string& name, Entry& e)
+{
+    void* r = nullptr;
+    bool ok = guarded([&] {
+        if (g_late) dropStealingOrphans(name);
+        uint32_t key = 0;                            // rule 5: never a default key
+        std::wstring w = widen(e.display);
+        r = cb::vcall<void*>(icm(), L.vsRegister, kCategory, name.c_str(), w.c_str(), &key, (const char*)nullptr);
+    });
+    if (!ok) { CU_LOGE("key commands: register %s faulted", name.c_str()); return false; }
+    e.registered = r != nullptr;
+    return e.registered;
+}
+
+void retryPending();
+void restoreFor(const std::set<std::string>& names);
+
+std::set<std::string> registeredNames()
+{
+    std::set<std::string> s;
+    for (auto& [n, e] : g_cmds) if (e.registered) s.insert(n);
+    return s;
+}
+
+// ------------------------------------------------------------------ shadow copy
+std::wstring shadowPath() { return dataDir() + L"\\keycommands.json"; }
+
+bool readAll(const std::wstring& p, std::string& out)
+{
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return false;
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    out = ss.str();
+    return true;
+}
+
+void loadShadow()
+{
+    std::string txt;
+    if (!readAll(shadowPath(), txt)) {
+        if (GetFileAttributesW(shadowPath().c_str()) == INVALID_FILE_ATTRIBUTES) return;   // none yet
+        g_shadowBlocked = true;                          // as readListed: present but unreadable -> leave it alone
+        CU_LOGW("key commands: keycommands.json unreadable - no shadow restore, not written this session");
+        return;
+    }
+    if (shadowFromJson(txt, g_shadow)) return;
+    g_shadow.clear();
+    std::wstring bak = shadowPath() + L".bak";              // kept for a look by hand; the next capture starts afresh
+    bool kept = MoveFileExW(shadowPath().c_str(), bak.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+    CU_LOGW("key commands: keycommands.json unreadable - %s, starting a new one", kept ? "kept as keycommands.json.bak" : "not moved");
+}
+
+bool saveShadow()
+{
+    if (g_shadowBlocked) return false;
+    std::wstring p = shadowPath(), tmp = p + L".tmp";
+    bool ok;
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        f << shadowToJson(g_shadow);
+        f.close();
+        ok = !f.fail();
+    }
+    if (!ok) { DeleteFileW(tmp.c_str()); CU_LOGW("key commands: cannot write keycommands.json"); return false; }
+    if (!MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        CU_LOGW("key commands: keycommands.json not replaced (%lu)", GetLastError());
+        return false;
+    }
+    return true;
+}
+
+void capture()
+{
+    std::map<std::string, std::vector<uint32_t>> live;
+    if (!guarded([&] { live = liveBindings(); })) { CU_LOGE("key commands: reading bindings faulted"); return; }
+    if (!mergeLive(g_shadow, registeredNames(), live, !g_listedOk)) return;   // file unreadable: never clear a binding
+    if (!saveShadow()) return;
+    std::string s;
+    for (auto& [n, ks] : live) for (uint32_t k : ks) { char b[16]; snprintf(b, sizeof b, "=%08X ", k); s += n + b; }
+    CU_LOGI("key commands: shadow copy updated (%s)", s.empty() ? "no bindings" : s.c_str());
+}
+
+// Key Commands.xml as Cubase is about to load it: <Roaming or Local AppData>\Steinberg\Cubase <major>_64\. Cubase's
+// prefs path (0x3acecb0) takes LocalAppData instead of RoamingAppData when its byte gPrefsInLocalAppData is set.
+void readListed()
+{
+    g_listed.clear();
+    g_listedOk = false;
+    uint8_t local = 0;
+    if (uintptr_t f = sym::get("gPrefsInLocalAppData")) hooks::safeCopy((const void*)f, &local, 1);
+    PWSTR p = nullptr;
+    std::wstring path;
+    if (SUCCEEDED(SHGetKnownFolderPath(local ? FOLDERID_LocalAppData : FOLDERID_RoamingAppData, 0, nullptr, &p))) {
+        path = p;
+        CoTaskMemFree(p);
+    }
+    std::string ver = hooks::host().version;
+    std::string major = ver.substr(0, ver.find('.'));
+    path += L"\\Steinberg\\Cubase " + widen(major) + L"_64\\Key Commands.xml";
+    std::string xml;
+    if (!readAll(path, xml)) {
+        DWORD e = GetLastError();
+        bool missing = GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES;
+        g_listedOk = missing;                       // no file: nothing listed; unreadable: restore nothing
+        CU_LOGI("key commands: %s %s", narrow(path).c_str(), missing ? "not there (nothing listed)" : "unreadable - no shadow restore");
+        (void)e;
+        return;
+    }
+    bool ok = false;
+    g_listed = listedCommands(xml, kCategory, &ok);
+    g_listedOk = ok;
+    if (!ok) CU_LOGW("key commands: %s is not a KeyCommands file - no shadow restore", narrow(path).c_str());
+}
+
+// ------------------------------------------------------------------ the core-owned handler (rule 7)
+LRESULT CALLBACK getMsgProc(int code, WPARAM wp, LPARAM lp)
+{
+    if (code == HC_ACTION && wp == PM_REMOVE && lp) {
+        const MSG* m = reinterpret_cast<const MSG*>(lp);
+        observe(g_keys, m->message, m->wParam, m->lParam);
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+uint64_t handlerBody(const char* cat, const char* name, char canOnly)
+{
+    if (!cat || strcmp(cat, kCategory) != 0) return 0;    // not ours: the next handler gets it
+    if (canOnly || !name) return 1;                       // CanInterpret: yes, no action
+    if (!onUiThread()) return 1;
+    auto it = g_cmds.find(name);
+    if (it == g_cmds.end()) return 1;                     // a command of a mod gone this session: swallowed
+    Entry& e = it->second;
+    // A key-up that never reached this thread (Alt+Tab away while holding the key) leaves g_keys.down set: the physical
+    // state decides (GetAsyncKeyState, not GetKeyState: the thread's copy stays stale while Cubase is in the background).
+    bool held = !g_keys.down || (GetAsyncKeyState((int)g_keys.downVk) & 0x8000) != 0;
+    if (!held) g_keys.down = false;
+    bool fresh = shouldFire(g_keys, e.fire, held);
+    // Swallowed only when the code is gone or detached. A disabled mod that cannot unload (hooks) still runs until the
+    // restart, and so still gets its key (a pitch lock left on can be switched off).
+    ModInfo* m = findMod(e.modId);
+    if (!m || !m->module || m->module != e.module || !e.fn || g_unloading.count(e.modId)) {
+        if (fresh) CU_LOGI("key commands: %s - %s is not running, key ignored", name, e.modId.c_str());
+        return 1;                                         // swallowed: no "not handled" status prompt
+    }
+    if (!fresh) {
+        if (e.repeatLogged != g_keys.press) {
+            e.repeatLogged = g_keys.press;
+            CU_LOGD("key commands: %s - auto-repeat of press %llu ignored (message %04X)", name,
+                    (unsigned long long)g_keys.press, g_keys.msg);
+        }
+        return 1;
+    }
+    CU_LOGD("key commands: %s - press %llu, from message %04X%s", name, (unsigned long long)g_keys.press, g_keys.msg,
+            g_keys.down ? " (key down)" : "");
+    CuCommandFn fn = e.fn;                                // the callback may clear or change its own entry
+    void* user = e.user;
+    std::string id = e.cmdId;
+    callMod(m->id, "key command", [&] { fn(user, id.c_str()); });   // in flight: no unload / reload while it runs
+    return 1;
+}
+
+uint64_t sehHandler(const char* cat, const char* name, char canOnly)
+{
+    __try { return handlerBody(cat, name, canOnly); }
+    __except (cb::faultFilterOuter()) { return 1; }
+}
+
+// What addHandler stores (GActionCommandHandler keeps the raw pointer): vslot 0 is
+// uint64 interpret(self, const char* category, const char* name, char canInterpretOnly). Static, never freed.
+uint64_t __fastcall handlerFn(void*, const char* cat, const char* name, char canOnly) { return sehHandler(cat, name, canOnly); }
+void* g_handlerVt[4] = { (void*)&handlerFn, (void*)&handlerFn, (void*)&handlerFn, (void*)&handlerFn };
+struct { void** vt; } g_handler{ g_handlerVt };
+
+// ------------------------------------------------------------------ start
+int sehLanguage(int (*fn)())
+{
+    __try { return fn(); } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+// Dialog text language. Localization::getLanguage reads a global once the language setting is applied; before that
+// it derives one from the Windows UI language. cb::uiLanguage() caches its first answer for the session (fonts), so
+// it is asked only when the setting is in; otherwise the uncached derived value is used and lateStart compares.
+bool languageZh(bool& final)
+{
+    final = false;
+    uintptr_t fn = sym::get("Localization::getLanguage");
+    if (!fn) return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
+    uint8_t b[7] = {};
+    if (hooks::safeCopy((const void*)fn, b, sizeof b) && b[0] == 0x80 && b[1] == 0x3D && b[6] == 0) {   // cmp byte [rip+d], 0
+        int32_t d;
+        memcpy(&d, b + 2, 4);
+        uint8_t set = 0;
+        if (hooks::safeCopy((const void*)(fn + 7 + (intptr_t)d), &set, 1) && set) {
+            final = true;
+            return cb::uiLanguage() == 9;
+        }
+    }
+    return sehLanguage(reinterpret_cast<int (*)()>(fn)) == 9;
+}
+
+bool poolApplied(bool& known)
+{
+    known = false;
+    uintptr_t g = sym::get("gDefaultPool");
+    void* pool = nullptr;
+    if (!g || L.poolApplied < 0 || !hooks::safeCopy((const void*)g, &pool, sizeof pool) || !pool) return false;
+    uint8_t v = 0;
+    if (!hooks::safeCopy((char*)pool + L.poolApplied, &v, 1)) return false;
+    known = true;
+    return v != 0;
+}
+
+bool verifyManager()
+{
+    auto fail = [](const char* why) { CU_LOGE("key commands: inactive - %s", why); return false; };
+    if (!sym::trusted()) return fail("symbol map not trusted for this build");
+    uintptr_t g = sym::get("gCommandManager");
+    if (!g || !hooks::safeCopy((const void*)g, &g_mgr, sizeof g_mgr) || !g_mgr) return fail("gCommandManager not found");
+    L.icm = sym::off("CommandManager.icm");
+    L.bindings = sym::off("CommandManager.bindings");
+    L.orphans = sym::off("CommandManager.orphans");
+    L.vsRegister = sym::off("ICommandManager.vslot.register");
+    L.vsAddKey = sym::off("ICommandManager.vslot.addKey");
+    L.vsFindBinding = sym::off("ICommandManager.vslot.findBinding");
+    L.vsAddHandler = sym::off("ICommandManager.vslot.addHandler");
+    L.vsRemoveHandler = sym::off("ICommandManager.vslot.removeHandler");
+    L.listCount = sym::off("CmContainer.vslot.count");
+    L.arrayAt = sym::off("CmOrderedArray.vslot.at");
+    L.listRemove = sym::off("CmLinkedList.vslot.remove");
+    L.listIterator = sym::off("CmLinkedList.vslot.newIterator");
+    L.iterNext = sym::off("CmIterator.vslot.next");
+    L.keyKey = sym::off("GKeyCommand.key");
+    L.keyCat = sym::off("GKeyCommand.category");
+    L.keyName = sym::off("GKeyCommand.name");
+    L.poolApplied = sym::off("FDefaultPool.applied");
+    for (int v : { L.icm, L.bindings, L.orphans, L.vsRegister, L.vsAddKey, L.vsFindBinding, L.vsAddHandler, L.vsRemoveHandler, L.listCount,
+                   L.arrayAt, L.listRemove, L.listIterator, L.iterNext, L.keyKey, L.keyCat, L.keyName })
+        if (v < 0) return fail("offsets missing from the symbol map");
+    // Rule 1: the exact layout. Primary and ICommandManager vtables of GCommandManager, the container types.
+    auto vts = hooks::vtablesOf(std::vector<std::pair<std::string, uint32_t>>{
+        { ".?AVGCommandManager@Steinberg@@", 0 }, { ".?AVGCommandManager@Steinberg@@", (uint32_t)L.icm },
+        { ".?AVCmLinkedList@Steinberg@@", 0 }, { ".?AVCmOrderedArray@Steinberg@@", 0 } });
+    uintptr_t have[4] = {};
+    if (!hooks::safeCopy(g_mgr, &have[0], 8) || !hooks::safeCopy((char*)g_mgr + L.icm, &have[1], 8) ||
+        !hooks::safeCopy((char*)g_mgr + L.orphans, &have[2], 8) || !hooks::safeCopy((char*)g_mgr + L.bindings, &have[3], 8))
+        return fail("manager unreadable");
+    for (int i = 0; i < 4; ++i)
+        if (!vts[i] || vts[i] != have[i]) {
+            CU_LOGE("key commands: layout check %d: vtable %p, expected %p", i, (void*)have[i], (void*)vts[i]);
+            return fail("GCommandManager layout differs");
+        }
+    size_t nIcm = hooks::vtableSlots(vts[1]), nList = hooks::vtableSlots(vts[2]), nArr = hooks::vtableSlots(vts[3]);
+    int needIcm = std::max({ L.vsRegister, L.vsAddKey, L.vsFindBinding, L.vsAddHandler, L.vsRemoveHandler });
+    int needList = std::max({ L.listCount, L.listRemove, L.listIterator });
+    int needArr = std::max(L.listCount, L.arrayAt);
+    if ((size_t)needIcm >= nIcm || (size_t)needList >= nList || (size_t)needArr >= nArr) return fail("vtable slots out of range");
+    return true;
+}
+
+void tick();
+
+} // namespace
+
+void start()
+{
+    if (!cb::ready()) { CU_LOGI("key commands: inactive (safe mode)"); return; }
+    if (!verifyManager()) return;
+    bool final = false;
+    g_zh = languageZh(final);
+    CU_LOGI("key commands: dialog text in %s (%s)", g_zh ? "zh" : "en",
+            final ? "Cubase language setting" : "setting not applied yet: Windows UI language");
+    readListed();
+    loadShadow();
+    if (!guarded([] { cb::vcall<void>(icm(), L.vsAddHandler, (void*)&g_handler); })) { CU_LOGE("key commands: addHandler faulted"); return; }
+    // A thread of this process: hMod NULL, as SetWindowsHookEx documents (with the core's module the call failed with
+    // 126 on a test instance).
+    g_msgHook = SetWindowsHookExW(WH_GETMESSAGE, getMsgProc, nullptr, GetCurrentThreadId());
+    if (!g_msgHook) CU_LOGW("key commands: message hook failed (%lu) - auto-repeat is not filtered", GetLastError());
+    g_active = true;
+    bool known = false;
+    bool applied = poolApplied(known);
+    g_late = !known || applied;              // the file may already be loaded: take the late path (orphan check)
+    for (auto& m : mods()) if (!m.builtin) declare(m);
+    int n = 0;
+    for (auto& [name, e] : g_cmds) n += e.registered;
+    int listedOurs = 0;
+    for (auto& [name, e] : g_cmds) listedOurs += g_listed.count(name) ? 1 : 0;
+    CU_LOGI("key commands: %d of %zu registered at runtime start (Global Settings %s); Key Commands.xml lists %zu Cubays command(s), %d of them declared",
+            n, g_cmds.size(), !known ? "state unknown" : applied ? "ALREADY applied" : "not applied yet: before the file load",
+            g_listed.size(), listedOurs);
+    g_late = true;
+    g_ticker = addTicker(&tick);
+}
+
+void lateStart() { g_lateStartSeen = true; }   // the ticker does the work once the file is loaded (see tick)
+
+void stop()
+{
+    if (!g_active) return;
+    g_active = false;
+    if (g_ticker) { removeTicker(g_ticker); g_ticker = 0; }
+    // No last capture here: Cubase saved Key Commands.xml before services stop and tears its state down after it.
+    if (!guarded([] { cb::vcall<void>(icm(), L.vsRemoveHandler, (void*)&g_handler); })) CU_LOGE("key commands: removeHandler faulted");
+    if (g_msgHook) { UnhookWindowsHookEx(g_msgHook); g_msgHook = nullptr; }
+    for (auto& [n, e] : g_cmds) { e.fn = nullptr; e.user = nullptr; e.module = nullptr; }
+}
+
+void declare(const ModInfo& m)
+{
+    if (!g_active || m.builtin) return;
+    if (!m.commands.empty() && !validId(m.id)) {
+        CU_LOGE("[%s] mod id is not [A-Za-z0-9._-]: its key commands are not registered", m.id.c_str());
+        return;
+    }
+    for (auto& c : m.commands) {
+        std::string name = commandName(m.id, c.id);
+        // "a.b" + "c" and "a" + "b.c" give the same name: the first mod to declare it keeps it.
+        if (auto it = g_cmds.find(name); it != g_cmds.end() && !it->second.modId.empty() && it->second.modId != m.id) {
+            CU_LOGE("[%s] key command %s: the name %s belongs to mod %s - not registered", m.id.c_str(), c.id.c_str(),
+                    name.c_str(), it->second.modId.c_str());
+            continue;
+        }
+        Entry& e = g_cmds[name];
+        e.modId = m.id;
+        e.cmdId = c.id;
+        if (e.registered) continue;
+        e.display = displayText(m.name, c.labelEn, c.labelZh, g_zh);
+        if (registerOne(name, e)) {
+            CU_LOGI("key commands: %s/%s registered%s", kCategory, name.c_str(), g_late ? " (late)" : "");
+            if (g_restored) restoreFor({ name });        // registered after the start's restore: same rule, now
+        } else { CU_LOGW("key commands: %s not registered yet (registration frozen?) - retrying", name.c_str()); g_retryTicks = 0; }
+    }
+}
+
+void ownerLoading(const std::string& modId) { g_unloading.erase(modId); }
+
+void ownerUnloading(const std::string& modId)
+{
+    g_unloading.insert(modId);
+    for (auto& [n, e] : g_cmds)
+        if (e.modId == modId) { e.fn = nullptr; e.user = nullptr; e.module = nullptr; }
+}
+
+int setHandler(const std::string& modId, HMODULE module, const char* commandId, CuCommandFn fn, void* user)
+{
+    if (!commandId || !onUiThread()) return 0;
+    ModInfo* m = findMod(modId);
+    if (!m || std::none_of(m->commands.begin(), m->commands.end(), [&](const CommandDecl& c) { return c.id == commandId; })) {
+        CU_LOGW("[%s] commandSetHandler: '%s' is not declared in mod.json", modId.c_str(), commandId);
+        return 0;
+    }
+    if (fn && g_unloading.count(modId)) return 0;
+    std::string name = commandName(modId, commandId);
+    if (auto it = g_cmds.find(name); it != g_cmds.end() && !it->second.modId.empty() && it->second.modId != modId) {
+        CU_LOGE("[%s] commandSetHandler: %s belongs to mod %s", modId.c_str(), name.c_str(), it->second.modId.c_str());
+        return 0;
+    }
+    Entry& e = g_cmds[name];
+    e.modId = modId;
+    e.cmdId = commandId;
+    e.fn = fn;
+    e.user = fn ? user : nullptr;
+    e.module = fn ? module : nullptr;
+    CU_LOGI("[%s] key command %s %s%s", modId.c_str(), commandId, fn ? "attached" : "detached",
+            g_active ? "" : " (key commands inactive)");
+    return 1;
+}
+
+namespace {
+
+void retryPending()
+{
+    bool any = false;
+    for (auto& [name, e] : g_cmds) {
+        if (e.registered || e.display.empty()) continue;
+        if (registerOne(name, e)) {
+            CU_LOGI("key commands: %s/%s registered (late, retry)", kCategory, name.c_str());
+            if (g_restored) restoreFor({ name });
+        } else any = true;
+    }
+    if (any && ++g_retryTicks == 300) {
+        for (auto& [name, e] : g_cmds)
+            if (!e.registered && !e.display.empty()) { CU_LOGE("key commands: %s could not be registered", name.c_str()); e.display.clear(); }
+    }
+}
+
+// Puts back the shadow keys of `names` the file Cubase loaded at start does not list, each only while its key is free.
+// Run once the file is loaded (restore) and for every command registered after that (late register, retry), so a
+// command that comes later still gets its binding before the next capture would record "none".
+void restoreFor(const std::set<std::string>& names)
+{
+    if (!g_listedOk) return;
+    for (auto& item : restorePlan(g_shadow, g_listed, names)) {
+        const std::string name = item.first;
+        uint32_t key = item.second;
+        bool done = false;
+        std::string who;
+        bool ok = guarded([&] {
+            who = keyOwner(key);
+            if (!who.empty()) return;
+            done = cb::vcall<char>(icm(), L.vsAddKey, kCategory, name.c_str(), &key) != 0;   // refuses a used key too
+        });
+        if (!ok) CU_LOGE("key commands: restore %s faulted", name.c_str());
+        else if (who == std::string(kCategory) + "/" + name) continue;                          // already there
+        else if (!who.empty())
+            CU_LOGI("key commands: %s - shadow key %08X not restored, it belongs to %s", name.c_str(), key, who.c_str());
+        else CU_LOGI("key commands: %s - shadow key %08X %s", name.c_str(), key, done ? "restored" : "refused by Cubase");
+    }
+}
+
+// Once Global Settings (which loads Key Commands.xml) ran: put back what a start without Cubays dropped, then keep the
+// shadow copy current (every ~2 s).
+void restore()
+{
+    g_restored = true;
+    std::map<std::string, std::vector<uint32_t>> live;
+    guarded([&] { live = liveBindings(); });
+    std::string s;
+    for (auto& [n, ks] : live) for (uint32_t k : ks) { char b[16]; snprintf(b, sizeof b, "=%08X ", k); s += n + b; }
+    CU_LOGI("key commands: after the file load: %s", s.empty() ? "no Cubays bindings" : s.c_str());
+    if (g_zh != !strcmp(i18n::uiLanguage(), "zh") && i18n::ready())
+        CU_LOGW("key commands: dialog text language differs from Cubase's (%s); right after the next start", i18n::uiLanguage());
+    if (!g_listedOk) CU_LOGI("key commands: shadow restore skipped (file state unknown)");
+    else restoreFor(registeredNames());
+    if (g_captureOk) capture();
+    else CU_LOGW("key commands: the file load could not be confirmed - shadow copy not updated this session");
+}
+
+void tick()
+{
+    if (!g_active) return;
+    ++g_tick;
+    retryPending();
+    if (!g_restored) {
+        // Global Settings applied = Key Commands.xml loaded (0x3a96e70 sets the flag after its post-init list, which
+        // holds the load 0x367b7a0): only that flag is trusted. Without it (unreadable): after lateStart, as the RE run
+        // saw the file loaded by then, but the shadow is then only read, never written.
+        bool known = false;
+        bool applied = poolApplied(known);
+        if (known ? applied : g_lateStartSeen) {
+            g_captureOk = known;
+            restore();
+        } else if (g_tick == 30 * 60) {
+            CU_LOGW("key commands: Global Settings not applied after 60 s - still waiting for the key command file");
+        }
+        return;
+    }
+    if (g_captureOk && g_tick % 60 == 0) capture();
+}
+
+} // namespace
+
+} // namespace cucu::keycmd
