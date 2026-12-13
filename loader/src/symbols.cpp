@@ -160,6 +160,10 @@ Map builtin16_0_5()
       "48 85 DB 48 0F 44 D0 E8 ? ? ? ? 48 8B 8B 80 00 00 00 48 8D 15 ? ? ? ? E8 ? ? ? ? 48 8B 8B 80 00 00 00");
 
     // --- project / selection ---
+    // The IID Cubase queries a target device for before getRootValue / setRootValue (its lea in ConnectionTargetController
+    // 0x1BE8DE0; helper 0x189CEC0 and its 25 copies use the same one).
+    G("ModRoot.iid", 0x5505F50, "E8 ? ? ? ? 48 8B 8B D8 00 00 00 4C 89 B4 24 80 00 00 00 48 85 C9 74 20 48 8B 01 4C 8D 84 24 "
+                               "80 00 00 00 48 8D 15 ? ? ? ?", 0x24, 3, 7);
     G("gProject", 0x59110D0, "48 8B 0D ? ? ? ? E8 ? ? ? ? 48 8B D0 48 8D 4C 24 20 E8 ? ? ? ? 90 48 8B D3 48", 0, 3, 7);
     // bool saveArrangement(PCubaseApplication*, PArrangement* doc, FNPath* path): writes the project file to `path`. Save,
     // Save As, Save New Version, Back up Project (it sets the document's path to the backup's, calls this, sets it back) and
@@ -203,6 +207,50 @@ Map builtin16_0_5()
     // void close(int64* popupIdStore): closes the popup with that id (if still open) and zeroes the store;
     // native cells call it when they are detached or rebound (InsertPluginCell vslot101 0x2AD4E90)
     F("PluginSelector::close", 0x3699850, "40 53 48 83 EC 30 48 8B 01 48 8B D9 48 85 C0");
+    // --- track modulators ---
+    // IService* Modulators::iservice(): the IService subobject (+0x10) of the process-wide Automation::Modulators::Service
+    // (static, built on first use; 0x1C0E640 + 0x10). Taken from its call in removeModulatorLater's lambda (0x1BF2500,
+    // call at +0x57). Its vtable is checked against RTTI before any call (cubase.cpp kModulatorSlotUses).
+    C("Modulators::iservice", 0x1C0DB50, "48 89 5C 24 08 57 48 83 EC 20 48 8B 59 10 48 8B F9 48 85 DB 74 61", 0x57);
+    // ModulatorsUIContext::ModulatorsUIContext(this, MRoot*) (0x70 bytes; +0x18 bool keepTrack, +0x20 MTrackEvent* pinned)
+    // and its non-deleting destructor: the context Cubase's breakout window copies (0x1BE0770 restores one this way).
+    F("ModulatorsUIContext::ctor", 0x1BEC490,
+      "48 89 4C 24 08 53 48 83 EC 20 48 8B D9 48 8D 05 ? ? ? ? 48 89 01 C7 41 08 01 00 00 00 48 8D 05 ? ? ? ? 48 89 01 "
+      "48 8D 05 ? ? ? ? 48 89 01 48 89 51 10 C6 41 18 00");
+    F("ModulatorsUIContext::dtor", 0x1BEC500,
+      "48 89 4C 24 08 53 48 83 EC 20 48 8B D9 48 8D 05 ? ? ? ? 48 89 01 48 83 C1 30 48 89 4C 24 38 48 89 4C 24 40");
+    // UWindow* openBreakout(const ModulatorsUIContext&): new ModulatorsBreakoutWindowController (copies the context),
+    // then 0x1BE1140: an open breakout window of the same pinned track is brought to front, else a new one is opened.
+    F("Modulators::openBreakout", 0x1C003A0, "40 53 48 83 EC 30 48 8B D9 B9 B8 01 00 00");
+    // --- Cubase's Modulators panel hosted in a mod canvas ---
+    // ModulatorsBreakoutWindowController::ModulatorsBreakoutWindowController(this, const ModulatorsUIContext&): 0x1B8 B
+    // (openBreakout's operator new above); copies the context into a new 0x70 one at +0xC8, TrackModulatorsViewController
+    // init (0x1BFAE10, flag 1), project listener at +0x1A8.
+    F("ModulatorsBreakoutWindowController::ctor", 0x1BE0C40,
+      "48 89 4C 24 08 53 55 56 57 41 56 48 83 EC 30 48 8B DA 48 8B F1 33 ED 89 6C 24 20");
+    // Primary vslot 25 of each controller, the toolbar's open-in-window / open-in-Lower-Zone switch ("openInLowerzoneWindow"
+    // changes -> 0x1BFCC90 tag 2 -> vslot 25). Lower Zone (0x1BFBD30): openBreakout(this->context), checked by its code
+    // and jump target in cubase.cpp (isLowerzoneOpenInWindow; its bytes also open 0x2BC1140, so no signature here);
+    // breakout: open the Lower Zone tab (0x1C008D0) then close its own window (below). The panel's controller takes the
+    // Lower Zone's (cubase.cpp, modPanel*), with the Lower Zone's isInLowerzone (vslot 26: mov al,1).
+    F("ModulatorsBreakoutWindowController::openInLowerzone", 0x1BE1770,
+      "40 53 48 83 EC 20 48 8B D9 48 8B 89 C8 00 00 00 E8 ? ? ? ? 48 8B CB");
+    // Closes the breakout window through its weak ref at +0x1B0 (WeakAddressRef, +0x10 = the UWindow's +0x20); the project
+    // listener (0x1BE1810) calls it when the context's project closes. Not called by the core: its signature verifies those
+    // two offsets for modulatorsPanelBindWindow.
+    F("ModulatorsBreakoutWindowController::closeWindow", 0x1BE17A0,
+      "40 53 48 83 EC 20 48 8B 81 B0 01 00 00 48 8B D9 48 85 C0 74 4E 48 8B 48 10 48 85 C9 74 45 E8 ? ? ? ? 84 C0 74 3C "
+      "48 8B 9B B0 01 00 00 48 8B 4B 10 48 85 C9 74 11 E8 ? ? ? ? 84 C0 75 08 48 C7 43 10 00 00 00 00 48 8B 53 10 33 C0 "
+      "48 85 D2 48 8D 4A E0");
+    // Core::WeakAddressRef* get(address): the weak reference 0x1BE1140 stores at +0x1B0 for the window (UWindow + 0x20).
+    F("WeakAddressRef::get", 0x3AD7940, "48 89 5C 24 20 57 48 83 EC 30 48 89 4C 24 40");
+    // Win32 plug-in frame (Win32Factory vslot 17 -> 0x3920190 -> here): makes the "SteinbergPluginWrapper" child window a
+    // UPlugView's IPlugView attaches to (Win32PlugView, 0x88 B; returns its +0x10, the HWND at +0x30 from there). The
+    // parent is the HWND of the view's window, or that window's root (GetAncestor GA_ROOT) when the IPlugView has interface
+    // 2CEA49FE-5278-1248-A7CE-0FDF8584EA3C (Steinberg's modulators do): placed at window coordinates, a modulator GUI in
+    // a window that is not a top-level one lands off its card. Hooked by topbar.cpp for the core's hosted Cubase views.
+    F("Win32PlugFrame::create", 0x392EFB0,
+      "40 55 53 56 57 41 54 41 56 41 57 48 8D 6C 24 D9 48 81 EC C0 00 00 00 48 8B F1 45 33 FF");
     // Inside close: UWindow* UDesktop::findWindow(UDesktop*, IWindowFilter*) with a
     // PopupTreeControlWindowFilter {vtable, int64 popupId} on the stack -> non-null while the popup is open.
     C("UDesktop::findWindow", 0x363A260,
@@ -442,6 +490,61 @@ Map builtin16_0_5()
       "48 8B C4 48 89 58 08 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 A0 48 81 EC 60 01 00 00 0F 29 70 B8 0F 29 78 A8 44 0F 29 40 98 44 0F 29 48 88 48 8B FA 48 8B F1 E8 ? ? ? ?", 0xE22);
     // void GAction::setTitle(action, const char16_t*): FString::assign on action+0x78 (what formatName calls)
     F("GAction::setTitle", 0x35DF7F0, "48 83 C1 78 41 B1 01 41 B8 FF FF FF FF E9 ? ? ? ?");
+
+    // --- Edit History for mods (core undo API, undo.cpp) ---
+    // Besides these: Cubase::operatorNew, GAction::ctor / addCommand / setTitle, EditStep::undo, GCommand::perform and
+    // GUndoManager::addDoneAction (checked against the IUndoManager vtable, never called by address). Mods hook
+    // addDoneAction and EditStep::undo / redo: the core calls them through vtables (or through the hook) and no check
+    // here reads their bytes after start.
+    // GActionTarget::ctor(this): FObject refcount 1, the two GActionTarget vtables, state 0 (object 0x20 bytes)
+    F("GActionTarget::ctor", 0x35DDBB0,
+      "48 89 4C 24 08 48 8D 05 ? ? ? ? 48 89 01 C7 41 08 01 00 00 00 48 8D 05 ? ? ? ? 48 89 01 48 8D 05 ? ? ? ? 48 89 01 "
+      "48 8D 05 ? ? ? ? 48 89 41 10 C7 41 18 00 00 00 00 48 8B C1 C3 48 89 4C 24 08");
+    // GActionTarget's primary vtable (29 slots) and its IActionTarget sub-object's (+0x10, 9 slots): the ctor's last two lea
+    G("GActionTarget::vftable", 0x41992A8,
+      "48 89 4C 24 08 48 8D 05 ? ? ? ? 48 89 01 C7 41 08 01 00 00 00 48 8D 05 ? ? ? ? 48 89 01 48 8D 05 ? ? ? ? 48 89 01 "
+      "48 8D 05 ? ? ? ? 48 89 41 10 C7 41 18 00 00 00 00 48 8B C1 C3 48 89 4C 24 08", 0x20, 3, 7);
+    G("GActionTarget::vftableIActionTarget", 0x4199398,
+      "48 89 4C 24 08 48 8D 05 ? ? ? ? 48 89 01 C7 41 08 01 00 00 00 48 8D 05 ? ? ? ? 48 89 01 48 8D 05 ? ? ? ? 48 89 01 "
+      "48 8D 05 ? ? ? ? 48 89 41 10 C7 41 18 00 00 00 00 48 8B C1 C3 48 89 4C 24 08", 0x2A, 3, 7);
+    // void GActionTarget::dtor(this): the vtables back to GActionTarget's, then FObject::dtor; frees nothing
+    F("GActionTarget::dtor", 0x35DDC90,
+      "48 89 4C 24 08 48 83 EC 28 48 8D 05 ? ? ? ? 48 89 01 48 8D 05 ? ? ? ? 48 89 41 10 48 83 C4 28 E9 ? ? ? ? "
+      "CC CC CC CC CC CC CC CC CC 48 89 5C 24 08 48 89 74 24 10");
+    // GUndoManager's IUndoManager (+0x10, what MRoot holds) and grouping (+0x78) vtables: the lea in GUndoManager::ctor
+    G("GUndoManager::vftableIUndoManager", 0x4787568,
+      "48 89 5C 24 18 48 89 4C 24 08 56 57 41 56 48 83 EC 20 48 8B F9 E8 ? ? ? ? 90 48 8D 05 ? ? ? ? 48 89 07 "
+      "48 8D 05 ? ? ? ? 48 89 47 10 48 8D 05 ? ? ? ? 48 89 47 18 48 8D 05 ? ? ? ? 48 89 47 78", 0x25, 3, 7);
+    G("GUndoManager::vftableGrouping", 0x4787678,
+      "48 89 5C 24 18 48 89 4C 24 08 56 57 41 56 48 83 EC 20 48 8B F9 E8 ? ? ? ? 90 48 8D 05 ? ? ? ? 48 89 07 "
+      "48 8D 05 ? ? ? ? 48 89 47 10 48 8D 05 ? ? ? ? 48 89 47 18 48 8D 05 ? ? ? ? 48 89 47 78", 0x3B, 3, 7);
+    // IUndoManager* (): gActionGlobals + 0x08, the manager commands without a project fall back to;
+    // void (IUndoManager*): sets it (null: gActionGlobals + 0x10, the default one)
+    F("GActionGlobals::activeUndoManager", 0x35DEBC0, "48 83 EC 28 E8 ? ? ? ? 48 8B 40 08");
+    F("GActionGlobals::setActiveUndoManager", 0x35DF3B0, "40 53 48 83 EC 20 48 8B D9 E8 ? ? ? ? 48 85 DB");
+    // ChangeFollower::CallScope<SystemCallScope>::ctor(this) (0x38 B, sets kind = 2 at +0x18 and notifies
+    // BaseListenerList + SystemCallScope's listener list so MixerHistory::TrackedCallListener suppresses MixConsole
+    // History recording during undo/redo, matching MCommand::perform 0x2712CB0 and GDeviceChange::undo/redo). Pattern
+    // runs through `mov qword ptr [rbx+0x18], 2` to separate it from its kind-0 twin (0x2D00380). Its primary vtable
+    // (0x4209F40, 2 slots; slot 1 = scalar deleting dtor 0x189F330 -> ~CallScope 0x189DFE0) is the lea at +0x84.
+    F("ChangeFollower::SystemCallScope::ctor", 0x18A9100,
+      "48 89 4C 24 08 53 57 48 83 EC 38 48 8B D9 33 D2 89 54 24 20 "
+      "48 8D 05 ? ? ? ? 48 89 41 10 48 8D 05 ? ? ? ? 48 89 41 08 "
+      "48 8D 05 ? ? ? ? 48 89 41 30 48 63 05 ? ? ? ? 48 8D 0D ? ? ? ? "
+      "48 89 4C 18 10 48 8D 05 ? ? ? ? 48 89 03 48 8B 43 08 48 63 48 04 "
+      "48 8D 05 ? ? ? ? 48 89 44 19 08 48 8D 05 ? ? ? ? 48 89 03 "
+      "48 8B 43 10 48 63 48 04 48 8D 05 ? ? ? ? 48 89 44 19 10 "
+      "48 8D 05 ? ? ? ? 48 89 03 48 8B 43 10 48 63 48 04 "
+      "48 8D 05 ? ? ? ? 48 89 44 19 10 48 C7 43 18 02 00 00 00");
+    G("ChangeFollower::SystemCallScope::vftable", 0x4209F40,
+      "48 89 4C 24 08 53 57 48 83 EC 38 48 8B D9 33 D2 89 54 24 20 "
+      "48 8D 05 ? ? ? ? 48 89 41 10 48 8D 05 ? ? ? ? 48 89 41 08 "
+      "48 8D 05 ? ? ? ? 48 89 41 30 48 63 05 ? ? ? ? 48 8D 0D ? ? ? ? "
+      "48 89 4C 18 10 48 8D 05 ? ? ? ? 48 89 03 48 8B 43 08 48 63 48 04 "
+      "48 8D 05 ? ? ? ? 48 89 44 19 08 48 8D 05 ? ? ? ? 48 89 03 "
+      "48 8B 43 10 48 63 48 04 48 8D 05 ? ? ? ? 48 89 44 19 10 "
+      "48 8D 05 ? ? ? ? 48 89 03 48 8B 43 10 48 63 48 04 "
+      "48 8D 05 ? ? ? ? 48 89 44 19 10 48 C7 43 18 02 00 00 00", 0x84, 3, 7);
 
     // --- key commands (core, keycmd.cpp) ---
     // GCommandManager* gCommandManager: the static command manager (ctor 0x3679b50 stores it), read by the Key
@@ -770,9 +873,91 @@ Map builtin16_0_5()
     G("AppendExistingPatternCommand::vftable0", 0x46D6120, "48 8D 05 ? ? ? ? 48 89 07 48 8D 05 ? ? ? ? 48 89 47 10 48 8D 05 ? ? ? ? 48 89 07 48 8D 05 ? ? ? ? 48 89 47 10 48 8D 4F 58 49 8B D7 E8", 21, 3, 7);
     G("AppendExistingPatternCommand::vftable16", 0x46D6228, "48 8D 05 ? ? ? ? 48 89 07 48 8D 05 ? ? ? ? 48 89 47 10 48 8D 05 ? ? ? ? 48 89 07 48 8D 05 ? ? ? ? 48 89 47 10 48 8D 4F 58 49 8B D7 E8", 31, 3, 7);
 
+    // --- Colour palette, Colorize / track / event / Add Track popups & embedded picker ---
+    // UColorSet* projectSet(MRoot*): get-or-create project 'EvCo' palette; accessor init ColorSetAccessor::instance()
+    F("ColorSet::projectSet", 0x2E5C210, "48 89 5C 24 18 55 56 57 48 83 EC 30 48 8B F1 48 85 C9");
+    C("ColorSetAccessor::instance", 0x2E5CB10, "E8 ? ? ? ? 48 8B 0D ? ? ? ? E8 ? ? ? ? 48 8B C8 E8 ? ? ? ? 48 8B F8", 0);
+    // UColorSet mutations & queries: addColor takes UColor*; indexOf / getColor / setColor take 8-byte GTK::Color (UColor+0x10);
+    // names are char16_t* (getName returns FString*). UColorObj::dtor (0x3B89B20) and Cubase::operatorNew (0x3B9B244) exist above.
+    F("UColorSet::addColor", 0x36F4E40, "40 55 53 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 E1 48 81 EC 88 00 00 00 45 8B F1");
+    F("UColorSet::indexOf",  0x36F5860, "48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B 41 18 48 8D 79 18");
+    F("UColorSet::getColor", 0x36F5940, "48 89 5C 24 08 48 89 74 24 18 57 48 83 EC 20 48 8B F9 41 8B F0 48 8B CA");
+    F("UColorSet::getName",  0x36F5790,
+      "48 89 5C 24 08 57 48 83 EC 20 8B DA 48 8B F9 44 8B 05 ? ? ? ? 65 48 8B 04 25 58 00 00 00 B9 30 01 00 00 "
+      "4A 8B 04 C0 8B 04 01 39 05 ? ? ? ? 7F 3B");
+    F("UColorSet::removeAt", 0x36F5F50, "48 89 5C 24 08 57 48 83 EC 20 48 8B 41 58 48 8B F9 48 83 C1 58 8B DA");
+    F("UColorSet::setColor", 0x36F6230, "85 D2 0F 88 ? ? ? ? 48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20");
+    F("UColorSet::setName",  0x36F62E0, "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 40 49 8B F0 48 63 FA");
+    // UColor* ctorArgb(void* mem /*0x18*/, uint32_t argb): twin of UBrush::ctorColor, resolved via call site
+    C("UColor::ctorArgb",    0x358CFB0, "BA 10 11 0A FF 48 8D 0D ? ? ? ? E8 ? ? ? ?", 12);
+    // Entry 1 swatch apply (ApplyColorFromColorSetPopupController*, int index) & Settings colour-set page refresh
+    // (RTTI ".?AVColorSetPreferenceController@ColorSetPreference@Project@Steinberg@@")
+    F("ApplyColorPopup::applyIndex", 0x2E58290, "48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 20 48 63 FA");
+    F("ColorSetPreferenceController::refresh", 0x2E60070, "40 57 48 83 EC 20 48 8B F9 48 81 C1 18 01 00 00");
+    // Start colour, entries 2-4, and palette remap/delete helpers (T3 / T3b):
+    // Four-entry primary vtables (ictrl - 0x10; resolved via H->vtable):
+    //   .?AVApplyColorFromColorSetPopupController@Coloring@Steinberg@@ (0x45B1BF0)
+    //   .?AVMTrackEventColorController@Steinberg@@                     (0x4477D28)
+    //   .?AVMEventColorController@Steinberg@@                          (0x4477B30)
+    //   .?AVSelectColorFromColorSetPopupController@Coloring@Steinberg@@(0x45B38A0)
+    C("MEvent::getColorIndex", 0x2743F60, "E8 ? ? ? ? 84 C0 74 27 E8 ? ? ? ? 4C 8B 00", 0);
+    F("MTrackEvent::fromList", 0x272D9F0, "48 8B 41 58 48 83 C1 58 48 FF A0 08 01 00 00");
+    F("MEventColorControllerBase::getResolvedColor", 0x277F640, "48 89 5C 24 10 57 48 83 EC 20 48 8B F9 48 8B DA 48 8B 89 08 01 00 00");
+    F("MColorCommand::create", 0x1D0B710, "48 89 5C 24 18 48 89 4C 24 08 55 56 57 41 54 41 55 41 56 41 57 48 83 EC 30 4D 8B E1 45 8B F8");
+    F("MCommand::pushToHistory", 0x271F530, "48 89 5C 24 08 48 89 6C 24 10 56 57 41 56 48 83 EC 20 49 8B F8 4C 8B F2 48 8B E9");
+    C("MEventColoringTransformerTraversal::ctor", 0x2E62A50,
+      "48 8D 4C 24 40 E8 ? ? ? ? 90 4C 8D 44 24 40 48 8B D7 48 8D 4C 24 28 E8 ? ? ? ? 48 8B 03 41 B1 01 45 33 C0 "
+      "48 8D 54 24 28 48 8B CB FF 90 C0 03 00 00", 0x18);
+    F("MCommandPreparer::ctor",   0x2722270, "40 53 48 83 EC 20 48 8D 05 ? ? ? ? 48 89 51 08");
+    F("MCommandPreparer::dtor",   0x2722300, "40 53 48 83 EC 20 48 8B D9 48 8D 05 ? ? ? ? 48 89 01 48 8B 49 18 48 85 C9 74 2D");
+    F("MCommandPreparer::commit", 0x27241E0, "40 53 55 56 57 48 83 EC 28 48 8B EA 48 8B D9 40 32 FF");
+    // Embedded Cubase colour picker (AppUI::Colors::Pickers; RTTI guards:
+    //   .?AVHSVModel@Pickers@Colors@AppUI@Steinberg@@       0x47039F8
+    //   .?AVViewController@Pickers@Colors@AppUI@Steinberg@@ 0x4703DD8)
+    F("Pickers::Params::setColor",     0x3600050, "40 53 55 56 57 48 83 EC 38 48 8B DA 48 8B F9 C7 44 24 20 00 00 00 00 44 0F B7 C2");
+    F("Pickers::Params::setSource",    0x3600120, "48 89 5C 24 10 57 48 83 EC 20 48 8B 1A 48 8B F9 48 8B 49 18");
+    F("Pickers::createModel",          0x35FCB00, "48 89 5C 24 18 48 89 4C 24 08 55 56 57 48 83 EC 30 48 8B F2 48 8B F9 33 ED 89 6C 24 20");
+    F("Pickers::ViewController::ctor", 0x35FB220,
+      "48 89 5C 24 18 48 89 74 24 20 48 89 4C 24 08 57 48 83 EC 20 48 8B FA 48 8B D9 48 8D 05 ? ? ? ? 48 89 01 "
+      "C7 41 08 01 00 00 00 48 8D 05 ? ? ? ? 48 89 01 48 8D 05 ? ? ? ? 48 89 01 48 8D 05 ? ? ? ? 48 89 41 10 "
+      "48 8D 05 ? ? ? ? 48 89 41 18 48 8D 41 20 48 89 44 24 38 33 F6");
+    F("GTK::Color::fromArgb",          0x38F22C0, "8B C2 C1 E8 10 44 0F B6 C0 8B C2 C1 E8 08");
+    F("GTK::Color::rgbToHsv",          0x38F3AC0, "48 89 5C 24 08 48 89 7C 24 10 0F B6 41 01");
+    F("Pickers::runPopup",             0x35FFEA0, "48 89 5C 24 08 55 56 57 41 56 41 57 48 8D 6C 24 C9 48 81 EC D0 00 00 00 4C 8B F2 45 33 FF");
+    // UIWizard::createViewFromNode(wizard, FViewNode*, IController*, binding): sole caller is UIWizard::createViewItem
+    // (0x3587C80); hooked by skinext so a declined named-view factory returns NULL before FLayoutNodeGateway (0x3800C50)
+    // stamps the tag's size= or parent->addView() inserts it into a flow layout.
+    F("UIWizard::createViewFromNode",  0x35822A0,
+      "48 89 5C 24 08 4C 89 44 24 18 48 89 54 24 10 55 56 57 41 54 41 55 41 56 41 57 "
+      "48 8D AC 24 40 F4 FF FF 48 81 EC C0 0C 00 00 4D 8B E1 4D 8B F0 4C 8B F9");
+
     // --- object layout (16.0.5) ---
     m.offsets = {
         { "MProject.activeRoot",          0xF8 },
+        // Edit History for mods (undo.cpp): MRoot -> its GUndoManager, and what the core API reads and calls there
+        { "MRoot.impl",                          0x178 },
+        { "MRootImpl.undoManager",               0xC0 },   // IUndoManager* (= GUndoManager + 0x10)
+        { "GUndoManager.iundoManager",           0x10 },
+        { "GUndoManager.refcount",               0x08 },   // FObject's
+        { "GUndoManager.flags",                  0xB0 },   // bit 0: a batch undo / redo runs
+        { "GUndoManager.openAction",             0xB8 },   // GAction* of the open group, null when none
+        { "GUndoManager.groupDepth",             0xC0 },
+        { "GAction.size",                        0xC0 },   // what beginGroup allocates for one
+        { "GAction.targets",                     0x18 },   // TArray<IPtr<IActionTarget>>
+        { "GAction.state",                       0x40 },   // 1 done, 2 undone
+        { "TArray.vslot.count",                  2 },
+        { "TArray.vslot.clear",                  9 },      // releases every element
+        { "TArray.vslot.at",                     10 },     // (int) -> the element's address
+        { "FObject.vslot.addRef",                1 },
+        { "FObject.vslot.release",               2 },      // the deleting dtor (vslot 4) at 0
+        { "IUndoManager.vslot.addRef",           1 },
+        { "IUndoManager.vslot.release",          2 },
+        { "IUndoManager.vslot.addDoneAction",    4 },      // bool (GAction*): absorbed into the open group, or a new step
+        { "IUndoManager.vslot.undo",             5 },
+        { "IUndoManager.vslot.redo",             6 },
+        { "IUndoManager.vslot.grouping",         18 },     // -> GUndoManager + 0x78
+        { "IUndoGrouping.vslot.beginGroup",      1 },
+        { "IUndoGrouping.vslot.endGroup",        2 },      // bool (const char16_t* title): 1 only when it added a step
         { "MRoot.trackList",              0x90 },
         { "MRoot.projectIface",           0x98 },    // IProject4 subobject inside MRoot
         { "IProject.vslot.getPath",       10 },      // +0x50: IPath* getPath() -> FNPath + 0x10 (borrowed)
@@ -797,6 +982,39 @@ Map builtin16_0_5()
         { "FNode.vslot.countChildren",    31 },
         { "FNode.vslot.getChild",         32 },
         { "VSTChannel.inserts",           0x1620 },
+        { "VSTChannel.modulators",        0x1618 },    // ASlotFolder "Modulators": fixed slot count made with the channel (0x2C2B990), APluginSlot each (selector category 10)
+        { "ModService.vslot.removeModulator", 52 },    // +0x1A0: bool (APluginSlot*, bool checkOnly): Cubase's Remove (removeModulatorLater's lambda)
+        { "ModService.vslot.moveModulator",   55 },    // +0x1B8: bool (APluginSlot* src, APluginSlot* dst, bool duplicate, bool checkOnly): the card menu's "move to"
+        { "ModService.vslot.sourcesOfDevice", 30 },    // +0xF0: vector<DeviceParamID>* (vector* out, int64 deviceId): a modulator's outputs
+        { "ModService.vslot.startLearn",  47 },        // +0x178: void (const DeviceParamID* source, int64 restrictDevice, const Connection* tmpl)
+        { "ModService.vslot.stopLearn",   48 },        // +0x180: void (const DeviceParamID* source, const Connection* tmpl): only when both match the running learn
+        { "ModService.learnOn",           0x1B8 },     // int32: 1 while a learn runs (the touch hook 0x1C114A0 reads it)
+        { "ModService.learnSource",       0x1C0 },     // DeviceParamID of the running learn
+        { "ModService.learnTemplate",     0x1E0 },     // Connection template of the running learn: source / target ids (32 B) compared by stopLearn
+        { "ModService.vslot.addListener", 1 },         // void (IListener*): under the service mutex (+0xA8)
+        { "ModService.vslot.removeListener", 2 },      // void (IListener*)
+        { "ModService.vslot.tryCreateConnection", 7 }, // int (const ConnectionAddress*, bool checkOnly): 6 made / would be
+        { "ModService.vslot.removeConnection", 8 },    // void (const ConnectionAddress*)
+        { "ModService.vslot.updateConnection", 9 },    // void (Connection* copy): config 16 B; releases the copy's +0x38
+        { "ModService.vslot.activateConnection", 11 }, // void (const ConnectionAddress*, bool on)
+        { "ModService.vslot.connectionsForSource", 31 },       // vector<Connection>* (vector* out, const DeviceParamID*)
+        { "ModService.vslot.connectionsForTargetDevice", 32 }, // vector<Connection>* (vector* out, int64 deviceId)
+        { "ModService.vslot.getRootValue", 44 },       // bool (IEditController*, const DeviceParamID*, double* out)
+        { "Effect.instance",              0x50 },      // VstCtrlInternalEffect: IInstance subobject; vslot 3 = int64 runtime device id
+        { "Instance.vslot.id",            3 },
+        { "ModulatorsUIContext.size",     0x70 },
+        { "ModulatorsUIContext.keepTrack", 0x18 },
+        { "ModulatorsUIContext.track",    0x20 },
+        { "ModulatorsCtrl.size",          0x1B8 },     // breakout / Lower Zone controller (openBreakout's operator new)
+        { "ModulatorsCtrl.context",       0xC8 },      // ModulatorsUIContext* (read by the Lower Zone open-in-window: isLowerzoneOpenInWindow)
+        { "ModulatorsCtrl.windowRef",     0x1B0 },     // WeakAddressRef* of the breakout window (closeWindow's signature)
+        { "ModulatorsCtrl.icontroller",   0x10 },      // IController subobject: UIWizard::createView's controller
+        { "ModulatorsCtrl.vtSlots",       28 },        // primary vtable slots of both controllers
+        { "ModulatorsCtrl.vslot.openInOtherPlace", 25 },
+        { "ModulatorsCtrl.vslot.isInLowerzone",    26 },   // checkCondition("isInLowerzone") (0x1BFCC00)
+        { "ModulatorsCtrl.vslot.onCommand",        27 },   // key command handler: Open Modulators in Window / in Lower Zone
+        { "UWindow.weakSubobj",           0x20 },      // what WeakAddressRef::get takes (closeWindow's signature: lea rcx,[rdx-0x20])
+        { "PlugFrame.hwnd",               0x30 },      // HWND in what Win32PlugFrame::create returns (Win32PlugView + 0x40)
         { "APluginSlot.index",            0x280 },
         { "APluginSlot.vslot.getDevice",  117 },
         { "APluginSlot.vslot.setDeactivated", 126 },   // setDeactivated(bool, bool, bool): flag 0x40
@@ -954,7 +1172,9 @@ Map builtin16_0_5()
         { "CommandManager.orphans",              0x120 },  // CmLinkedList of GKeyCommand: file bindings of unknown commands
         { "ICommandManager.vslot.register",      0 },      // (cat, name, const wchar_t* desc, const u32* key, group) -> GCommand*
         { "ICommandManager.vslot.addKey",        2 },      // (cat, name, const u32* key) -> bool; refuses a used key
+        { "ICommandManager.vslot.find",          3 },      // (cat, name) -> GCommand* or null
         { "ICommandManager.vslot.findBinding",   4 },      // (const u32* key) -> GKeyCommand* by normalised hash (+0x14)
+        { "ICommandManager.vslot.execute",       5 },      // (GCommand*, int 0) -> u64: what a bound key press runs (0x367ec30)
         { "ICommandManager.vslot.addHandler",    8 },      // (handler*): vslot 0 = u64 (self, cat, name, char canOnly)
         { "ICommandManager.vslot.removeHandler", 9 },
         { "CmContainer.vslot.count",             26 },     // +0xD0, CmLinkedList and CmOrderedArray
@@ -962,10 +1182,31 @@ Map builtin16_0_5()
         { "CmLinkedList.vslot.remove",           30 },     // +0xF0 (item) -> bool: unlinks; an owning list (mode 1-2) releases it
         { "CmLinkedList.vslot.newIterator",      39 },     // +0x138 -> heap iterator, vslot 0 = deleting dtor
         { "CmIterator.vslot.next",               2 },      // -> item or null
+        { "GCommand.display",                    0x40 },   // FString: the command's text in Cubase's UI language
         { "GKeyCommand.key",                     0x10 },   // u32: u16 key, flags byte, modifier byte
         { "GKeyCommand.category",                0x18 },   // FString
         { "GKeyCommand.name",                    0x30 },   // FString
         { "FDefaultPool.applied",                0x99 },   // u8: 1 once applyAll ran ("Global Settings")
+        // --- Colour popups, Settings colour page & embedded picker (Custom T1/T2) ---
+        { "Preferences.Manager.root",                  0x20 },   // root Preferences::Node inside Preferences::Manager (openEditor 0x3596490)
+        { "ColorSetPreferenceController.leafSubobj",   0x28 },   // leaf.b in preference tree = ctrl + 0x28 (0x2E5E800)
+        { "ColorPopup.selectionAccessor",              0x200 },  // ApplyColorFromColorSetPopupController -> SelectionAccessor*
+        { "SelectionAccessor.focusedView",             0x30 },   // GuardPtr<MTimeView>
+        { "ColorPopup.ifaceSubobj",                    0x28 },   // shared colour-set popup interface (vslot 3 IColorSet*, vslot 4 colorIndex)
+        { "ColorPopup.vslot.getColorSet",              3 },
+        { "ColorPopup.vslot.getIndexValue",            4 },
+        { "EventColorCtrl.colorIndex",                 0x120 },  // MTrackEventColorController / MEventColorController colorIndex IntValue*
+        { "SelectColorCtrl.colorIndex",                0x150 },  // SelectColorFromColorSetPopupController colorIndex IntDefValue*
+        { "BindingValue.vslot.setMax",                 32 },     // +0x100: raise max on entries 2/3 after append
+        { "UWindow.vslot.close",                       120 },    // +0x3C0: UPopupWindow / UPanel close
+        { "Pickers.ViewController.model",              0x30 },
+        { "Pickers.ViewController.window",             0x40 },
+        { "Pickers.Model.valueContainer",              0x60 },
+        { "Pickers.Model.vslot.getColor",              3 },
+        { "Pickers.Model.vslot.init",                  10 },
+        { "Pickers.Model.vslot.recompute",             11 },
+        { "Pickers.Model.vslot.cancel",                15 },
+        { "Pickers.Model.vslot.accept",                16 },
     };
     return m;
 }

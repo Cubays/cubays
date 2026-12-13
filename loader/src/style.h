@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <cubays/cubays.h>
 
@@ -28,5 +29,10 @@ bool nativeSettingsPage();
 
 // Read one file out of an SRF3 archive (Cubase skin format).
 bool srfRead(const std::wstring& srfPath, const char* entry, std::string& out);
+// Read one file without keeping the archive cached in memory.
+bool srfReadOnce(const std::wstring& srfPath, const char* entry, std::string& out);
+// Calls `fn(entryPath, xmlContent)` for every .xml entry in an SRF3 archive (reads the file once, drops it after).
+bool srfForEachXml(const std::wstring& srfPath,
+                   const std::function<void(const std::string&, const std::string&)>& fn);
 
 } // namespace cucu::style

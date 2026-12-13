@@ -1,7 +1,9 @@
 // "Restart Cubase" notice (see notice.h). Cubase has no non-modal message control: its AlertBox is modal and its
 // own "Restart" push switch (warningIcon in sequencer.warning) lives in Settings only. So the notice is Cubase's
 // palette popup (PopupPaletteFrame: title tab, double rule, close cross - the frame of Set up Tabs) carrying that
-// switch's warning glyph, shown without activation. Text follows Cubase's UI language.
+// switch's warning glyph, shown without activation. Text follows Cubase's UI language. A Restart button runs Cubase's
+// own File > Restart Application command (its save prompt and relaunch), labelled with Cubase's text for it. After an
+// error (a mod crash or a core fault) the button first asks whether to save a copy of the project (restartNow).
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
@@ -9,7 +11,9 @@
 #include <string>
 #include <vector>
 #include "canvas.h"
+#include "cubase.h"
 #include "i18n.h"
+#include "keycmd.h"
 #include "log.h"
 #include "manager.h"
 #include "notice.h"
@@ -21,13 +25,20 @@ namespace cucu::notice {
 
 namespace {
 
-struct Item { std::string key, name; Change how; bool announced = false; };
+struct Item { std::string key, name; Change how; bool announced = false; int count = 1; };
 
 constexpr ULONGLONG kSettleMs = 1000;            // reports this close together become one notice
 constexpr float kMinW = 300, kMaxW = 560;
 constexpr float kPadX = 14, kIconW = 26, kRow = 20, kFootGap = 8, kFootH = 18, kPadY = 12;
+constexpr float kBtnGap = 10, kBtnH = 26, kBtnPad = 14, kBtnMinW = 84;
+constexpr const char* kRestartCat = "File";      // Cubase's command, as in Key Commands.xml
+constexpr const char* kRestartCmd = "Restart Application";
+constexpr const char* kSaveCopyCmd = "Save New Version";   // Cubase's own: <name>-01.cpr next to the project, the original file untouched
+constexpr const char* kSaveAsCmd = "Save As";              // a project never saved has no file to version: Cubase's Save As dialog
 constexpr float kMarginRight = 20, kMarginBottom = 44;   // from the window's lower right edge: clear of its status line
 constexpr size_t kMaxRows = 5;
+constexpr ULONGLONG kLatchMs = 10000;            // long enough to quit; short enough to press again after Cancel at the save question.
+                                                 // Kept through a close / re-show of the popup (Cubase closes the project window while it quits)
 
 std::vector<Item> g_items;
 ULONGLONG g_lastReport = 0;
@@ -40,7 +51,19 @@ bool g_dismissed = false;                        // closed with the cross: stays
 bool g_relayout = false;                         // text changed while shown
 bool g_hotClose = false, g_armed = false;
 CuRect g_closeR{};
+std::string g_btnLabel;                          // Cubase's text of the restart command; empty: no such command, no button
+CuRect g_btnR{};
+bool g_hotBtn = false, g_armedBtn = false;
+bool g_restarting = false;                       // the command is running (it may sit in Cubase's save question)
+ULONGLONG g_latchUntil = 0;                      // after a start the button stays off for kLatchMs: a double click or a second press
+                                                 // must not run the command again while Cubase is saving / quitting
 std::string g_shownText;                         // what the popup was sized for
+std::string g_loggedShape;                       // the same without digits: a count that only ticks up is not logged again
+bool g_unstableNote = false;                     // Cubays itself put Cubase into its unstable mode (askSaveCopy): the notice says so
+bool g_copyOffered = false;                      // the Restart button will ask about a copy (copyOffered); sampled by the ticker
+bool g_stopped = false;                          // stop() ran: later faults are not kept for a start
+std::string g_earlyWhere;                        // faults before start() (runtime start steps): shown once the notice runs
+int g_earlyTimes = 0;
 
 bool zh() { return !strcmp(i18n::uiLanguage(), "zh"); }
 const char* T(const char* en, const char* zhs) { return zh() ? zhs : en; }
@@ -55,6 +78,11 @@ std::string nameOf(const Item& it)
 
 std::string lineOf(const Item& it)
 {
+    if (it.how == Change::Fault) {          // the frame's name is for the log: it means nothing to a user
+        std::string s = T("Cubays core error", "Cubays 核心出错");
+        if (it.count > 1) s += zh() ? "（共 " + std::to_string(it.count) + " 次）" : " (" + std::to_string(it.count) + " times)";
+        return s;
+    }
     std::string n = nameOf(it);
     if (it.how == Change::Crashed) return n + T(" crashed", " 崩溃了");
     return it.how == Change::Removed ? n + T(" was removed", " 已移除") : n + T(" was updated", " 已更新");
@@ -75,12 +103,11 @@ std::vector<std::string> announced()
         r.push_back(lineOf(it));
         ++shown;
     }
-    for (auto& it : g_items)
-        if (it.announced && it.how == Change::Crashed) {   // what the crash means for the project, once
-            r.push_back(T("Cubase is now unstable: saving makes a new version of the project.",
-                          "Cubase 已进入不稳定状态：保存会另存为项目的新版本。"));
-            break;
-        }
+    bool unstable = g_unstableNote;                    // what an error means for the project, once
+    for (auto& it : g_items) unstable |= it.announced && it.how == Change::Crashed;
+    if (unstable)
+        r.push_back(T("Cubase is now unstable: saving makes a new version of the project.",
+                      "Cubase 已进入不稳定状态：保存会另存为项目的新版本。"));
     return r;
 }
 
@@ -90,7 +117,11 @@ std::string footer()
     size_t n = 0;
     bool crashed = false;
     for (auto& it : g_items) if (it.announced) { one = &it; ++n; crashed |= it.how == Change::Crashed; }
-    if (crashed) return T("Save, then restart Cubase.", "请保存，然后重启 Cubase。");   // first: the user's work is at stake
+    bool fault = std::any_of(g_items.begin(), g_items.end(), [](const Item& i) { return i.announced && i.how == Change::Fault; });
+    if (crashed || fault) {                                       // first: the user's work is at stake
+        if (!g_btnLabel.empty() && g_copyOffered) return T("Restart Cubase: you can save a copy of the project first.", "重启 Cubase：重启前可先保存项目副本。");
+        return crashed ? T("Save, then restart Cubase.", "请保存，然后重启 Cubase。") : T("Restart Cubase to clear the error.", "重启 Cubase 以清除该错误。");
+    }
     if (n != 1) return T("Restart Cubase to apply the changes.", "重启 Cubase 后生效。");
     if (one->how == Change::Removed) return T("Restart Cubase to unload it.", "重启 Cubase 后卸载。");
     if (one->key.rfind("mod:", 0) == 0) return T("Restart Cubase to load the new version.", "重启 Cubase 后加载新版本。");
@@ -105,7 +136,12 @@ std::string fingerprint()
 }
 
 // ------------------------------------------------------------------ popup
-float contentHeight(size_t rows) { return tabhost::kPaletteHead + kPadY + rows * kRow + kFootGap + kFootH + kPadY; }
+bool latched() { return g_latchUntil && GetTickCount64() < g_latchUntil; }
+
+float contentHeight(size_t rows)
+{
+    return tabhost::kPaletteHead + kPadY + rows * kRow + kFootGap + kFootH + (g_btnLabel.empty() ? 0 : kBtnGap + kBtnH) + kPadY;
+}
 
 void paint(void*, CuCanvas c)
 {
@@ -123,12 +159,18 @@ void paint(void*, CuCanvas c)
         y += kRow;
     }
     k->text({ x, y + kFootGap, b.w - x - kPadX, kFootH }, footer().c_str(), CU_FONT_SMALL, style::color(CU_COL_TEXT_DIM), CU_ALIGN_LEFT);
+    if (!g_btnLabel.empty()) {
+        float bw = std::max(kBtnMinW, k->measure(g_btnLabel.c_str(), CU_FONT_LABEL) + 2 * kBtnPad);
+        g_btnR = { b.w - kPadX - bw, y + kFootGap + kFootH + kBtnGap, bw, kBtnH };
+        tabhost::paintPaletteButton(k, g_btnR, g_btnLabel.c_str(), !g_restarting && !latched(), g_hotBtn, g_armedBtn && g_hotBtn);
+    } else g_btnR = {};
     k->strokeRect(b, style::color(CU_COL_POPUP_BORDER), tabhost::kPaletteRad, 1);
 }
 
-void closeNow()
+void closeNow(const char* why = nullptr)
 {
     if (!g_canvas) return;
+    if (why) CU_LOGI("notice: closed (%s)", why);
     Canvas* k = g_canvas;
     k->closePopup();                             // its close handler clears g_canvas and releases
     g_canvas = nullptr;
@@ -137,23 +179,180 @@ void closeNow()
 void dismiss()
 {
     g_dismissed = true;
-    closeNow();
+    closeNow("closed with its cross");
+}
+
+bool inRect(CuRect r, CuPoint p) { return r.w > 0 && p.x >= r.x && p.y >= r.y && p.x < r.x + r.w && p.y < r.y + r.h; }
+
+bool errorItems()
+{
+    return std::any_of(g_items.begin(), g_items.end(), [](const Item& i) { return i.how == Change::Crashed || i.how == Change::Fault; });
+}
+
+// Whether the Restart button will ask about a copy now (askSaveCopy's first three exits are the ones that do not): a project
+// Cubays can see is open and Cubase's question box is there. The footer says only what will happen.
+bool copyOffered() { return cb::projectFileAvailable() && cb::activeRoot() && cb::alertAvailable(); }
+
+// Cubase's own word for a button: in a Chinese UI its translator's text for the English key, ours when it has none; the
+// English key itself in an English UI.
+std::wstring cubaseWord(const wchar_t* en, const char* zhFallback)
+{
+    if (!zh()) return en;
+    std::wstring t = i18n::cubaseTranslate(en);
+    return t.empty() || t == en ? widen(zhFallback) : t;
+}
+
+bool samePath(const std::wstring& a, const std::wstring& b)
+{
+    return a.size() == b.size() && CompareStringOrdinal(a.c_str(), (int)a.size(), b.c_str(), (int)b.size(), TRUE) == CSTR_EQUAL;
+}
+
+enum class Copy { Saved, Failed, Cancelled };
+
+// Saves the open project as a new file through Cubase's own command, so Cubase names and places it and the original
+// project file is never written: Save New Version makes <name>-01.cpr next to it and the open project moves there; a project
+// never saved has no file to version, so Cubase's Save As dialog asks where it goes. The command runs Cubase's dialog inside
+// this call (it returns once the dialog is answered), so the result is judged after that, by the file alone: Saved = the open
+// project now is a file that exists (and another one than before); no such file after a Save As dialog = the user cancelled it
+// (Cancelled: not described as a failure); no file after Save New Version, or a Save As Cubase refused at once = Failed.
+// `copy` = the file. (A Save As cancelled in Cubase's dialog returns -1, the same as a refused command.)
+Copy saveCopy(std::wstring& copy)
+{
+    std::wstring before;
+    bool hadFile = cb::activeProjectFile(before) && GetFileAttributesW(before.c_str()) != INVALID_FILE_ATTRIBUTES;   // a never-saved project has a planned path, no file
+    const char* cmd = hadFile ? kSaveCopyCmd : kSaveAsCmd;
+    CU_LOGI("notice: saving a copy of the project (%s%s)", cmd, hadFile ? "" : ", it has no file yet");
+    ULONGLONG t0 = GetTickCount64();
+    bool ran = keycmd::runCommand(kRestartCat, cmd);
+    bool dialogShown = ran || GetTickCount64() - t0 >= 400;          // a refused command comes back at once, a dialog took the user's time
+    std::wstring now;
+    if (cb::activeProjectFile(now) && !now.empty() && !(hadFile && samePath(now, before)) &&
+        GetFileAttributesW(now.c_str()) != INVALID_FILE_ATTRIBUTES) {   // a never-written project: Save As may write the planned path itself
+        copy = now;
+        return Copy::Saved;
+    }
+    return !hadFile && dialogShown ? Copy::Cancelled : Copy::Failed;
+}
+
+enum class Proceed { Restart, Stay };
+
+// Puts Cubase into its unstable mode (the flag only) so that Cubase's own save question after Restart Application (a modified
+// project, another open project) saves a new version, never over the project file. Kept when the restart then does not
+// happen (Cancel at Cubase's question): after an error that is wanted, a possibly damaged state must not go over the
+// project file, and the notice says so (g_unstableNote). Cubase gives no safe way to tell a cancelled restart from a slow
+// answer (the command returns before its question is answered), so it is not taken back. False: not possible on this build.
+bool protectProject()
+{
+    if (!cb::unstableAvailable()) {
+        CU_LOGW("notice: Cubase's unstable mode is not available on this build - its own save question after the restart may write over the project file");
+        return false;
+    }
+    if (!cb::cubaseUnstable()) {
+        cb::setCubaseUnstable();
+        g_unstableNote = true;
+        CU_LOGI("notice: Cubase put into its unstable mode for the restart: its save question saves a new version");
+    }
+    return true;
+}
+
+// After an error: asks whether to save a copy of the open project before the restart (Cubase's own question box: Save a
+// Copy / Don't Save / Cancel). Cancel, Esc, or a copy that could not be made and was not given up keeps Cubase running with
+// the notice up, and changes nothing. Otherwise the project is protected (protectProject) before the restart goes on. What
+// cannot be done on this build is not promised: the text says so, or the plain restart runs with a log line.
+Proceed askSaveCopy()
+{
+    if (!cb::projectFileAvailable()) {                  // the open project cannot be read here: no copy to make, only protect
+        CU_LOGW("notice: the open project cannot be read on this build - no copy question");
+        protectProject();
+        return Proceed::Restart;
+    }
+    if (!cb::activeRoot()) {                            // no project open (or none Cubays can see): nothing to copy, keep the flag as for the rest
+        protectProject();
+        return Proceed::Restart;
+    }
+    bool canProtect = cb::unstableAvailable();
+    if (!cb::alertAvailable()) {
+        CU_LOGW("notice: Cubase's question box is unavailable - restarting without the copy question");
+        protectProject();
+        return Proceed::Restart;
+    }
+    std::wstring text = widen(canProtect
+        ? T("Cubays found an error. Save a copy of the project before restarting?\n\n"
+            "The copy is saved next to the project as a new version; the project file itself is not changed.",
+            "检测到错误。重启前要保存项目的副本吗？\n\n"
+            "副本会作为新版本保存在项目旁边；项目文件本身不会被改动。")
+        : T("Cubays found an error. Save a copy of the project before restarting?\n\n"
+            "The copy is saved next to the project as a new version. If Cubase then asks to save the project itself, "
+            "choose Don't Save to keep the file as it is.",
+            "检测到错误。重启前要保存项目的副本吗？\n\n"
+            "副本会作为新版本保存在项目旁边。此后若询问是否保存项目本身，请选择“不保存”以保持原文件不变。"));
+    int a = cb::alertChoose(text.c_str(), widen(T("Save a Copy", "保存副本")).c_str(), cubaseWord(L"Don't Save", "不保存").c_str(),
+                            cubaseWord(L"Cancel", "取消").c_str());
+    CU_LOGI("notice: copy question answered %d (1 save a copy, 2 don't save, 3 cancel, 0 closed, -1 not shown)", a);
+    if (a != 1 && a != 2) return Proceed::Stay;         // Cancel, Esc / X, or the box could not be shown: never restart on that
+    if (a == 1) {
+        std::wstring copy;
+        Copy r = saveCopy(copy);
+        if (r == Copy::Saved) CU_LOGI("notice: copy saved as %s", narrow(copy).c_str());
+        else if (r == Copy::Cancelled) {
+            CU_LOGI("notice: Save As was cancelled - no copy made, restart cancelled");
+            return Proceed::Stay;
+        } else {
+            CU_LOGW("notice: the copy was not made");
+            std::wstring fail = widen(T("The copy of the project could not be saved. Restart anyway?",
+                                        "无法保存项目的副本。仍要重启吗？"));
+            if (cb::alertChoose(fail.c_str(), widen(g_btnLabel).c_str(), cubaseWord(L"Cancel", "取消").c_str()) != 1) return Proceed::Stay;
+        }
+    }
+    protectProject();
+    return Proceed::Restart;
+}
+
+// Cubase's File > Restart Application. It asks to save a modified project first (a modal question, answered inside
+// this call) and relaunches Cubase when it goes ahead; on Cancel the call returns and the notice stays. After an error
+// (errorItems) the copy question comes first (askSaveCopy); without one nothing changes from 0.12.0.
+void restartNow()
+{
+    if (g_restarting || latched() || g_btnLabel.empty()) return;     // a double click posts this twice
+    g_restarting = true;
+    if (g_canvas) g_canvas->invalidate();
+    if (errorItems() && askSaveCopy() == Proceed::Stay) {
+        g_restarting = false;
+        CU_LOGI("notice: restart cancelled at the copy question");
+        if (g_canvas) g_canvas->invalidate();
+        return;
+    }
+    CU_LOGI("notice: Restart pressed - running %s / %s", kRestartCat, kRestartCmd);
+    bool ok = keycmd::runCommand(kRestartCat, kRestartCmd);
+    g_restarting = false;
+    if (ok) g_latchUntil = GetTickCount64() + kLatchMs;
+    else CU_LOGW("notice: the restart command could not be started");
+    if (g_canvas) g_canvas->invalidate();
 }
 
 void mouse(void*, CuCanvas c, const CuMouseEvent* e)
 {
     auto* k = reinterpret_cast<Canvas*>(c);
-    bool in = e->pos.x >= g_closeR.x && e->pos.y >= g_closeR.y && e->pos.x < g_closeR.x + g_closeR.w && e->pos.y < g_closeR.y + g_closeR.h;
+    bool in = inRect(g_closeR, e->pos);
+    bool inBtn = inRect(g_btnR, e->pos);
     if (e->kind == CU_MOUSE_MOVE || e->kind == CU_MOUSE_LEAVE) {
         bool hot = e->kind != CU_MOUSE_LEAVE && in;
-        if (hot != g_hotClose) { g_hotClose = hot; k->invalidate(); }
+        bool hotB = e->kind != CU_MOUSE_LEAVE && inBtn;
+        if (hot != g_hotClose || hotB != g_hotBtn) { g_hotClose = hot; g_hotBtn = hotB; k->invalidate(); }
         k->setCursor(0);
     } else if ((e->kind == CU_MOUSE_DOWN || e->kind == CU_MOUSE_DOUBLE) && e->buttons == CU_BUTTON_LEFT) {
+        if (e->kind == CU_MOUSE_DOWN) {                    // a double click arms the cross only, never the button
+            g_hotBtn = inBtn;
+            g_armedBtn = inBtn;
+        }
         g_armed = in;
+        k->invalidate();
     } else if (e->kind == CU_MOUSE_UP && e->buttons == CU_BUTTON_LEFT) {
-        bool hit = g_armed && in;
-        g_armed = false;
+        bool hit = g_armed && in, hitBtn = g_armedBtn && inBtn;
+        g_armed = g_armedBtn = false;
+        k->invalidate();
         if (hit) postToUi([] { dismiss(); });    // not from inside the popup's own callback
+        else if (hitBtn) postToUi([] { restartNow(); });
     }
 }
 
@@ -202,7 +401,8 @@ void sizeFor(Canvas* k, float& w, float& h)
     float tw = k->measure(footer().c_str(), CU_FONT_SMALL);
     auto lines = announced();
     for (auto& l : lines) tw = std::max(tw, k->measure(l.c_str(), CU_FONT_LABEL));
-    w = std::clamp(kPadX + kIconW + 8 + tw + kPadX + 4, kMinW, kMaxW);
+    float bw = g_btnLabel.empty() ? 0 : std::max(kBtnMinW, k->measure(g_btnLabel.c_str(), CU_FONT_LABEL) + 2 * kBtnPad) + 2 * kPadX;
+    w = std::clamp(std::max(kPadX + kIconW + 8 + tw + kPadX + 4, bw), kMinW, kMaxW);
     h = contentHeight(lines.size());
 }
 
@@ -228,6 +428,9 @@ void show(HWND owner)
     b->cls.paint = paint;
     b->cls.mouse = mouse;
     auto* k = new Canvas(b);
+    g_btnLabel = keycmd::commandLabel(kRestartCat, kRestartCmd);
+    g_copyOffered = copyOffered();
+    if (g_btnLabel.empty()) CU_LOGI("notice: no Restart button (%s / %s unavailable or without text, see the key commands lines)", kRestartCat, kRestartCmd);
     float w, h;
     sizeFor(k, w, h);
     POINT corner{ 0, 0 };
@@ -235,12 +438,14 @@ void show(HWND owner)
     GetWindowRect(owner, &wr);
     corner = { wr.right - 1, wr.bottom - 1 };
     RECT r = placeRect(owner, Canvas::monitorScaleForPoint(corner), w, h);
-    g_hotClose = g_armed = false;
+    g_hotClose = g_armed = g_hotBtn = g_armedBtn = false;
     if (!k->attachPopup(owner, r, [k] { if (g_canvas == k) g_canvas = nullptr; k->release(); }, true)) { k->release(); return; }
     g_canvas = k;
     g_owner = GetAncestor(owner, GA_ROOT);
     g_shownText = fingerprint();
-    CU_LOGI("notice: shown (%s)", g_shownText.c_str());
+    g_loggedShape.clear();
+    for (char c : g_shownText) if (c < '0' || c > '9') g_loggedShape += c;
+    CU_LOGI("notice: shown (%s), restart button %s", g_shownText.c_str(), g_btnLabel.empty() ? "none" : g_btnLabel.c_str());
 }
 
 // Resize / move an open popup after its text or its window changed.
@@ -256,7 +461,12 @@ void follow(bool resize)
     if (cur.left == r.left && cur.top == r.top && cur.right == r.right && cur.bottom == r.bottom && !resize) return;
     SetWindowPos(g_canvas->hwnd(), nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
     g_canvas->invalidate();
-    if (resize) { g_shownText = fingerprint(); CU_LOGI("notice: updated (%s)", g_shownText.c_str()); }
+    if (resize) {
+        g_shownText = fingerprint();
+        std::string shape;
+        for (char c : g_shownText) if (c < '0' || c > '9') shape += c;
+        if (shape != g_loggedShape) { g_loggedShape = shape; CU_LOGI("notice: updated (%s)", g_shownText.c_str()); }   // not for a count ticking up
+    }
 }
 
 // ------------------------------------------------------------------ installed core
@@ -321,6 +531,8 @@ void tick()
 {
     ++g_div;
     if (g_div % 30 == 0) checkCore();
+    if (g_div % 15 == 0 && errorItems()) g_copyOffered = copyOffered();
+    if (g_latchUntil && !latched()) { g_latchUntil = 0; if (g_canvas) g_canvas->invalidate(); }   // the button is back on
 
     bool fresh = false, any = false;
     for (auto& it : g_items) { fresh |= !it.announced; any |= it.announced; }
@@ -329,10 +541,10 @@ void tick()
         g_dismissed = false;                                     // a new change is worth showing again
         any = true;
     }
-    if (!any || g_dismissed) { closeNow(); return; }
+    if (!any || g_dismissed) { closeNow(g_dismissed ? "dismissed" : "nothing left to announce"); return; }
     if (g_canvas) {
         if (fingerprint() != g_shownText) follow(true);
-        else if (g_div % 8 == 0) { if (usable(g_owner)) follow(false); else closeNow(); }   // window moved, or gone
+        else if (g_div % 8 == 0) { if (usable(g_owner)) follow(false); else closeNow("its window is gone or minimized"); }   // window moved, or gone
         return;
     }
     if (HWND owner = pickOwner()) show(owner);                   // no window yet / minimized: tried again next tick
@@ -347,11 +559,20 @@ void start()
     g_running = self;
     g_installed = dataDir() + L"\\runtime\\CubaysCore.dll";
     if (!_wcsicmp(g_running.c_str(), g_installed.c_str())) g_installed.clear();   // loaded in place (dev): nothing to compare
+    g_stopped = false;
     if (!g_tickerId) g_tickerId = addTicker(&tick);
+    if (g_earlyTimes && g_tickerId) {                // a core fault before this point (a runtime start step): shown now
+        std::string where = g_earlyWhere;
+        int times = g_earlyTimes;
+        g_earlyWhere.clear();
+        g_earlyTimes = 0;
+        reportFault(where, times);
+    }
 }
 
 void stop()
 {
+    g_stopped = true;
     if (g_tickerId) { removeTicker(g_tickerId); g_tickerId = 0; }
     closeNow();
 }
@@ -360,9 +581,30 @@ void report(const std::string& key, const std::string& name, Change how)
 {
     for (auto& it : g_items) if (it.key == key) return;
     g_items.push_back({ key, name, how, false });
+    g_latchUntil = 0;                            // a new change: the button is worth pressing again
     g_lastReport = GetTickCount64();
     if (how == Change::Crashed) CU_LOGI("notice: %s, Cubase unstable: save and restart", key.c_str());
     else CU_LOGI("notice: %s %s on disk, restart Cubase to apply", key.c_str(), how == Change::Removed ? "removed" : "changed");
+}
+
+void reportFault(const std::string& where, int times)
+{
+    if (!g_tickerId) {                           // not running yet: kept for start(); stopping: dropped
+        if (!g_stopped) { g_earlyWhere = where; g_earlyTimes += std::max(times, 1); }
+        return;
+    }
+    for (auto& it : g_items) {
+        if (it.how != Change::Fault) continue;
+        it.count += std::max(times, 1);          // the same fault again: only its count; the button stays as it is (the quit window)
+        it.name = where;
+        return;
+    }
+    Item f{ "fault", where, Change::Fault, false };
+    f.count = std::max(times, 1);
+    g_items.push_back(f);
+    g_latchUntil = 0;                            // a new error: the button is worth pressing again
+    g_lastReport = GetTickCount64();
+    CU_LOGI("notice: core fault in %s, restart Cubase to clear it", where.c_str());
 }
 
 void withdraw(const std::string& key)
@@ -372,6 +614,8 @@ void withdraw(const std::string& key)
     g_items.erase(it);
     CU_LOGI("notice: %s is the running one again", key.c_str());
 }
+
+bool errorPending() { return errorItems(); }
 
 bool coreOrUiPending()
 {

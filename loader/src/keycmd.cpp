@@ -26,9 +26,11 @@ namespace {
 // Offsets / vslots (symbols.cpp "key commands"): used only once verifyManager() passed.
 struct Layout {
     int icm = -1, bindings = -1, orphans = -1;
-    int vsRegister = -1, vsAddKey = -1, vsFindBinding = -1, vsAddHandler = -1, vsRemoveHandler = -1;
+    int vsRegister = -1, vsAddKey = -1, vsFind = -1, vsFindBinding = -1, vsExecute = -1, vsAddHandler = -1, vsRemoveHandler = -1;
     int listCount = -1, arrayAt = -1, listRemove = -1, listIterator = -1, iterNext = -1;
-    int keyKey = -1, keyCat = -1, keyName = -1, poolApplied = -1;
+    int keyKey = -1, keyCat = -1, keyName = -1, poolApplied = -1, cmdDisplay = -1;
+    uintptr_t cmdVtable = 0;             // GCommand's vtable: what a command found by name is checked against
+    bool cmdApi = false;                 // find / execute / display verified: commandLabel and runCommand (not the key layer) need them
 } L;
 
 struct Entry {
@@ -367,7 +369,7 @@ bool verifyManager()
     // Rule 1: the exact layout. Primary and ICommandManager vtables of GCommandManager, the container types.
     auto vts = hooks::vtablesOf(std::vector<std::pair<std::string, uint32_t>>{
         { ".?AVGCommandManager@Steinberg@@", 0 }, { ".?AVGCommandManager@Steinberg@@", (uint32_t)L.icm },
-        { ".?AVCmLinkedList@Steinberg@@", 0 }, { ".?AVCmOrderedArray@Steinberg@@", 0 } });
+        { ".?AVCmLinkedList@Steinberg@@", 0 }, { ".?AVCmOrderedArray@Steinberg@@", 0 }, { ".?AVGCommand@Steinberg@@", 0 } });
     uintptr_t have[4] = {};
     if (!hooks::safeCopy(g_mgr, &have[0], 8) || !hooks::safeCopy((char*)g_mgr + L.icm, &have[1], 8) ||
         !hooks::safeCopy((char*)g_mgr + L.orphans, &have[2], 8) || !hooks::safeCopy((char*)g_mgr + L.bindings, &have[3], 8))
@@ -382,6 +384,17 @@ bool verifyManager()
     int needList = std::max({ L.listCount, L.listRemove, L.listIterator });
     int needArr = std::max(L.listCount, L.arrayAt);
     if ((size_t)needIcm >= nIcm || (size_t)needList >= nList || (size_t)needArr >= nArr) return fail("vtable slots out of range");
+    // Cubase's own commands by name (commandLabel / runCommand, for the restart notice) are a separate piece: a build that
+    // lacks one of its offsets, GCommand's vtable or a slot loses only that, never the mods' key commands.
+    L.vsFind = sym::off("ICommandManager.vslot.find");
+    L.vsExecute = sym::off("ICommandManager.vslot.execute");
+    L.cmdDisplay = sym::off("GCommand.display");
+    L.cmdVtable = vts[4];
+    const char* why = L.vsFind < 0 || L.vsExecute < 0 || L.cmdDisplay < 0 ? "offsets missing from the symbol map"
+                    : !L.cmdVtable ? "GCommand's vtable not found"
+                    : (size_t)std::max(L.vsFind, L.vsExecute) >= nIcm ? "vtable slots out of range" : nullptr;
+    L.cmdApi = !why;
+    if (why) CU_LOGW("key commands: Cubase's commands by name unavailable (%s): no Restart button; mod key commands are not affected", why);
     return true;
 }
 
@@ -492,6 +505,56 @@ int setHandler(const std::string& modId, HMODULE module, const char* commandId, 
     CU_LOGI("[%s] key command %s %s%s", modId.c_str(), commandId, fn ? "attached" : "detached",
             g_active ? "" : " (key commands inactive)");
     return 1;
+}
+
+// ------------------------------------------------------------------ Cubase's own commands by (category, name)
+namespace {
+
+// GCommand* of a registered command (ICommandManager::find), null when unknown. Only an object with GCommand's own
+// vtable is handed on (execute reads its fields). Not kept: the manager owns it for the life of the process, but
+// a caller asks again each time.
+void* findCommand(const char* category, const char* name)
+{
+    if (!g_active || !L.cmdApi || !category || !name) return nullptr;
+    void* c = nullptr;
+    if (!guarded([&] { c = cb::vcall<void*>(icm(), L.vsFind, category, name); })) { CU_LOGE("key commands: find %s/%s faulted", category, name); return nullptr; }
+    if (!c) return nullptr;
+    uintptr_t vt = 0;
+    if (!hooks::safeCopy(c, &vt, sizeof vt) || vt != L.cmdVtable) {
+        CU_LOGW("key commands: %s/%s is not a plain GCommand (vtable %p) - not used", category, name, (void*)vt);
+        return nullptr;
+    }
+    return c;
+}
+
+} // namespace
+
+std::string commandLabel(const char* category, const char* name)
+{
+    if (!onUiThread()) return std::string();
+    void* c = findCommand(category, name);
+    if (!c) return std::string();
+    std::string text;
+    if (!guarded([&] { text = fstr(c, L.cmdDisplay); })) return std::string();
+    if (text.empty()) CU_LOGW("key commands: %s/%s has no display text", category, name);
+    return text;
+}
+
+bool runCommand(const char* category, const char* name)
+{
+    if (!onUiThread()) return false;
+    void* c = findCommand(category, name);
+    if (!c) { CU_LOGW("key commands: run %s/%s - the command is not there", category ? category : "?", name ? name : "?"); return false; }
+    // ICommandManager::execute (0x367ec30): what a bound key press ends in - it asks the handlers in Cubase's own order
+    // (the application's File commands among them), so Cubase's own prompts and behaviour apply. May return only after
+    // a modal question was answered. Not guarded: it runs Cubase's whole command, its modal prompt and nested message
+    // pump included, so a fault in there belongs to Cubase's own crash handling (callCore passes foreign faults on the
+    // same way); a catch-all here would unwind past Cubase's modal frames. The arguments are checked above.
+    CU_LOGI("key commands: run %s/%s", category, name);
+    unsigned long long r = cb::vcall<unsigned long long>(icm(), L.vsExecute, c, 0);
+    CU_LOGI("key commands: run %s/%s returned %llx", category, name, r);
+    if ((int)r == -1) { CU_LOGW("key commands: run %s/%s - Cubase refused the command", category, name); return false; }   // 0x367ec30: -1 = not executable
+    return true;
 }
 
 namespace {

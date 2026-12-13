@@ -22,6 +22,7 @@
 #include "runtime.h"
 #include "topbar.h"
 #include "tracks_logic.h"
+#include "undo.h"
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -64,6 +65,7 @@ struct SlotState {
     CuInsert handle = nullptr;
     bool  watched = false;         // true when a LifeDep is attached in g_liveEffects
     bool  dead = false;
+    bool  modulator = false;       // a slot of the channel's Modulators folder (after the inserts in Snapshot::slots)
     int   index = -1;
     std::string name;
     bool  active = false, bypassed = false;
@@ -71,7 +73,7 @@ struct SlotState {
     bool sameInsert(const SlotState& o) const
     {
         return slot == o.slot && device == o.device && handle == o.handle && editCtrl == o.editCtrl &&
-               !dead && !o.dead && index == o.index && name == o.name &&
+               !dead && !o.dead && modulator == o.modulator && index == o.index && name == o.name &&
                active == o.active && bypassed == o.bypassed;
     }
 };
@@ -85,7 +87,8 @@ struct Snapshot {
     void* channelId = nullptr;    // the channel's internal id (g_liveChannels): a re-created channel gets a new one
     bool  channelWatched = false; // true when a LifeDep is attached in g_liveChannels
     std::string trackName;
-    std::vector<SlotState> slots;
+    std::vector<SlotState> slots;   // the inserts, then the modulators (SlotState::modulator)
+    size_t inserts = 0;             // how many of `slots` are inserts
 };
 
 // Committed, announced snapshot: ONLY advances inside refresh() right before broadcasting
@@ -132,6 +135,7 @@ bool g_inRefresh = false;
 bool g_topbarPrimed = false;
 bool g_topbarMutationPending = false;
 bool g_announceInserts = false;       // announceInsertsChanged(): the next refresh announces CU_EVENT_INSERTS_CHANGED
+bool g_modulators = false;            // cb::modulatorsAvailable() at start(): snapshots also take the Modulators folder
 int  g_ticker = 0;
 
 struct Sub { int token; CuEventFn fn; void* user; std::string owner; };
@@ -157,11 +161,25 @@ using QcEditKey = std::tuple<CuTrack, int, std::string>;      // track, slot, ow
 struct QcEdit { void* channel; void* channelId; void* dest; };  // the channel and the parameter the gesture began on
 std::map<QcEditKey, QcEdit> g_qcEdits;
 
+// The modulation learn a mod switched on (modulatorLearn): one at a time, as Cubase's. Only bookkeeping: whether Cubase's
+// learn runs, and from which output, is always read from Cubase.
+struct ModLearn { bool on = false; CuInsert m = nullptr; void* device = nullptr; cb::ModParam src{}; std::string owner; };
+ModLearn g_modLearn;
+
+// Modulation connections: the mods that use them (CU_EVENT_MODULATIONS_CHANGED), and Cubase's change note waiting for the
+// UI thread. Cubase's listener runs under its service lock: it only sets these and posts.
+std::set<std::string> g_modConnOwners;
+std::atomic<bool> g_modConnDirty{ false };
+std::atomic<bool> g_modConnQueued{ false };
+
 void refresh();
 void scheduleRefresh();
 void pruneQcLearns(const char* why);
 void endAllQcLearns(const char* why);
+void pruneModLearn();
+void endModLearn(const char* why);
 bool pollTrackQc();
+const Snapshot* snapHolding(const SlotState* s);   // track modulators
 
 void markDirty()
 {
@@ -525,10 +543,17 @@ TopbarPoll beginTopbarPoll()
 void captureChannel(Snapshot& s, const Snapshot& prev, bool prevDead, bool assignHandles, TopbarPoll& poll)
 {
     std::vector<void*> slots = cb::insertSlots(s.channel);
+    s.inserts = slots.size();
+    if (s.channel && g_modulators) {
+        std::vector<void*> mods = cb::modulatorSlots(s.channel);
+        slots.insert(slots.end(), mods.begin(), mods.end());
+    }
     if (s.channel) s.channelId = channelIdFor(s.channel, slots, assignHandles, s.channelWatched, prev, prevDead);
-    for (void* slot : slots) {
+    for (size_t k = 0; k < slots.size(); ++k) {
+        void* slot = slots[k];
         SlotState st;
         st.slot = slot;
+        st.modulator = k >= s.inserts;
         void* dev = cb::slotDevice(slot);
         // No handle for an effect between kWillDestroy and kDestroyed (a nested pump may run this while it is still in the slot).
         if (auto eit = g_liveEffects.find(dev); eit != g_liveEffects.end() && eit->second.dep->isDying())
@@ -542,7 +567,7 @@ void captureChannel(Snapshot& s, const Snapshot& prev, bool prevDead, bool assig
         }
         st.active = cb::slotActive(slot);
         st.bypassed = cb::slotBypassed(slot);
-        if (poll.want && st.device) {
+        if (poll.want && st.device && !st.modulator) {   // modulators: no top-bar polling (insertTopbarState still reads live)
             st.topbar.st.structSize = sizeof(CuInsertTopbarState);
             if (topbar::readState(st.device, &st.topbar.st, &poll.ctx)) {
                 st.topbar.valid = true;
@@ -1022,6 +1047,8 @@ void commitAndAnnounce()
         { std::lock_guard<LoaderMutex> lock(g_endingMx); g_ending.clear(); }
         endAllEdits();   // the old project's handles end here, so close their gestures while they are known
         endAllQcLearns("project changed");   // while its channels are still known (a closed project's are gone already)
+        endModLearn("project changed");
+        undo::projectChanged();   // an Edit History group left open on the old project is committed (unless its opener still runs)
         dropTracks();
         clearLive(g_liveChannels);
         clearLive(g_liveEffects);
@@ -1051,6 +1078,7 @@ void commitAndAnnounce()
     g_activeChannel.store(g_snap.channel, std::memory_order_release);
     commitTracks(tn);
     pruneQcLearns("the track no longer has that channel live: not active nor watched, switched off or deleted");
+    pruneModLearn();
     bool qcChanged = !ch.project && pollTrackQc();
     if (ch.project) {
         childview::onProjectChanged();   // editor windows first: they go with their project, then the embeds of the rest
@@ -1408,6 +1436,72 @@ void endAllQcLearns(const char* why)
     for (uintptr_t id : g_qcLearns.prune([](uintptr_t, uintptr_t) { return false; })) qcLearnOff(id, why);
 }
 
+// Cubase's modulation learn runs now from output `src`.
+bool modLearnRunsFrom(const cb::ModParam& src)
+{
+    cb::ModParam now{};
+    return cb::modulationLearnState(&now) == 1 && now.device == src.device && now.tag == src.tag;
+}
+
+// The learn a mod switched on ends: Cubase's goes off while it still runs from that modulator's output.
+void endModLearn(const char* why)
+{
+    if (!g_modLearn.on) return;
+    ModLearn l = g_modLearn;
+    g_modLearn = {};
+    int r = modLearnRunsFrom(l.src) ? cb::modulationLearnStop() : 1;
+    CU_LOGI("modulation learn ended (%s): modulator %llu, by %s: %s", why, (unsigned long long)(uintptr_t)l.m, l.owner.c_str(),
+            r == 0 ? "switched off" : r == 1 ? "already off in Cubase" : "could not be switched off");
+}
+
+// Cubase's modulation learn goes off, whoever started it (another learn is about to take the next touch). 0 / -1.
+int stopAnyModLearn(const char* why)
+{
+    endModLearn(why);
+    if (cb::modulationLearnState(nullptr) != 1) return 0;
+    int r = cb::modulationLearnStop();
+    CU_LOGI("modulation learn (not a mod's) ended (%s): %s", why, r == 0 ? "switched off" : "could not be switched off");
+    return r;
+}
+
+// After a refresh: Cubase ended the learn itself (a connection made, Esc, another learn), or its modulator is no longer
+// in a committed snapshot (removed, replaced, its track no longer active nor watched, the project changed).
+void pruneModLearn()
+{
+    if (!g_modLearn.on) return;
+    if (!modLearnRunsFrom(g_modLearn.src)) {
+        CU_LOGI("modulation learn ended in Cubase (a connection made, Esc or another learn): modulator %llu, by %s",
+                (unsigned long long)(uintptr_t)g_modLearn.m, g_modLearn.owner.c_str());
+        g_modLearn = {};
+        return;
+    }
+    auto holds = [](const Snapshot& sn) {
+        for (const auto& sl : sn.slots)
+            if (sl.handle == g_modLearn.m) return sl.modulator && sl.device == g_modLearn.device;
+        return false;
+    };
+    bool held = holds(g_snap);
+    for (const auto& [t, w] : g_watched)
+        if (!held) held = holds(w.snap);
+    if (!held) endModLearn("its modulator is gone or its track is not active nor watched");
+}
+
+// Cubase's track Quick Controls learn goes off on every track a mod reaches (the active one, the watched ones).
+void endQcLearnsEverywhere(const char* why)
+{
+    if (!qc::trackLearnAvailable()) return;
+    auto off = [&](CuTrack t, const Snapshot& sn) {
+        tracks::QcState st;
+        if (!sn.channel || !qc::trackState(sn.channel, st) || !st.learning) return;
+        int r = qc::trackLearn(sn.channel, -1, false);
+        g_qcLearns.dropChannel((uintptr_t)sn.channelId);
+        CU_LOGI("track qc learn ended (%s): track %llu (%d)", why, (unsigned long long)(uintptr_t)t, r);
+    };
+    if (g_snap.channel && channelStillLive()) off(g_snap.trackHandle, g_snap);
+    for (const auto& [t, w] : g_watched)
+        if (watchedStillLive(w)) off(t, w.snap);
+}
+
 // Ends a mod's track QC gesture on the channel it began on, while that channel lives and the slot still drives the
 // parameter the gesture began on.
 int endQcEdit(const QcEditKey& key, const QcEdit& e)
@@ -1490,6 +1584,8 @@ void endEditsOf(const std::string& owner)
 void start()
 {
     g_running.store(true, std::memory_order_release);
+    g_modulators = cb::modulatorsAvailable();
+    if (!g_modulators) CU_LOGW("model: track modulators unavailable on this build (modulator API off)");
     g_selAdded = cb::addSelectionListener(&g_sel);
     if (!g_selAdded) CU_LOGW("model: selection listener not installed, polling only");
     g_ticker = addTicker([] { refresh(); }, "model poll");   // ~30 Hz revalidation
@@ -1504,6 +1600,9 @@ void stop()
     if (g_ticker) { removeTicker(g_ticker); g_ticker = 0; }
     if (g_selAdded) { cb::removeSelectionListener(&g_sel); g_selAdded = false; }
     endAllQcLearns("shutdown");
+    endModLearn("shutdown");
+    cb::modConnUnlisten();   // while Cubase's service is still there
+    g_modConnOwners.clear();
     g_qcOwners.clear();
     clearLive(g_liveChannels);
     clearLive(g_liveEffects);
@@ -1551,14 +1650,14 @@ int insertCount(CuTrack t)
 {
     noteIfStale();
     const Snapshot* sn = snapOf(t);
-    return sn ? (int)sn->slots.size() : 0;
+    return sn ? (int)sn->inserts : 0;
 }
 
 CuInsert insertAt(CuTrack t, int i)
 {
     noteIfStale();
     const Snapshot* sn = snapOf(t);
-    if (!sn || i < 0 || i >= (int)sn->slots.size()) return nullptr;
+    if (!sn || i < 0 || i >= (int)sn->inserts) return nullptr;
     return sn->slots[i].handle;
 }
 
@@ -1646,7 +1745,7 @@ int trackInfo(const std::string& owner, CuTrack t, CuTrackInfo* out)
         if (r.info.selected) in.flags |= CU_TRACK_SELECTED;
     } else {
         in.flags |= CU_TRACK_ENABLED;                      // it lives on the channel it holds
-        if (!w->snap.slots.empty()) in.flags |= CU_TRACK_HAS_INSERTS;
+        if (w->snap.inserts != 0) in.flags |= CU_TRACK_HAS_INSERTS;
     }
     if (r.info.hasColor) { in.flags |= CU_TRACK_HAS_COLOR; in.colorArgb = r.info.color; }
     fill();
@@ -1712,7 +1811,10 @@ int trackWatch(const std::string& owner, CuTrack t, int on)
 int insertSlotIndex(CuInsert i)
 {
     auto* s = findInSnap(i);
-    return s ? s->index : -1;
+    if (!s) return -1;
+    if (s->modulator)   // its place in the Modulators folder (the snapshot keeps the folder's order)
+        if (const Snapshot* sn = snapHolding(s)) return (int)(s - &sn->slots[sn->inserts]);
+    return s->index;
 }
 
 int insertName(CuInsert i, char* buf, int cap)
@@ -1746,12 +1848,515 @@ int insertOpenSelector(CuTrack t, int i)
     const Snapshot* sn = nullptr;
     if (t && t == g_snap.trackHandle && channelStillLive()) sn = &g_snap;
     else if (const Watched* w = watchedOf(t); w && watchedStillLive(*w)) sn = &w->snap;
-    if (!sn || i < 0 || i >= (int)sn->slots.size()) return -1;
+    if (!sn || i < 0 || i >= (int)sn->inserts) return -1;
     if (isEnding(sn->slots[i].handle)) return -1;
     int r = cb::slotToggleSelector(sn->slots[i].slot);
     if (r < 0) return -2;
     markDirty();
     return r;
+}
+
+// ---------------------------------------------------------------- track modulators
+// A modulator is a SlotState of the channel's Modulators folder, after the inserts in Snapshot::slots: every CuInsert
+// call works on it as on an insert. Remove and move are posted (they run when no mod code is on the stack, as Cubase's
+// own card menu defers its remove), and are checked against Cubase first and again when they run.
+namespace {
+size_t modulatorN(const Snapshot& sn) { return sn.slots.size() - sn.inserts; }
+
+// The committed snapshot that holds slot state `s` (the active track's or a watched one's).
+const Snapshot* snapHolding(const SlotState* s)
+{
+    auto holds = [&](const Snapshot& sn) { return !sn.slots.empty() && s >= &sn.slots.front() && s <= &sn.slots.back(); };
+    if (holds(g_snap)) return &g_snap;
+    for (const auto& [t, w] : g_watched)
+        if (holds(w.snap)) return &w.snap;
+    return nullptr;
+}
+
+const SlotState* findModulator(CuInsert m)
+{
+    const SlotState* s = find(m);
+    return s && s->modulator && s->slot && s->device ? s : nullptr;
+}
+
+// The posted remove of modulator `m`, still in `slot` with `device`; `why` names the caller in the log.
+void removeLater(CuInsert m, void* slot, void* device, const char* why)
+{
+    postToUi([m, slot, device, why] {
+        if (!g_running.load(std::memory_order_acquire)) return;
+        callCore("modulator remove", [&] {
+            const SlotState* now = findModulator(m);
+            if (!now || now->slot != slot || now->device != device) {
+                CU_LOGI("modulators: %s of modulator %llu dropped: it is gone or moved", why, (unsigned long long)(uintptr_t)m);
+                return;
+            }
+            int r = cb::modulatorRemove(slot, /*checkOnly=*/false);
+            CU_LOGI("modulators: %s of modulator %llu \"%s\": %s", why, (unsigned long long)(uintptr_t)m, now->name.c_str(),
+                    r == 1 ? "removed" : r == 0 ? "refused by Cubase" : "failed");
+            markDirty();
+        });
+    });
+}
+} // namespace
+
+bool modulatorsAvailable() { return cb::modulatorsAvailable(); }
+
+int modulatorCount(CuTrack t)
+{
+    noteIfStale();
+    const Snapshot* sn = snapOf(t);
+    return sn ? (int)modulatorN(*sn) : 0;
+}
+
+CuInsert modulatorAt(CuTrack t, int i)
+{
+    noteIfStale();
+    const Snapshot* sn = snapOf(t);
+    if (!sn || i < 0 || i >= (int)modulatorN(*sn)) return nullptr;
+    return sn->slots[sn->inserts + i].handle;
+}
+
+int insertKind(CuInsert i)
+{
+    auto* s = findInSnap(i);
+    return s ? (s->modulator ? CU_INSERT_KIND_MODULATOR : CU_INSERT_KIND_INSERT) : -1;
+}
+
+int modulatorOpenSelector(CuTrack t, int i)
+{
+    const Snapshot* sn = liveTrackSnap(t);
+    if (!sn || i < 0 || i >= (int)modulatorN(*sn)) return -1;
+    const SlotState& st = sn->slots[sn->inserts + i];
+    if (isEnding(st.handle)) return -1;
+    int r = cb::slotToggleSelector(st.slot, /*kind: modulators*/ 2);
+    if (r < 0) return -2;
+    markDirty();
+    return r;
+}
+
+int modulatorRemove(CuInsert m)
+{
+    const SlotState* s = findModulator(m);
+    if (!s || cb::modulatorRemove(s->slot, /*checkOnly=*/true) != 1) return -1;
+    removeLater(m, s->slot, s->device, "remove");
+    return 0;
+}
+
+int modulatorMove(CuInsert m, int to)
+{
+    const SlotState* s = findModulator(m);
+    const Snapshot* sn = s ? snapHolding(s) : nullptr;
+    if (!sn || to < 0 || to >= (int)modulatorN(*sn)) return -1;
+    void* src = s->slot;
+    void* dst = sn->slots[sn->inserts + to].slot;
+    void* device = s->device;
+    if (src == dst || cb::modulatorMove(src, dst, /*checkOnly=*/true) != 1) return -1;
+    postToUi([m, src, dst, device, to] {
+        if (!g_running.load(std::memory_order_acquire)) return;
+        callCore("modulator move", [&] {
+            const SlotState* now = findModulator(m);
+            const Snapshot* nsn = now ? snapHolding(now) : nullptr;
+            bool dstHeld = nsn && std::any_of(nsn->slots.begin() + nsn->inserts, nsn->slots.end(),
+                                              [&](const SlotState& x) { return x.slot == dst; });
+            if (!now || now->slot != src || now->device != device || !dstHeld) {
+                CU_LOGI("modulators: move of modulator %llu dropped: it or its target slot changed", (unsigned long long)(uintptr_t)m);
+                return;
+            }
+            int r = cb::modulatorMove(src, dst, /*checkOnly=*/false);
+            CU_LOGI("modulators: move of modulator %llu \"%s\" to slot %d: %s", (unsigned long long)(uintptr_t)m, now->name.c_str(),
+                    to + 1, r == 1 ? "accepted (Cubase moves it a moment later)" : r == 0 ? "refused by Cubase" : "failed");
+            markDirty();
+        });
+    });
+    return 0;
+}
+
+int modulatorsBypassAll(CuTrack t, int on)
+{
+    const Snapshot* sn = liveTrackSnap(t);
+    if (!sn) return -1;
+    for (size_t k = sn->inserts; k < sn->slots.size(); ++k) {
+        const SlotState& st = sn->slots[k];
+        if (st.handle && st.device && !isEnding(st.handle) && slotStillLive(st)) cb::slotSetBypassed(st.slot, on != 0);
+    }
+    markDirty();
+    return 0;
+}
+
+int modulatorsRemoveAll(CuTrack t)
+{
+    const Snapshot* sn = liveTrackSnap(t);
+    if (!sn) return -1;
+    int n = 0;
+    for (size_t k = sn->inserts; k < sn->slots.size(); ++k) {
+        const SlotState& st = sn->slots[k];
+        if (!st.handle || !st.device || isEnding(st.handle) || !slotStillLive(st)) continue;
+        if (cb::modulatorRemove(st.slot, /*checkOnly=*/true) != 1) continue;
+        removeLater(st.handle, st.slot, st.device, "remove all");
+        ++n;
+    }
+    CU_LOGI("modulators: remove all on track %llu: %d posted", (unsigned long long)(uintptr_t)t, n);
+    return 0;
+}
+
+int modulatorsOpenWindow(CuTrack t)
+{
+    const Snapshot* sn = liveTrackSnap(t);
+    if (!sn || !sn->trackEvent || !g_modulators) return -1;
+    // Cubase keeps the event: only one known alive now. The active track's comes from collectSelected in this refresh;
+    // a watched track's only while the committed list shows it (hidden / collapsed / a failed walk: nothing of it is read).
+    if (sn != &g_snap) {
+        auto it = g_tracks.find(t);
+        if (it == g_tracks.end() || !it->second.listed || g_listFailed || it->second.trackEvent != sn->trackEvent) {
+            CU_LOGI("modulators: Modulators window for track %llu refused: the track is not listed now", (unsigned long long)(uintptr_t)t);
+            return -1;
+        }
+    }
+    void* w = cb::modulatorsOpenWindow(sn->root, sn->trackEvent);
+    CU_LOGI("modulators: Modulators window for track %llu \"%s\": %s", (unsigned long long)(uintptr_t)t, sn->trackName.c_str(),
+            w ? "open" : "failed");
+    return w ? 0 : -1;
+}
+
+int trackModPanel(const std::string& owner, int id, CuTrack t, CuCanvas canvas, const CuRect* rect, const CuRect* clip, int flags)
+{
+    if (!onUiOrLog()) return -1;
+    if (!rect) { topbar::trackModPanelClose(owner, id); return 0; }
+    if (!clip || flags != 0) { topbar::trackModPanelClose(owner, id); return -1; }
+    // As modulatorsOpenWindow: the track's event only while it is known alive (the active track, or a watched one the
+    // committed list shows); Cubase's own pin rule then refuses a track without modulators (disabled, no mixer channel).
+    const Snapshot* sn = g_modulators ? liveTrackSnap(t) : nullptr;
+    bool ok = sn && sn->trackEvent && sn->root;
+    if (ok && sn != &g_snap) {
+        auto it = g_tracks.find(t);
+        ok = it != g_tracks.end() && it->second.listed && !g_listFailed && it->second.trackEvent == sn->trackEvent;
+    }
+    if (!ok) { topbar::trackModPanelClose(owner, id); return -1; }
+    return topbar::trackModPanelSet(owner, id, (void*)t, sn->root, sn->trackEvent, reinterpret_cast<Canvas*>(canvas), *rect, *clip);
+}
+
+int modulatorLearn(const std::string& owner, CuInsert m, int on)
+{
+    if (!onUiOrLog() || !cb::modulationLearnAvailable()) return -1;
+    const SlotState* s = findModulator(m);
+    int64_t dev = 0;
+    if (!s || !cb::modulatorDeviceId(s->device, &dev)) return -1;
+    // Cubase's learn source is keyed by the device id: no walk of the service's sources to answer a poll.
+    cb::ModParam now{};
+    int state = cb::modulationLearnState(&now);
+    if (state < 0) return -1;
+    bool fromM = state == 1 && now.device == dev;
+    if (on < 0) return fromM ? 1 : 0;
+    if (!on) {
+        if (g_modLearn.on && g_modLearn.m == m) g_modLearn = {};
+        if (!fromM) return 0;
+        int r = cb::modulationLearnStop();
+        CU_LOGI("modulation learn off: modulator %llu \"%s\", by %s (%d)", (unsigned long long)(uintptr_t)m, s->name.c_str(),
+                owner.c_str(), r);
+        return r;
+    }
+    if (owner.empty()) return -1;   // a learn a mod switched on ends with the mod
+    cb::ModParam src = now;           // a learn already running from m becomes the caller's
+    if (!fromM) {
+        if (!cb::modulatorSource(s->device, &src)) return -1;   // a modulator without an output
+        if (stopAnyModLearn("another modulator's learn switched on") != 0) return -1;
+        // One touch would feed both learns: Cubase's track Quick Controls learn goes off first.
+        endQcLearnsEverywhere("modulation learn switched on");
+        if (cb::modulationLearnStart(src) != 0) {
+            CU_LOGW("modulation learn on: modulator %llu \"%s\" failed", (unsigned long long)(uintptr_t)m, s->name.c_str());
+            return -1;
+        }
+    }
+    g_modLearn = { true, m, s->device, src, owner };
+    CU_LOGI("modulation learn on: modulator %llu \"%s\" (output %d), by %s", (unsigned long long)(uintptr_t)m, s->name.c_str(),
+            src.tag, owner.c_str());
+    return 0;
+}
+
+int paramTouch(CuInsert i, uint32_t id)
+{
+    if (!onUiOrLog()) return -1;
+    auto* s = find(i);
+    auto* c = s ? static_cast<IEditController*>(cb::effectEditController(s->device)) : nullptr;
+    auto* h = s ? static_cast<IComponentHandler*>(cb::effectComponentHandler(s->device)) : nullptr;
+    if (!c || !h) return -1;
+    // A gesture open on the parameter (any mod's) is a touch already: a second begin inside it would nest.
+    for (const auto& [k, e] : g_edits)
+        if (std::get<0>(k) == i && std::get<1>(k) == id) return -1;
+    bool known = false;
+    ParameterInfo pi{};
+    for (int32 k = 0, n = c->getParameterCount(); k < n && !known; ++k)
+        known = c->getParameterInfo(k, pi) == kResultOk && pi.id == id;
+    if (!known) return -1;
+    // Not noted as the mod's own edit (qc::noteOwnEdit): a touch is meant for every learn, the calling mod's own too.
+    h->beginEdit(id);
+    h->endEdit(id);
+    CU_LOGD("model: param touch insert %llu param %u", (unsigned long long)(uintptr_t)i, id);
+    return 0;
+}
+
+// ---------------------------------------------------------------- modulation connections
+namespace {
+void announceModConnections()
+{
+    g_modConnQueued.store(false, std::memory_order_release);
+    if (!g_running.load(std::memory_order_acquire) || !g_modConnDirty.exchange(false, std::memory_order_acq_rel)) return;
+    broadcastOptIn(g_modConnOwners, CU_EVENT_MODULATIONS_CHANGED);
+}
+
+// Cubase's IListener: UI thread, its service lock held. Nothing of Cubase's is called from here.
+void onModConnChanged()
+{
+    g_modConnDirty.store(true, std::memory_order_release);
+    if (!g_running.load(std::memory_order_acquire) || g_modConnQueued.exchange(true, std::memory_order_acq_rel)) return;
+    postToUi([] { callCore("modulations changed", [] { announceModConnections(); }); });
+}
+
+// A mod that calls one of the connection functions gets CU_EVENT_MODULATIONS_CHANGED; the first one turns the listener on.
+bool modConnUser(const std::string& owner)
+{
+    if (!onUiOrLog() || !cb::modConnectionsAvailable()) return false;
+    if (!owner.empty()) g_modConnOwners.insert(owner);
+    cb::modConnListen(onModConnChanged);
+    return true;
+}
+
+int64_t liveDeviceId(const SlotState* s)
+{
+    int64_t id = 0;
+    return s && s->device && cb::modulatorDeviceId(s->device, &id) ? id : 0;
+}
+
+// Every live slot of the active and watched tracks, with Cubase's runtime device id (read now: ids change on load,
+// undo and replace).
+std::vector<std::pair<int64_t, const SlotState*>> liveDeviceIds()
+{
+    std::vector<std::pair<int64_t, const SlotState*>> out;
+    auto add = [&](const Snapshot& sn) {
+        for (const auto& sl : sn.slots) {
+            if (!sl.handle || !sl.device || isEnding(sl.handle) || !slotStillLive(sl)) continue;
+            if (int64_t id = liveDeviceId(&sl)) out.emplace_back(id, &sl);
+        }
+    };
+    if (channelStillLive()) add(g_snap);
+    for (const auto& [t, w] : g_watched)
+        if (watchedStillLive(w)) add(w.snap);
+    return out;
+}
+
+const SlotState* slotOfDevice(const std::vector<std::pair<int64_t, const SlotState*>>& ids, int64_t id)
+{
+    for (const auto& [d, s] : ids)
+        if (d == id) return s;
+    return nullptr;
+}
+
+void fillConnection(CuModConnection& c, const cb::ModConnRec& r, CuInsert modulator, int output,
+                    const std::vector<std::pair<int64_t, const SlotState*>>& ids)
+{
+    int base = cb::vstParamTagBase();
+    const SlotState* t = slotOfDevice(ids, r.target.device);
+    c.output = output;
+    c.modulator = modulator;
+    c.target = t ? t->handle : nullptr;
+    c.targetKey = (uint64_t)r.target.device;
+    c.tag = (uint32_t)r.target.tag;
+    if (r.target.tag >= base) { c.paramId = (uint32_t)(r.target.tag - base); c.flags |= CU_MOD_VST_PARAM; }
+    c.depth = r.depth;
+    c.polarity = r.polarity;
+    c.active = r.active ? 1 : 0;
+}
+
+bool vstTag(uint32_t paramId, int32_t& tag)
+{
+    int base = cb::vstParamTagBase();
+    if (base <= 0 || paramId > (uint32_t)(INT32_MAX - base)) return false;
+    tag = (int32_t)(paramId + (uint32_t)base);
+    return true;
+}
+
+// The connection `c` names, as Cubase holds it now; false = none (or its modulator / output is gone).
+bool locateConnection(const CuModConnection* c, cb::ModConnRec& out)
+{
+    if (!c) return false;
+    const SlotState* m = findModulator(c->modulator);
+    std::vector<cb::ModParam> sources;
+    if (!m || !cb::modulatorSources(m->device, sources) || c->output < 0 || c->output >= (int)sources.size()) return false;
+    int64_t target = 0;
+    if (c->target) {
+        target = liveDeviceId(find(c->target));
+        if (!target) return false;
+    } else {
+        target = (int64_t)c->targetKey;
+    }
+    std::vector<cb::ModConnRec> list;
+    if (!cb::modConnectionsOf(&sources[c->output], 0, list)) return false;
+    for (const auto& r : list) {
+        if (r.target.device == target && r.target.tag == (int32_t)c->tag) { out = r; return true; }
+    }
+    return false;
+}
+
+int connectResult(int r)
+{
+    switch (r) {
+    case 6: return CU_MOD_OK;
+    case 1: return CU_MOD_EXISTS;
+    case 2: return CU_MOD_OTHER_TRACK;
+    case 3: return CU_MOD_NOT_MODULATABLE;
+    case 5: return CU_MOD_TARGET_IS_MODULATOR;
+    default: return CU_MOD_ERR;
+    }
+}
+} // namespace
+
+int modulationList(const std::string& owner, CuInsert i, CuModConnection* out, int cap)
+{
+    if (!modConnUser(owner)) return -1;
+    const SlotState* s = find(i);
+    if (!s || !s->device) return -1;
+    uint32_t stride = out && cap > 0 ? out[0].structSize : 0;
+    if (out && cap > 0 && (stride < offsetof(CuModConnection, depth) || stride > 4096)) return -1;   // unset / garbage: nothing written
+    auto ids = liveDeviceIds();
+    std::map<int64_t, std::vector<cb::ModParam>> sourcesOf;   // per modulator device, read once per call
+    std::vector<CuModConnection> all;
+    auto add = [&](const std::vector<cb::ModConnRec>& list, CuInsert modulator, int output, bool fromTarget) {
+        for (const auto& r : list) {
+            CuModConnection c;
+            memset(&c, 0, sizeof c);
+            CuInsert mod = modulator;
+            int outIdx = output;
+            if (fromTarget) {   // the modulator and which of its outputs, from the source id
+                const SlotState* ms = slotOfDevice(ids, r.source.device);
+                mod = ms && ms->modulator ? ms->handle : nullptr;
+                outIdx = 0;
+                if (ms && !sourcesOf.count(r.source.device)) cb::modulatorSources(ms->device, sourcesOf[r.source.device]);
+                if (ms)
+                    for (size_t k = 0, n = sourcesOf[r.source.device].size(); k < n; ++k)
+                        if (sourcesOf[r.source.device][k].tag == r.source.tag) outIdx = (int)k;
+            }
+            fillConnection(c, r, mod, outIdx, ids);
+            all.push_back(c);
+        }
+    };
+    if (s->modulator) {
+        std::vector<cb::ModParam> sources;
+        if (!cb::modulatorSources(s->device, sources)) return -1;
+        for (size_t k = 0; k < sources.size(); ++k) {
+            std::vector<cb::ModConnRec> list;
+            if (!cb::modConnectionsOf(&sources[k], 0, list)) return -1;
+            add(list, i, (int)k, false);
+        }
+    } else {
+        int64_t id = liveDeviceId(s);
+        std::vector<cb::ModConnRec> list;
+        if (!id || !cb::modConnectionsOf(nullptr, id, list)) return -1;
+        add(list, nullptr, 0, true);
+    }
+    int n = std::min((int)all.size(), out ? cap : 0);
+    for (int k = 0; k < n; ++k) {
+        all[k].structSize = stride;
+        memcpy((char*)out + (size_t)k * stride, &all[k], std::min<size_t>(stride, sizeof(CuModConnection)));
+    }
+    return (int)all.size();
+}
+
+int modulatorOutputs(const std::string& owner, CuInsert m, uint32_t* paramIds, int cap)
+{
+    if (!modConnUser(owner)) return -1;
+    const SlotState* s = findModulator(m);
+    std::vector<cb::ModParam> sources;
+    if (!s || !cb::modulatorSources(s->device, sources)) return -1;
+    int base = cb::vstParamTagBase();
+    for (int k = 0; paramIds && k < cap && k < (int)sources.size(); ++k)
+        paramIds[k] = sources[k].tag >= base ? (uint32_t)(sources[k].tag - base) : 0xFFFFFFFFu;
+    return (int)sources.size();
+}
+
+int modulationConnect(const std::string& owner, CuInsert m, int output, CuInsert target, uint32_t paramId, int checkOnly)
+{
+    if (!modConnUser(owner)) return CU_MOD_ERR;
+    const SlotState* ms = findModulator(m);
+    std::vector<cb::ModParam> sources;
+    if (!ms || !cb::modulatorSources(ms->device, sources) || output < 0 || output >= (int)sources.size()) return CU_MOD_ERR;
+    cb::ModParam tgt{ liveDeviceId(find(target)), 0, 0 };
+    if (!tgt.device || !vstTag(paramId, tgt.tag)) return CU_MOD_ERR;
+    int r = connectResult(cb::modConnect(sources[output], tgt, checkOnly != 0));
+    if (!checkOnly)
+        CU_LOGI("modulations: connect modulator %llu \"%s\" output %d -> insert %llu param %u, by %s: %d",
+                (unsigned long long)(uintptr_t)m, ms->name.c_str(), output, (unsigned long long)(uintptr_t)target, paramId,
+                owner.c_str(), r);
+    return r;
+}
+
+int modulationSet(const std::string& owner, const CuModConnection* c, uint32_t fields)
+{
+    if (!modConnUser(owner) || !c || !fields || (fields & ~(uint32_t)(CU_MOD_SET_DEPTH | CU_MOD_SET_POLARITY | CU_MOD_SET_ACTIVE)))
+        return -1;
+    if ((fields & CU_MOD_SET_DEPTH) && !(c->depth >= -1.0 && c->depth <= 1.0)) return -1;   // NaN too
+    if ((fields & CU_MOD_SET_POLARITY) && c->polarity != CU_MOD_BIPOLAR && c->polarity != CU_MOD_UNIPOLAR) return -1;
+    cb::ModConnRec r{};
+    if (!locateConnection(c, r)) return -1;
+    if (fields == CU_MOD_SET_ACTIVE) {   // as the connection's own switch does
+        if (!cb::modActivateConnection(r.source, r.target, c->active != 0)) return -1;
+    } else {
+        if (fields & CU_MOD_SET_DEPTH) r.depth = c->depth;
+        if (fields & CU_MOD_SET_POLARITY) r.polarity = c->polarity;
+        if (fields & CU_MOD_SET_ACTIVE) r.active = c->active != 0;
+        if (!cb::modUpdateConnection(r)) return -1;
+    }
+    cb::ModConnRec now{};
+    bool ok = locateConnection(c, now) && (!(fields & CU_MOD_SET_DEPTH) || now.depth == c->depth) &&
+              (!(fields & CU_MOD_SET_POLARITY) || now.polarity == c->polarity) &&
+              (!(fields & CU_MOD_SET_ACTIVE) || now.active == (c->active != 0));
+    CU_LOGD("modulations: set fields %u on modulator %llu output %d -> tag %u, by %s: %s", fields,
+            (unsigned long long)(uintptr_t)c->modulator, c->output, c->tag, owner.c_str(), ok ? "done" : "not taken");
+    return ok ? 0 : -1;
+}
+
+int modulationRemove(const std::string& owner, const CuModConnection* c)
+{
+    if (!modConnUser(owner)) return -1;
+    cb::ModConnRec r{};
+    if (!locateConnection(c, r) || !cb::modRemoveConnection(r.source, r.target)) return -1;
+    bool gone = !locateConnection(c, r);
+    CU_LOGI("modulations: remove modulator %llu output %d -> tag %u, by %s: %s", (unsigned long long)(uintptr_t)c->modulator,
+            c->output, c->tag, owner.c_str(), gone ? "removed" : "still there");
+    return gone ? 0 : -1;
+}
+
+int modulationRetarget(const std::string& owner, const CuModConnection* c, CuInsert target, uint32_t paramId)
+{
+    if (!modConnUser(owner)) return CU_MOD_ERR;
+    cb::ModConnRec old{};
+    if (!locateConnection(c, old)) return CU_MOD_ERR;
+    cb::ModParam tgt{ liveDeviceId(find(target)), 0, 0 };
+    if (!tgt.device || !vstTag(paramId, tgt.tag)) return CU_MOD_ERR;
+    // Cubase has no checked retarget (its updateConnectionTargetID trusts the caller): asked first, then made anew with
+    // the old settings, then the old one goes.
+    int r = connectResult(cb::modConnect(old.source, tgt, true));
+    if (r != CU_MOD_OK) return r;
+    r = connectResult(cb::modConnect(old.source, tgt, false));
+    if (r != CU_MOD_OK) return r;
+    cb::ModConnRec moved = old;
+    moved.target = tgt;
+    // Either step failing leaves things as they were: the new connection goes again, the old one stays.
+    bool kept = cb::modUpdateConnection(moved);
+    bool removed = kept && cb::modRemoveConnection(old.source, old.target);
+    if (!removed) cb::modRemoveConnection(old.source, tgt);
+    CU_LOGI("modulations: retarget modulator %llu output %d tag %u -> insert %llu param %u, by %s: %s",
+            (unsigned long long)(uintptr_t)c->modulator, c->output, c->tag, (unsigned long long)(uintptr_t)target, paramId,
+            owner.c_str(), removed ? "moved" : kept ? "old one not removed: undone" : "settings not taken: undone");
+    return removed ? CU_MOD_OK : CU_MOD_ERR;
+}
+
+int paramRootValue(const std::string& owner, CuInsert i, uint32_t id, double* out)
+{
+    if (!modConnUser(owner) || !out) return -1;
+    const SlotState* s = find(i);
+    cb::ModParam p{ liveDeviceId(s), 0, 0 };
+    if (!p.device || !vstTag(id, p.tag)) return -1;
+    return cb::modRootValue(s->device, p, out);
 }
 
 int  insertEditorShown(CuInsert i) { auto* s = find(i); return s && cb::effectEditorShown(s->device) ? 1 : 0; }
@@ -2106,10 +2711,37 @@ int trackQcLearn(const std::string& owner, CuTrack t, int slot, int on)
         CU_LOGI("track qc learn off: track %llu, by %s (%d)", (unsigned long long)(uintptr_t)t, owner.c_str(), r);
         return r;
     }
+    // One touch would feed both learns: a running modulation learn (whoever started it) goes off first.
+    if (cb::modulationLearnAvailable()) stopAnyModLearn("track Quick Controls learn switched on");
     if (qc::trackLearn(sn->channel, slot, true) != 0) return -1;
     g_qcLearns.start((uintptr_t)t, (uintptr_t)sn->channelId, owner);
     CU_LOGI("track qc learn on: track %llu slot %d, by %s", (unsigned long long)(uintptr_t)t, slot + 1, owner.c_str());
     return 0;
+}
+
+int trackQcHeader(const std::string& owner, CuTrack t, const char* name, int32_t set, int32_t* value)
+{
+    if (!onUiOrLog()) return -1;
+    tracks::QcHeaderVerdict why = tracks::qcHeaderCheck(name, set != 0, value && set ? *value : 1);
+    if (why != tracks::QcHeaderVerdict::Ok || !value) {
+        static const char* const kWhy[] = { "ok", "unknown name", "read-only name", "write-only name", "value not allowed" };
+        CU_LOGW("track qc header: '%s' %s refused (%s), by %s", name ? name : "(null)", set ? "write" : "read",
+                value ? kWhy[(int)why] : "no value pointer", owner.c_str());
+        return -1;
+    }
+    noteQcUser(owner);
+    const Snapshot* sn = liveTrackSnap(t);
+    if (!sn) return -1;
+    if (set && std::strcmp(name, "resetToDefault") == 0) {
+        // Every slot is assigned anew: gestures end first, but only when the reset will run (qc.cpp refuses it without factory QCs).
+        int32_t sup = 0;
+        if (qc::trackHeader(sn->channel, "supportSetDefaultFactoryQC", 0, &sup) == 0 && sup == 1) endQcEditsOn(t, CU_TRACK_QC_ALL);
+    }
+    int32_t asked = set ? *value : 0;
+    int r = qc::trackHeader(sn->channel, name, set, value);
+    if (set) CU_LOGI("track qc header: %s = %d on track %llu (%s, reads %d), by %s", name, (int)asked, (unsigned long long)(uintptr_t)t,
+                     r == 0 ? "ok" : "refused", r == 0 ? (int)*value : -1, owner.c_str());
+    return r;
 }
 
 int paramCount(CuInsert i) { auto* c = ec(i); return c ? c->getParameterCount() : 0; }
@@ -2204,6 +2836,8 @@ void unsubscribeOwner(const std::string& owner)
     // Its track Quick Controls learn ends (Cubase's learn goes off unless another mod's is on the same track).
     g_qcOwners.erase(owner);
     for (uintptr_t id : g_qcLearns.dropOwner(owner)) qcLearnOff(id, "mod unloaded");
+    if (g_modLearn.on && g_modLearn.owner == owner) endModLearn("mod unloaded");
+    g_modConnOwners.erase(owner);
     // Its tracks are no longer watched for it (mod unload); a track no mod watches any more drops its snapshot.
     g_trackOwners.erase(owner);
     bool unwatched = false;

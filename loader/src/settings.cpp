@@ -15,6 +15,7 @@
 #include "product.h"
 #include "runtime.h"
 #include "settings.h"
+#include "skinext.h"
 #include "style.h"
 #include "symbols.h"
 #include "watchdog.h"
@@ -70,11 +71,13 @@ CtorFn g_origCtor = nullptr;
 bool   g_layoutBad = false;
 int    g_dialogsBuilt = 0;      // Settings dialogs constructed this session (openAt: did its call open one?)
 
+bool templatesActive();
+
 void* __fastcall hkDialogCtor(void* self, const PNode* root, const void* path)
 {
     const PNode* use = root;
     ++g_dialogsBuilt;
-    if (root && !g_layoutBad) {
+    if (root && !g_layoutBad && templatesActive()) {
         static bool dumped = false;
         if (!dumped) { dumped = true; dumpTree(*root, 0); }
         if (!sane(*root)) {
@@ -98,90 +101,111 @@ void* __fastcall hkDialogCtor(void* self, const PNode* root, const void* path)
     return g_origCtor(self, use, path);
 }
 
-// ---------------------------------------------------------------- templates
-struct Redirect { std::string from, to, xml; };
-std::vector<Redirect> g_redirects;
-bool g_redirectOn = false;
+// ---------------------------------------------------------------- templates (via skinext)
+int g_extHandles[3]{};
 
-using FindTemplateFn = void* (__fastcall*)(void* desc, const char* name);
-FindTemplateFn g_origFind = nullptr;
-
-void* __fastcall hkFindTemplate(void* desc, const char* name)
+bool templatesActive()
 {
-    if (g_redirectOn && name)
-        for (auto& r : g_redirects)
-            if (r.from == name)
-                if (void* t = g_origFind(desc, r.to.c_str())) return t;
-    return g_origFind(desc, name);
+    return g_extHandles[0] > 0 && g_extHandles[1] > 0 && g_extHandles[2] > 0;
 }
 
-// <template name="X" ...> ... </template> out of a skin file ("" if absent)
-std::string templateText(const std::string& xml, const std::string& name)
+void unregisterTemplates()
 {
-    size_t p = xml.find("<template name=\"" + name + "\"");
-    if (p == std::string::npos) return {};
-    size_t e = xml.find("</template>", p);
-    if (e == std::string::npos) return {};
-    return xml.substr(p, e + 11 - p);
+    for (int& h : g_extHandles) {
+        if (h > 0) { skinext::removeCore(h); h = 0; }
+    }
 }
 
-// Inserts `add` right after the element that starts at the first `anchor`
-// (a self-closing tag or a block ending in `closeTag`).
-bool insertAfter(std::string& t, const std::string& anchor, const std::string& closeTag, const std::string& add)
+// Plain frame (no C++ objects) so __finally rolls back partial registrations if any call faults.
+void registerThreeTemplates(const char* inspXml, const char* headXml, const char* bodyXml, bool* okOut)
 {
-    size_t p = t.find(anchor);
-    if (p == std::string::npos) return false;
-    size_t e = closeTag.empty() ? t.find("/>", p) : t.find(closeTag, p);
-    if (e == std::string::npos) return false;
-    e += closeTag.empty() ? 2 : closeTag.size();
-    t.insert(e, add);
-    return true;
+    bool ok = false;
+    __try {
+        g_extHandles[0] = skinext::extendCore("SettingsPageCategoryInspector",
+                                              "<nav-tab-side name=\"Category::Key Commands\"", CU_SKIN_AFTER, inspXml);
+        if (g_extHandles[0] > 0)
+            g_extHandles[1] = skinext::extendCore("SettingsPageHeader",
+                                                  "<exposure name=\"Category::Key Commands\"", CU_SKIN_AFTER, headXml);
+        if (g_extHandles[1] > 0)
+            g_extHandles[2] = skinext::extendCore("SettingsPageContent",
+                                                  "<exposure name=\"Category::Key Commands\"", CU_SKIN_AFTER, bodyXml);
+        ok = templatesActive();
+    } __finally {
+        if (!ok) unregisterTemplates();
+    }
+    *okOut = ok;
 }
 
-bool renameTemplate(std::string& t, const std::string& from, const std::string& to)
+bool registerTemplates()
 {
-    std::string a = "<template name=\"" + from + "\"";
-    if (t.compare(0, a.size(), a) != 0) return false;
-    t.replace(0, a.size(), "<template name=\"" + to + "\"");
-    return true;
-}
-
-void buildTemplates(const std::string& xml)
-{
-    g_redirects.clear();
+    unregisterTemplates();
     const std::string cat = std::string("Category::") + kCategory;
     const std::string search = std::string("Search::") + kCategory;
 
-    // left list: our tab below "Key Commands"
-    std::string insp = templateText(xml, "SettingsPageCategoryInspector");
-    bool ok = !insp.empty() &&
-        insertAfter(insp, "<nav-tab-side name=\"Category::Key Commands\"", "",
-                    "\n\t\t\t\t\t\t\t\t<fixed-height-spacer unit-size=\"0.5,0.5\" resizable=\"horizontal\"/>"
-                    "\n\t\t\t\t\t\t\t\t<nav-tab-side name=\"" + cat + "\" id=\"" + search + "\" title=\"" +
-                    kCategory + "\" symbol=\"extensionIcon\"/>");
-    // page header (no area tabs) and page content
-    std::string head = templateText(xml, "SettingsPageHeader");
-    ok = ok && !head.empty() &&
-        insertAfter(head, "<exposure name=\"Category::Key Commands\"", "</exposure>",
-                    "\n\t\t\t\t\t<exposure name=\"" + cat + "\" id=\"" + search + "\">"
-                    "<controller name=\"" + cat + "\"><view size=\"0,0,0,0\" resizable=\"horizontal\"/></controller>"
-                    "</exposure>");
-    std::string body = templateText(xml, "SettingsPageContent");
-    ok = ok && !body.empty() &&
-        insertAfter(body, "<exposure name=\"Category::Key Commands\"", "</exposure>",
-                    "\n\t\t\t\t<exposure name=\"" + cat + "\" id=\"" + search + "\">"
-                    "<controller name=\"" + cat + "\">"
-                    "<view name=\"" + kViewName + "\" size=\"0,0,600,400\" attach=\"all\"/>"
-                    "</controller></exposure>");
-    if (!ok) { CU_LOGE("settings: skin templates not as expected - Mods category disabled"); return; }
+    const std::string inspXml =
+        "\n\t\t\t\t\t\t\t\t<fixed-height-spacer unit-size=\"0.5,0.5\" resizable=\"horizontal\"/>"
+        "\n\t\t\t\t\t\t\t\t<nav-tab-side name=\"" + cat + "\" id=\"" + search + "\" title=\"" +
+        kCategory + "\" symbol=\"extensionIcon\"/>";
+    const std::string headXml =
+        "\n\t\t\t\t\t<exposure name=\"" + cat + "\" id=\"" + search + "\">"
+        "<controller name=\"" + cat + "\"><view size=\"0,0,0,0\" resizable=\"horizontal\"/></controller>"
+        "</exposure>";
+    const std::string bodyXml =
+        "\n\t\t\t\t<exposure name=\"" + cat + "\" id=\"" + search + "\">"
+        "<controller name=\"" + cat + "\">"
+        "<view name=\"" + kViewName + "\" size=\"0,0,600,400\" attach=\"all\"/>"
+        "</controller></exposure>";
 
-    struct { const char* from; std::string* t; } list[] = {
-        { "SettingsPageCategoryInspector", &insp }, { "SettingsPageHeader", &head }, { "SettingsPageContent", &body } };
-    for (auto& l : list) {
-        std::string to = std::string("cubays.") + l.from;
-        renameTemplate(*l.t, l.from, to);
-        g_redirects.push_back({ l.from, to, "<skin>\n" + *l.t + "\n</skin>\n" });
+    bool ok = false;
+    registerThreeTemplates(inspXml.c_str(), headXml.c_str(), bodyXml.c_str(), &ok);
+    if (!ok) {
+        CU_LOGE("settings: skin templates not as expected - Mods category disabled");
+        return false;
     }
+    return true;
+}
+
+// ---------------------------------------------------------------- ColorSetPreferenceController refresh
+constexpr const char* kColorSetPrefCtrlRtti =
+    ".?AVColorSetPreferenceController@ColorSetPreference@Project@Steinberg@@";
+uintptr_t g_colorSetCtrlVt = 0;
+bool      g_colorSetCtrlVtScanned = false;
+
+uintptr_t colorSetCtrlVt()
+{
+    if (!g_colorSetCtrlVtScanned) {
+        g_colorSetCtrlVtScanned = true;
+        g_colorSetCtrlVt = hooks::vtableOf(kColorSetPrefCtrlRtti, 0);
+    }
+    return g_colorSetCtrlVt;
+}
+
+void* findColorSetInNode(const PNode& node, uintptr_t targetVt, int leafOff, int depth, int& visited)
+{
+    if (depth > 8 || ++visited > 1024) return nullptr;
+    if (node.leaves.size() > 256 || node.children.size() > 256) return nullptr;
+    for (const Leaf& leaf : node.leaves) {
+        if (!leaf.b) continue;
+        void* cand = static_cast<char*>(leaf.b) - leafOff;
+        uintptr_t vt = 0;
+        if (hooks::safeCopy(cand, &vt, sizeof vt) && vt == targetVt)
+            return cand;
+    }
+    for (const PNode& ch : node.children) {
+        if (void* hit = findColorSetInNode(ch, targetVt, leafOff, depth + 1, visited))
+            return hit;
+    }
+    return nullptr;
+}
+
+void* sehFindColorSetCtrl(void* mgr, int rootOff, int leafOff, uintptr_t targetVt)
+{
+    __try {
+        const auto* root = reinterpret_cast<const PNode*>(static_cast<const char*>(mgr) + rootOff);
+        if (!sane(*root)) return nullptr;
+        int visited = 0;
+        return findColorSetInNode(*root, targetVt, leafOff, 0, visited);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
 }
 
 // ---------------------------------------------------------------- page view
@@ -609,29 +633,17 @@ void* __fastcall pageFactory(void*, void*)
     return v;
 }
 
-std::string g_settingsXml;
-
 } // namespace
 
-void prepare()
-{
-    std::string xml;
-    if (!style::srfRead(style::skinPath(), "settings.xml", xml)) {
-        CU_LOGW("settings: settings.xml not found in the skin");
-        return;
-    }
-    g_settingsXml = std::move(xml);
-}
+void prepare() {}
 
 void start()
 {
-    if (g_settingsXml.empty()) return;
     uintptr_t ctor = sym::get("SettingsDialogController::ctor");
-    uintptr_t find = sym::get("UIDescription::findTemplate");
     uintptr_t plugAttached = sym::get("UPlugView::attached");
     uintptr_t plugRemoved = sym::get("UPlugView::removed");
     uintptr_t plugDtor = sym::get("UPlugView::dtor");
-    if (!ctor || !find || !sym::get("UPlugView::create") || !plugAttached || !plugRemoved || !plugDtor) {
+    if (!ctor || !skinext::available() || !sym::get("UPlugView::create") || !plugAttached || !plugRemoved || !plugDtor) {
         CU_LOGW("settings: symbols missing - Mods category disabled");
         return;
     }
@@ -647,9 +659,6 @@ void start()
     g_vl.node = sym::off("UView.node", g_vl.node);
     g_vl.nodeOwner = sym::off("UINode.owner", g_vl.nodeOwner);
     g_vl.nodeChildren = sym::off("UINode.children", g_vl.nodeChildren);
-    buildTemplates(g_settingsXml);
-    std::string().swap(g_settingsXml);
-    if (g_redirects.empty()) return;
 
     g_binding = std::make_shared<CanvasBinding>();
     g_binding->owner = "cubays";
@@ -659,12 +668,9 @@ void start()
         CU_LOGE("settings: registerNamedView failed - Mods category disabled");
         return;
     }
-    reinject();
-    if (!g_redirectOn) return;
     prepareHost();
     // The page needs the attach fix-up, so those hooks go in before the dialog hook.
-    bool h1 = hooks::install(find, (void*)&hkFindTemplate, (void**)&g_origFind, "UIDescription::findTemplate");
-    bool h3 = h1 && hooks::install(plugAttached, (void*)&hkPlugAttached, (void**)&g_origPlugAttached, "UPlugView::attached");
+    bool h3 = hooks::install(plugAttached, (void*)&hkPlugAttached, (void**)&g_origPlugAttached, "UPlugView::attached");
     bool h4 = h3 && hooks::install(plugRemoved, (void*)&hkPlugRemoved, (void**)&g_origPlugRemoved, "UPlugView::removed");
     bool h5 = h4 && hooks::install(plugDtor, (void*)&hkPlugDtor, (void**)&g_origPlugDtor, "UPlugView::dtor");
     if (h5) {
@@ -674,7 +680,9 @@ void start()
             CU_LOGW("settings: SettingsDialog::walkViews not found - the dialog may crash on the Mods page");
     }
     bool h2 = h5 && hooks::install(ctor, (void*)&hkDialogCtor, (void**)&g_origCtor, "SettingsDialogController::ctor");
-    if (!h2) { g_redirectOn = false; CU_LOGE("settings: hooks failed - Mods category disabled"); return; }
+    if (!h2) { CU_LOGE("settings: hooks failed - Mods category disabled"); return; }
+    // Register the three template redirects last so a fault earlier in start() never leaves half-built redirects.
+    if (!registerTemplates()) return;
     CU_LOGI("settings: Mods category installed");
 }
 
@@ -719,7 +727,7 @@ bool openAt(const std::string& modId)
     auto setCat = reinterpret_cast<SetFn>(sym::get("Preferences::Path::setCategory"));
     auto dtor = reinterpret_cast<PathFn>(sym::get("Preferences::Path::dtor"));
     auto open = reinterpret_cast<OpenFn>(sym::get("Preferences::Manager::openEditor"));
-    if (!mgrPtr || !ctor || !setCat || !dtor || !open || g_layoutBad || !g_origCtor) {
+    if (!mgrPtr || !ctor || !setCat || !dtor || !open || g_layoutBad || !g_origCtor || !templatesActive()) {
         CU_LOGW("settings: cannot open Settings at Mods (a symbol is missing or the Mods category is off)");
         return false;
     }
@@ -760,14 +768,43 @@ void syncPage()
 
 void reinject()
 {
-    bool all = !g_redirects.empty();
-    for (auto& r : g_redirects) {
-        if (cb::skinHasTemplate(r.to.c_str())) continue;
-        if (!cb::skinAddXml(r.xml.c_str())) { CU_LOGE("settings: template %s did not merge", r.to.c_str()); all = false; }
+    if (templatesActive()) {
+        bool allLive = true;
+        for (int h : g_extHandles)
+            if (!skinext::isCoreActive(h)) { allLive = false; break; }
+        if (!allLive) {
+            CU_LOGE("settings: one or more Mods skin templates failed to re-merge - Mods category disabled");
+            unregisterTemplates();
+        }
     }
-    g_redirectOn = all;     // never redirect to a template that is not there
     if (!g_hostXml.empty() && !cb::skinHasTemplate(g_hostTemplate.c_str()) && !cb::skinAddXml(g_hostXml.c_str()))
         CU_LOGW("settings: page host template did not merge again");
+}
+
+bool colorSetPageRefreshAvailable()
+{
+    return sym::trusted() &&
+           sym::get("Preferences::gManager") != 0 &&
+           sym::get("ColorSetPreferenceController::refresh") != 0 &&
+           colorSetCtrlVt() != 0;
+}
+
+bool refreshColorSetPage()
+{
+    if (!onUiThread() || !colorSetPageRefreshAvailable()) return false;
+    auto mgrPtr = reinterpret_cast<void**>(sym::get("Preferences::gManager"));
+    auto refresh = sym::fn<void(__fastcall*)(void*)>("ColorSetPreferenceController::refresh");
+    if (!mgrPtr || !refresh) return false;
+    void* mgr = nullptr;
+    if (!hooks::safeCopy(mgrPtr, &mgr, sizeof mgr) || !mgr) return false;
+    int rootOff = sym::off("Preferences.Manager.root", 0x20);
+    int leafOff = sym::off("ColorSetPreferenceController.leafSubobj", 0x28);
+    void* ctrl = sehFindColorSetCtrl(mgr, rootOff, leafOff, colorSetCtrlVt());
+    if (!ctrl) {
+        CU_LOGW("settings: ColorSetPreferenceController not found in preference tree");
+        return false;
+    }
+    return callCore("colorSetPageRefresh", [&] { refresh(ctrl); });
 }
 
 } // namespace cucu::settings

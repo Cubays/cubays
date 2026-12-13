@@ -26,4 +26,12 @@ void ownerUnloading(const std::string& modId);   // before CubaysModExit: its ca
 // or the mod is unloading).
 int setHandler(const std::string& modId, HMODULE module, const char* commandId, CuCommandFn fn, void* user);
 
+// Cubase's own commands, by the (category, name) of Key Commands.xml (ASCII, independent of the UI language). UI thread.
+// commandLabel: the command's text in Cubase's UI language (UTF-8), empty when there is no such command or key commands
+// are inactive (safe mode, symbols not trusted). runCommand: runs it the way a key press does (ICommandManager::execute,
+// then Cubase's handlers); false when it could not be started. A command that opens a modal question returns once the
+// question is answered.
+std::string commandLabel(const char* category, const char* name);
+bool runCommand(const char* category, const char* name);
+
 } // namespace cucu::keycmd

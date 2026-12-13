@@ -1106,13 +1106,7 @@ int setupDrop(Setup& s)
 }
 
 // a raised button on the popup body (zone level): Cubase's Show All / Reset All
-void button(Canvas* k, CuRect r, const char* text, bool enabled, bool hot)
-{
-    CuColor f = enabled && hot ? ink(col(CU_COL_BUTTON_ZONE), .05f) : col(CU_COL_BUTTON_ZONE);
-    k->fillRect(r, f, kRad);
-    k->strokeRect(r, col(CU_COL_DIVIDER), kRad, 1);
-    k->text(r, text, CU_FONT_LABEL, enabled ? ink(f, .8f) : col(CU_COL_TEXT_DIM), CU_ALIGN_CENTER);
-}
+void button(Canvas* k, CuRect r, const char* text, bool enabled, bool hot) { paintPaletteButton(k, r, text, enabled, hot, false); }
 
 // list scrollbar, popup-list style (reference 2.12 c): 8 wide on the list's right edge, draggable
 bool setupThumb(const Setup& s, CuRect& track, CuRect& thumb)
@@ -1483,6 +1477,16 @@ void paintPaletteHeader(Canvas* k, const char* title, CuRect closeR, bool closeH
     k->line({ tw + 10, 21.5f }, { closeR.x - 10, 21.5f }, col(CU_COL_POPUP_BORDER), 1);
     if (closeHot) k->fillRect(closeR, ink(col(CU_COL_FIELD), .05f), kRad);
     k->icon(closeR, G("crossIcon"), col(CU_COL_TEXT), 12);
+}
+
+void paintPaletteButton(Canvas* k, CuRect r, const char* text, bool enabled, bool hot, bool pressed)
+{
+    CuColor f = !enabled ? col(CU_COL_BUTTON_ZONE)
+              : pressed ? ink(col(CU_COL_BACKGROUND), .25f)           // pressed = surface + 25 %
+              : hot ? ink(col(CU_COL_BUTTON_ZONE), .05f) : col(CU_COL_BUTTON_ZONE);
+    k->fillRect(r, f, kRad);
+    k->strokeRect(r, col(CU_COL_DIVIDER), kRad, 1);
+    k->text(r, text, CU_FONT_LABEL, enabled ? ink(f, .8f) : col(CU_COL_TEXT_DIM), CU_ALIGN_CENTER);
 }
 
 void start()

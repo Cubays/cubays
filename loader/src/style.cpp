@@ -317,17 +317,11 @@ void evaluateFonts()
 
 } // namespace
 
-bool srfRead(const std::wstring& path, const char* entry, std::string& out)
+namespace {
+
+bool srfWalk(const std::string& d,
+             const std::function<bool(const std::string& full, uint64_t off, uint64_t cs, uint64_t sz)>& onFile)
 {
-    std::wstring& cachedPath = g_srfPath;
-    std::string& cached = g_srfData;
-    if (cachedPath != path) {
-        std::ifstream f(path, std::ios::binary);
-        if (!f) return false;
-        cached.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-        cachedPath = path;
-    }
-    const std::string& d = cached;
     const size_t L = d.size();
     if (L < 64 || d.compare(L - 4, 4, "SRF3") != 0) return false;
     uint32_t dirSize = rd32(d, L - 16);
@@ -349,17 +343,81 @@ bool srfRead(const std::wstring& path, const char* entry, std::string& out)
         std::string full;
         for (auto& s : stack) full += s + "/";
         full += name;
-        if (full != entry) continue;
-        if (off + cs > L) return false;
-        if (cs == sz) { out.assign(d, (size_t)off, (size_t)sz); return true; }
-        size_t outLen = 0;
-        void* p = tinfl_decompress_mem_to_heap(d.data() + off, (size_t)cs, &outLen, TINFL_FLAG_PARSE_ZLIB_HEADER);
-        if (!p) return false;
-        out.assign((const char*)p, outLen);
-        mz_free(p);
-        return true;
+        if (!onFile(full, off, cs, sz)) return true;
     }
-    return false;
+    return true;
+}
+
+bool srfInflate(const std::string& d, uint64_t off, uint64_t cs, uint64_t sz, std::string& out)
+{
+    if (off + cs > d.size()) return false;
+    if (cs == sz) { out.assign(d, (size_t)off, (size_t)sz); return true; }
+    size_t outLen = 0;
+    void* p = tinfl_decompress_mem_to_heap(d.data() + off, (size_t)cs, &outLen, TINFL_FLAG_PARSE_ZLIB_HEADER);
+    if (!p) return false;
+    out.assign((const char*)p, outLen);
+    mz_free(p);
+    return true;
+}
+
+bool endsWithXml(const std::string& s)
+{
+    if (s.size() < 4) return false;
+    const char* tail = s.c_str() + s.size() - 4;
+    return tail[0] == '.' &&
+           (tail[1] == 'x' || tail[1] == 'X') &&
+           (tail[2] == 'm' || tail[2] == 'M') &&
+           (tail[3] == 'l' || tail[3] == 'L');
+}
+
+} // namespace
+
+bool srfRead(const std::wstring& path, const char* entry, std::string& out)
+{
+    std::wstring& cachedPath = g_srfPath;
+    std::string& cached = g_srfData;
+    if (cachedPath != path) {
+        std::ifstream f(path, std::ios::binary);
+        if (!f) return false;
+        cached.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        cachedPath = path;
+    }
+    bool found = false;
+    srfWalk(cached, [&](const std::string& full, uint64_t off, uint64_t cs, uint64_t sz) {
+        if (full != entry) return true;
+        found = srfInflate(cached, off, cs, sz, out);
+        return false;
+    });
+    return found;
+}
+
+bool srfReadOnce(const std::wstring& path, const char* entry, std::string& out)
+{
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    std::string data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    bool found = false;
+    srfWalk(data, [&](const std::string& full, uint64_t off, uint64_t cs, uint64_t sz) {
+        if (full != entry) return true;
+        found = srfInflate(data, off, cs, sz, out);
+        return false;
+    });
+    return found;
+}
+
+bool srfForEachXml(const std::wstring& path,
+                   const std::function<void(const std::string&, const std::string&)>& fn)
+{
+    if (!fn) return false;
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    std::string data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::string xml;
+    return srfWalk(data, [&](const std::string& full, uint64_t off, uint64_t cs, uint64_t sz) {
+        if (endsWithXml(full) && srfInflate(data, off, cs, sz, xml))
+            fn(full, xml);
+        return true;
+    });
 }
 
 std::wstring skinPath() { return g_cubaseDir + L"\\Skins\\skin.srf"; }

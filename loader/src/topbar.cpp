@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 #include "pluginterfaces/base/funknown.h"
@@ -15,6 +16,7 @@
 #include "hooks.h"
 #include "i18n.h"
 #include "log.h"
+#include "model.h"
 #include "runtime.h"
 #include "symbols.h"
 #include "topbar.h"
@@ -663,7 +665,7 @@ void invalidateModalMenusMatching(auto pred)
 // ---------------------------------------------------------------------------
 // Tracked native UPopupWindows (Quick Controls, Modulations, multiProgram browser)
 // ---------------------------------------------------------------------------
-enum class PopupKind { QuickControls = 0, Modulations = 1, PresetBrowser = 2, ModulationsDrawer = 3 };
+enum class PopupKind { QuickControls = 0, Modulations = 1, PresetBrowser = 2, ModulationsDrawer = 3, TrackModPanel = 4 };
 
 struct TrackedPopup;
 class PopupDep;
@@ -711,11 +713,40 @@ struct TrackedPopup {
     CuRect clip{};
     int32_t pxW = 0, pxH = 0;
     bool shown = false;
+    RECT clipPx{}, hostPx{};   // where layoutDrawer last put the clip (canvas pixels) and the host (clip pixels)
+    // TrackModPanel only: Cubase's Modulators panel of one track (same window chain), the mod's panel id and track handle,
+    // the controller (the view holds it) and its window's Platform::Window (which plug-in frames are this panel's).
+    // notify: the owner is told when it closes (cleared on the owner's own close, mod unload, shutdown).
+    int panelId = 0;
+    void* panelTrack = nullptr;
+    void* trackEvent = nullptr;
+    void* modCtrl = nullptr;
+    void* platformWin = nullptr;
+    bool notify = true;
+    const char* why = nullptr;             // what closed it, for the log (a literal)
     uint64_t id = 0;                       // never reused: a pointer alone may be a later popup at the same address
 };
 
 std::vector<TrackedPopup*> g_popups;
 uint64_t g_popupIds = 0;
+
+// The mods whose Modulators panel closed without their call: told once (CU_EVENT_MOD_PANEL_CLOSED) after the closing code
+// has returned (it may run inside Cubase's window destructor).
+std::set<std::string> g_panelClosedOwners;
+bool g_panelsDown = false;   // shutdown() ran: no panel is opened and no owner told any more (a mod's late layout must not make one)
+
+void notifyPanelClosed(const std::string& owner)
+{
+    if (g_panelsDown) return;
+    bool first = g_panelClosedOwners.empty();
+    g_panelClosedOwners.insert(owner);
+    if (!first) return;
+    postToUi([] {
+        std::set<std::string> owners;
+        owners.swap(g_panelClosedOwners);
+        for (const auto& o : owners) model::notifyOwner(o, CU_EVENT_MOD_PANEL_CLOSED);
+    });
+}
 
 // A callback into Cubase (onSize, removed, setContentScale) can end the popup it was made for (Cubase closing its window
 // from inside): look it up again by id before using the pointer once more.
@@ -760,6 +791,12 @@ void detachAndReleaseTracked(TrackedPopup* p, bool closeWindow, bool deferCtrlRe
     IPlugView* pv = p->plugView;
     if (p->kind == PopupKind::ModulationsDrawer)
         CU_LOGI("topbar: Modulations drawer for %p closed (%s)", effect, closeWindow ? "by us: toggle, insert gone, track / project change, canvas hidden, mod unload" : "Cubase closed its window");
+    if (p->kind == PopupKind::TrackModPanel) {
+        CU_LOGI("modulators panel %d of %s (track %p) closed: %s", p->panelId, p->owner.c_str(), p->trackEvent,
+                closeWindow ? (p->why ? p->why : "by the core") : "Cubase closed its window (project closed)");
+        if (closeWindow && pv) cb::modulatorsPanelRestore(p->modCtrl);   // the view (and so the controller) is still alive
+        if (p->notify) notifyPanelClosed(p->owner);
+    }
     HWND clipHwnd = p->clipHwnd;
     p->plugView = nullptr;
     p->clipHwnd = nullptr;
@@ -1035,7 +1072,13 @@ void layoutDrawer(TrackedPopup* p, const CuRect& rect, const CuRect& clip)
     int cw = (int)std::lround((clip.x + clip.w) * s) - cx, ch = (int)std::lround((clip.y + clip.h) * s) - cy;
     int rx = (int)std::lround(rect.x * s), ry = (int)std::lround(rect.y * s);
     int rw = std::max(1, (int)std::lround((rect.x + rect.w) * s) - rx), rh = std::max(1, (int)std::lround((rect.y + rect.h) * s) - ry);
+    const RECT newClip{ cx, cy, cx + cw, cy + ch }, newHost{ rx - cx, ry - cy, rx - cx + rw, ry - cy + rh };
+    const RECT oldClip = p->clipPx;
+    const bool wasShown = p->shown, clipMoved = !EqualRect(&newClip, &oldClip), hostMoved = !EqualRect(&newHost, &p->hostPx);
+    const uint64_t pid = p->id;
+    HWND clipH = p->clipHwnd, canvasH = p->canvas ? p->canvas->hwnd() : nullptr;
     SetWindowPos(p->hostHwnd, nullptr, rx - cx, ry - cy, rw, rh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+    p->hostPx = newHost;
     if (p->plugView && (rw != p->pxW || rh != p->pxH)) {
         ViewRect vr(0, 0, rw, rh);              // pixels, as a plug-in's onSize gets them
         uint64_t id = p->id;
@@ -1043,10 +1086,21 @@ void layoutDrawer(TrackedPopup* p, const CuRect& rect, const CuRect& clip)
         bool ok = sehPvOnSize(p->plugView, &vr);
         if (!(p = livePopup(id))) return;       // Cubase closed its window from inside onSize
         if (ok) { p->pxW = rw; p->pxH = rh; }
-        else CU_LOGW("topbar: onSize failed for the Modulations drawer of %p", effect);
+        else CU_LOGW("topbar: onSize failed for the hosted view of %p (panel %d)", effect, p->panelId);
     }
     SetWindowPos(p->clipHwnd, nullptr, cx, cy, cw, ch, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | (p->shown ? 0u : SWP_SHOWWINDOW));
+    p->clipPx = newClip;
     p->shown = true;
+    // Moved with SWP_NOCOPYBITS, the windows' new places keep the old pixels until they repaint, and Cubase's view and
+    // the canvas would repaint only later: while the rows scroll or the divider is dragged that shows as trails, doubled
+    // edges and blank strips. Both are repainted now, as embed.cpp does for a plug-in's windows: Cubase's view, and the
+    // canvas where the clip was and where it is.
+    if (!wasShown || (!clipMoved && !hostMoved)) return;
+    if (IsWindow(clipH)) RedrawWindow(clipH, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    if (!livePopup(pid) || !clipMoved || !canvasH || !IsWindow(canvasH)) return;   // Cubase may have closed it while painting
+    RECT dirty{};
+    UnionRect(&dirty, &oldClip, &newClip);
+    RedrawWindow(canvasH, &dirty, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
 }
 
 TrackedPopup* openDrawer(const std::string& owner, void* effect, Canvas* canvas, const CuRect& rect)
@@ -1115,6 +1169,221 @@ TrackedPopup* openDrawer(const std::string& owner, void* effect, Canvas* canvas,
     return tracked;
 }
 
+// ---- Track Modulators panel: Cubase's own Modulators panel of one track ----------------
+// Same window chain as the drawer. The view is ModulatorsTabZoneView on a private controller pinned to the track
+// (cb::modulatorsPanelCreate); the controller's window weak ref is our UChildWindow, so Cubase closes it with the project
+// as it does its own Modulators windows. Keyed by (owner, the mod's panel id).
+
+// The Platform::Window of a UWindow (null until it is realized).
+void* platformWindowOf(void* uwindow)
+{
+    void* holder = nullptr;
+    void* pw = nullptr;
+    int h = O("UWindow.platformHolder"), w = O("UWindow.platformWindow");
+    if (!uwindow || h <= 0 || w <= 0 || !hooks::safeCopy((char*)uwindow + h, &holder, sizeof holder) || !holder) return nullptr;
+    return hooks::safeCopy((char*)holder + w, &pw, sizeof pw) ? pw : nullptr;
+}
+
+// Plug-in GUIs in a hosted Cubase view. Cubase's Win32 plug-in frame (Win32PlugFrame::create) parents the
+// "SteinbergPluginWrapper" window a modulator's GUI attaches to to the root of the view's window (GetAncestor GA_ROOT),
+// at the view's position in its own window: right in a top-level window, off the card in our UChildWindow (it lands over
+// the rest of the canvas). The hook moves it into the window it was placed for, as it is made (before it is shown and
+// before the plug-in attaches), so a GUI Cubase makes again later (scroll, add, reorder) lands right too.
+using PlugFrameCreateFn = void* (__fastcall*)(void* desc);
+PlugFrameCreateFn g_origPlugFrame = nullptr;
+int g_plugFrameHook = -1;        // -1 not installed, 0 failed (panels refused this session), 1 live
+// The panel being attached (inside sehPvAttached): the cards' plug-in frames are made then, before it is tracked.
+IPlugView* g_attachingPanel = nullptr;
+HWND g_attachingHost = nullptr;
+
+bool readPtr(const void* at, void*& out)
+{
+    out = nullptr;
+    return hooks::safeCopy(at, &out, sizeof out);
+}
+
+// The UChildWindow HWND of a hosted view whose Platform::Window is `pw`: a tracked panel's, or the one being attached.
+HWND hostedWindowFor(void* pw)
+{
+    if (!pw) return nullptr;
+    HWND host = nullptr;
+    for (TrackedPopup* p : g_popups)
+        if (p && !p->closing && p->hostHwnd && p->platformWin == pw) { host = p->hostHwnd; break; }
+    if (!host && g_attachingPanel) {
+        void* win = nullptr;
+        int winOff = O("UHostPlugView.window");
+        if (winOff > 0 && readPtr((char*)g_attachingPanel + winOff, win) && win && platformWindowOf(win) == pw)
+            host = g_attachingHost;
+    }
+    HWND child = host ? GetWindow(host, GW_CHILD) : nullptr;   // the UChildWindow UHostPlugView::attached made
+    return child && GetParent(child) == host ? child : nullptr;
+}
+
+void* __fastcall hkPlugFrame(void* desc)
+{
+    void* frame = g_origPlugFrame(desc);
+    if (!frame || !onUiThread() || (g_popups.empty() && !g_attachingPanel)) return frame;
+    void* pw = nullptr;
+    if (!readPtr((char*)desc + 0x10, pw)) return frame;
+    HWND target = hostedWindowFor(pw);
+    if (!target) return frame;
+    void* hv = nullptr;
+    HWND wrapper = readPtr((char*)frame + O("PlugFrame.hwnd"), hv) ? (HWND)hv : nullptr;
+    wchar_t cls[32] = {};
+    if (!wrapper || !IsWindow(wrapper) || !GetClassNameW(wrapper, cls, 32) || wcscmp(cls, L"SteinbergPluginWrapper") != 0) {
+        static bool logged = false;
+        if (!logged) { logged = true; CU_LOGW("modulators panel: a plug-in frame without its wrapper window at the known offset: left where Cubase put it"); }
+        return frame;
+    }
+    HWND parent = GetParent(wrapper);
+    if (parent == target) return frame;
+    RECT r{};
+    GetWindowRect(wrapper, &r);
+    POINT pt{ r.left, r.top };
+    ScreenToClient(parent, &pt);                 // where Cubase placed it: the view's position in its own window
+    SetParent(wrapper, target);
+    SetWindowPos(wrapper, nullptr, pt.x, pt.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    CU_LOGI("modulators panel: plug-in GUI window %p placed in its panel window %p at %ld,%ld", (void*)wrapper, (void*)target, pt.x, pt.y);
+    return frame;
+}
+
+// Installed with the first panel; without it a panel is not opened (its GUIs would land off their cards).
+bool ensurePlugFrameHook()
+{
+    if (g_plugFrameHook >= 0) return g_plugFrameHook == 1;
+    uintptr_t t = sym::get("Win32PlugFrame::create");
+    g_plugFrameHook = 0;
+    if (!t || O("PlugFrame.hwnd") <= 0 || O("UWindow.platformHolder") <= 0 || O("UWindow.platformWindow") <= 0) {
+        CU_LOGE("modulators panel: Win32PlugFrame::create or its offsets not mapped: panels off this session");
+        return false;
+    }
+    if (!hooks::install(t, (void*)&hkPlugFrame, (void**)&g_origPlugFrame, "Win32PlugFrame::create") || !hooks::enableNow(t)) {
+        CU_LOGE("modulators panel: the plug-in frame hook could not be installed: panels off this session");
+        return false;
+    }
+    g_plugFrameHook = 1;
+    return true;
+}
+
+TrackedPopup* openTrackPanel(const std::string& owner, int panelId, void* panelTrack, void* root, void* trackEvent,
+                             Canvas* canvas, const CuRect& rect)
+{
+    auto create = sym::fn<UHostPlugViewCreateFn>("UHostPlugView::create");
+    int winOff = O("UHostPlugView.window");
+    if (!create || winOff <= 0 || !ensurePlugFrameHook()) return nullptr;
+
+    ensurePanelClasses();
+    float s = Canvas::safeScale(canvas);
+    int32_t dw = std::max(1, (int32_t)std::lround(rect.w)), dh = std::max(1, (int32_t)std::lround(rect.h));
+    int32_t pw = std::max(1, (int32_t)std::lround(rect.w * s)), ph = std::max(1, (int32_t)std::lround(rect.h * s));
+    HWND clipH = CreateWindowExW(0, kPanelClipClass, L"", WS_CHILD | WS_CLIPCHILDREN, 0, 0, 1, 1,
+                                 canvas->hwnd(), nullptr, selfModule(), nullptr);
+    HWND hostH = clipH ? CreateWindowExW(0, kPanelHostClass, L"", WS_CHILD | WS_CLIPCHILDREN | WS_VISIBLE, 0, 0, pw, ph,
+                                         clipH, nullptr, selfModule(), nullptr) : nullptr;
+    auto fail = [&](const char* why) -> TrackedPopup* {
+        if (clipH && IsWindow(clipH)) DestroyWindow(clipH);
+        CU_LOGW("modulators panel %d of %s (track %p): %s", panelId, owner.c_str(), trackEvent, why);
+        return nullptr;
+    };
+    if (!clipH || !hostH) return fail("could not create the host windows");
+
+    void* ctrl = nullptr;
+    void* view = cb::modulatorsPanelCreate(root, trackEvent, &ctrl);
+    if (!view) return fail("the Modulators view could not be made");
+    bool keep = false;
+    if (cb::modulatorsPanelTrack(ctrl, &keep) != trackEvent || !keep) {   // Cubase did not keep the pin (a track without modulators)
+        cb::modulatorsPanelRestore(ctrl);
+        sehRelease(view);
+        return fail("Cubase did not pin the panel to the track");
+    }
+    int32_t fr[4] = { 0, 0, dw, dh };
+    cb::viewSetFrame(view, fr, true);
+
+    IPlugView* pv = sehCreateHostPlugView(create, view);     // takes over the view's reference
+    if (!pv) { cb::modulatorsPanelRestore(ctrl); sehRelease(view); return fail("UHostPlugView::create failed"); }
+    if (!sehPvSetScale(pv, s)) CU_LOGW("modulators panel %d: the content scale could not be set", panelId);
+    g_attachingPanel = pv;
+    g_attachingHost = hostH;
+    bool attached = sehPvAttached(pv, hostH);
+    g_attachingPanel = nullptr;
+    g_attachingHost = nullptr;
+    if (!attached) { cb::modulatorsPanelRestore(ctrl); sehPvRelease(pv); return fail("attached failed"); }
+    void* win = nullptr;
+    hooks::safeCopy((char*)pv + winOff, &win, sizeof win);
+    if (!win) { cb::modulatorsPanelRestore(ctrl); sehPvRemoved(pv); sehPvRelease(pv); return fail("attached made no window"); }
+
+    auto* tracked = new TrackedPopup();
+    tracked->kind = PopupKind::TrackModPanel;
+    tracked->id = ++g_popupIds;
+    tracked->owner = owner;
+    tracked->panelId = panelId;
+    tracked->panelTrack = panelTrack;
+    tracked->trackEvent = trackEvent;
+    tracked->modCtrl = ctrl;
+    tracked->platformWin = platformWindowOf(win);
+    tracked->win = win;
+    tracked->plugView = pv;
+    tracked->canvas = canvas;
+    tracked->clipHwnd = clipH;
+    tracked->hostHwnd = hostH;
+    tracked->winDep = new PopupDep(tracked, true);
+    if (!cb::addDependent(win, tracked->winDep)) {
+        tracked->winDep->detachOwner();
+        tracked->winDep->release();
+        tracked->plugView = nullptr;
+        tracked->clipHwnd = nullptr;
+        delete tracked;
+        cb::modulatorsPanelRestore(ctrl);
+        sehPvRemoved(pv);
+        sehPvRelease(pv);
+        return fail("addDependent failed");
+    }
+    // Cubase closes the window with the project as it does its own Modulators windows (0x1BE1810 -> 0x1BE17A0): a project
+    // closed while the mod holds the panel does not leave a controller listening to a dead project.
+    if (!cb::modulatorsPanelBindWindow(ctrl, win)) CU_LOGW("modulators panel %d: the project-close weak ref could not be set", panelId);
+    if (!tracked->platformWin) CU_LOGW("modulators panel %d: its window has no Platform::Window: plug-in GUIs made later stay where Cubase puts them", panelId);
+    g_popups.push_back(tracked);
+    return tracked;
+}
+
+TrackedPopup* findTrackPanel(const std::string& owner, int panelId)
+{
+    for (TrackedPopup* p : g_popups)
+        if (p && !p->closing && p->kind == PopupKind::TrackModPanel && p->panelId == panelId && p->owner == owner) return p;
+    return nullptr;
+}
+
+// Closes the panels `pred` picks (looked up again after each close). notify: tell their owners.
+void closePanelsMatching(auto pred, const char* why, bool notify)
+{
+    std::vector<uint64_t> targets;
+    for (TrackedPopup* p : g_popups)
+        if (p && !p->closing && p->kind == PopupKind::TrackModPanel && pred(*p)) targets.push_back(p->id);
+    for (uint64_t id : targets)
+        if (TrackedPopup* p = livePopup(id)) {
+            p->why = why;
+            p->notify = notify;
+            detachAndReleaseTracked(p, /*closeWindow=*/true);
+        }
+}
+
+// ~30 Hz while panels are open: a panel Cubase moved off its track (deleted, disabled: the controller falls back to the
+// selection; the panel's own pin or track picker) closes, and its owner is told.
+int g_panelTicker = 0;
+
+void pollTrackPanels()
+{
+    if (g_panelTicker && std::none_of(g_popups.begin(), g_popups.end(),
+                                      [](TrackedPopup* p) { return p && p->kind == PopupKind::TrackModPanel; })) {
+        removeTicker(g_panelTicker);
+        g_panelTicker = 0;
+        return;
+    }
+    closePanelsMatching([](const TrackedPopup& p) {
+        bool keep = false;
+        return cb::modulatorsPanelTrack(p.modCtrl, &keep) != p.trackEvent || !keep;
+    }, "Cubase moved it off its track (deleted, disabled, or the panel's own pin / track picker)", true);
+}
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -1163,12 +1432,68 @@ bool modDrawerOpen(const std::string& owner, void* effect)
     return p && p->owner == owner;
 }
 
+bool trackModPanelAvailable()
+{
+    // What ensurePlugFrameHook needs, so the API is NULL rather than failing every call.
+    return drawerAvailable() && cb::modPanelAvailable() && sym::get("Win32PlugFrame::create") && O("PlugFrame.hwnd") > 0 &&
+           O("UWindow.platformHolder") > 0 && O("UWindow.platformWindow") > 0 && O("UHostPlugView.window") > 0 &&
+           g_plugFrameHook != 0;
+}
+
+int trackModPanelSet(const std::string& owner, int panelId, void* panelTrack, void* root, void* trackEvent, Canvas* canvas,
+                     const CuRect& rect, const CuRect& clip)
+{
+    if (!onUiThread()) return -1;
+    TrackedPopup* p = findTrackPanel(owner, panelId);
+    auto closeOld = [&](const char* why) {
+        if (!p) return;
+        p->why = why;
+        p->notify = false;
+        detachAndReleaseTracked(p, /*closeWindow=*/true);
+        p = nullptr;
+    };
+    if (g_panelsDown || !trackModPanelAvailable() || !trackEvent || !canvas || !Canvas::isAlive(canvas) || !canvas->hwnd() ||
+        !finiteRect(rect) || rect.w < 1.f || rect.h < 1.f) {
+        closeOld("the mod asked for it where it cannot be");
+        return -1;
+    }
+    if (p && (p->panelTrack != panelTrack || p->trackEvent != trackEvent || p->canvas != canvas))
+        closeOld("the mod moved the panel to another track or canvas");
+    if (p) {
+        // Cubase moved it off the track (the panel's own pin or track picker) and the poll has not seen it yet: the mod
+        // asks for this track, so it opens again on it, as after CU_EVENT_MOD_PANEL_CLOSED. A track Cubase cannot pin
+        // (deleted, disabled) is refused by openTrackPanel below.
+        bool keep = false;
+        if (cb::modulatorsPanelTrack(p->modCtrl, &keep) != trackEvent || !keep)
+            closeOld("Cubase moved it off its track before the poll saw it; the mod's layout opens it again");
+    }
+    if (!p) {
+        p = openTrackPanel(owner, panelId, panelTrack, root, trackEvent, canvas, rect);
+        if (!p) return -1;
+        CU_LOGI("modulators panel %d of %s opened for track %p (%.0f x %.0f DIP)", panelId, owner.c_str(), trackEvent, rect.w, rect.h);
+        if (!g_panelTicker) g_panelTicker = addTicker(&pollTrackPanels, "modulators panels");
+    }
+    uint64_t id = p->id;
+    layoutDrawer(p, rect, clip);
+    return livePopup(id) ? 1 : -1;                // Cubase closed its window from inside onSize
+}
+
+void trackModPanelClose(const std::string& owner, int panelId)
+{
+    if (!onUiThread()) return;
+    if (TrackedPopup* p = findTrackPanel(owner, panelId)) {
+        p->why = "the mod closed it";
+        p->notify = false;
+        detachAndReleaseTracked(p, /*closeWindow=*/true);
+    }
+}
+
 void onCanvasHidden(Canvas* c)
 {
     if (!c || !onUiThread()) return;
-    closePopupsMatching([c](const TrackedPopup& p) {
-        return p.kind == PopupKind::ModulationsDrawer && p.canvas && (p.canvas == c || Canvas::topHost(p.canvas) == c);
-    });
+    auto onCanvas = [c](const TrackedPopup& p) { return p.canvas && (p.canvas == c || Canvas::topHost(p.canvas) == c); };
+    closePanelsMatching(onCanvas, "its canvas was hidden", true);
+    closePopupsMatching([&](const TrackedPopup& p) { return p.kind == PopupKind::ModulationsDrawer && onCanvas(p); });
 }
 
 void onCanvasDpiChanged(Canvas* c)
@@ -1176,7 +1501,8 @@ void onCanvasDpiChanged(Canvas* c)
     if (!c || !onUiThread()) return;
     std::vector<uint64_t> mine;
     for (TrackedPopup* p : g_popups)
-        if (p && !p->closing && p->kind == PopupKind::ModulationsDrawer && p->canvas == c) mine.push_back(p->id);
+        if (p && !p->closing && (p->kind == PopupKind::ModulationsDrawer || p->kind == PopupKind::TrackModPanel) && p->canvas == c)
+            mine.push_back(p->id);
     for (uint64_t id : mine) {
         TrackedPopup* p = livePopup(id);      // an earlier drawer's callbacks may have ended this one
         if (!p) continue;
@@ -1218,13 +1544,22 @@ bool available()
 void shutdown()
 {
     if (!onUiThread()) return;
+    g_panelsDown = true;
     invalidateModalMenusMatching([](const ModalMenuGuard&) { return true; });
+    for (TrackedPopup* p : g_popups)
+        if (p && p->kind == PopupKind::TrackModPanel) { p->notify = false; p->why = "Cubays shuts down"; }
     closePopupsMatching([](const TrackedPopup&) { return true; }, /*deferCtrlRelease=*/false);
+    if (g_panelTicker) {
+        removeTicker(g_panelTicker);
+        g_panelTicker = 0;
+    }
+    g_panelClosedOwners.clear();   // a notice already posted finds no one to tell
 }
 
 void cleanupOwner(const std::string& id)
 {
     if (!onUiThread()) return;
+    closePanelsMatching([&](const TrackedPopup& p) { return p.owner == id; }, "the mod unloads", false);
     closePopupsMatching([&](const TrackedPopup& p) { return p.owner == id; });
 }
 
@@ -1232,6 +1567,7 @@ void onProjectChanged()
 {
     if (!onUiThread()) return;
     invalidateModalMenusMatching([](const ModalMenuGuard&) { return true; });
+    closePanelsMatching([](const TrackedPopup&) { return true; }, "the active project changed", true);
     closePopupsMatching([](const TrackedPopup&) { return true; });
 }
 
@@ -1239,7 +1575,7 @@ void onTrackChanged()
 {
     if (!onUiThread()) return;
     invalidateModalMenusMatching([](const ModalMenuGuard&) { return true; });
-    closePopupsMatching([](const TrackedPopup&) { return true; });
+    closePopupsMatching([](const TrackedPopup& p) { return p.kind != PopupKind::TrackModPanel; });   // a panel is pinned to its track
 }
 
 void pruneLiveInserts(const std::vector<void*>& liveEffects)
@@ -1249,7 +1585,7 @@ void pruneLiveInserts(const std::vector<void*>& liveEffects)
         return std::find(liveEffects.begin(), liveEffects.end(), eff) == liveEffects.end();
     };
     invalidateModalMenusMatching([&](const ModalMenuGuard& g) { return gone(g.effect); });
-    closePopupsMatching([&](const TrackedPopup& p) { return gone(p.effect); });
+    closePopupsMatching([&](const TrackedPopup& p) { return p.kind != PopupKind::TrackModPanel && gone(p.effect); });
 }
 
 PollContext beginPoll()

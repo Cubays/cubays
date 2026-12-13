@@ -34,5 +34,9 @@ using PageFocusFn = void (*)(void* user, const char* modId);
 void setPageFocus(const std::string& owner, PageFocusFn focus, void* user);
 // Opens Cubase's Settings at the Mods page (or brings an open dialog there) and shows `modId`'s section. UI thread.
 bool openAt(const std::string& modId);
+// Refreshes Cubase's Settings project colour-set page (ColorSetPreferenceController::refresh 0x2E60070) via
+// Preferences::Manager's preference tree; safe no-op when unreachable. UI thread.
+bool colorSetPageRefreshAvailable();
+bool refreshColorSetPage();
 
 } // namespace cucu::settings

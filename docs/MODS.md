@@ -197,7 +197,7 @@ extern "C" CU_EXPORT int CubaysModMain(const CuHost* host)
 extern "C" CU_EXPORT void CubaysModExit(void) {}
 ```
 
-`host->apiVersion` is `CUBAYS_API_VERSION` (3): the CuHost layout generation. Fields that fill a slot inside the
+`host->apiVersion` is `CUBAYS_API_VERSION` (4): the CuHost layout generation. Fields that fill a slot inside the
 table's size do not change it; they sit past the 1.0 ones and are found with `CU_HOST_HAS_FN`, which reads
 `host->structSize`. The number is bumped when the table's layout changes so that an older mod would call the wrong
 function, and when the table grows past its size: 2 is the merged layout (the zone, child-view, floating-window and
@@ -205,12 +205,14 @@ Quick Controls functions from byte 976 on, size 1232; the a-combo and zones-core
 are generation 1), 3 adds the track Inspector section functions from byte 1232 on and 32 reserved slots after them
 (Cubays 0.6.0, size 1520): later 0.6.x functions take those slots, so they are NULL on an older 0.6.x core
 (`CU_HOST_HAS_FN`) and the generation stays 3 until they are used up.
+4 adds the skin-extension and Edit History functions from byte 1520 on and 32 reserved slots after them (Cubays 0.16.0,
+size 1864).
 
 Every C++ mod built with this header exports `CubaysModApi` (the number it was built against, nothing to write in
 the mod). The loader reads it before `CubaysModMain`: a number above the loader's is refused (Settings > Mods shows
 why). The rule for every generation G below the loader's (none exported = 1): the mod gets a host table with
 `apiVersion` G whose `structSize` is what generation G and the loader's agree on (`CU_HOST_COMMON_SIZE_GEN(G)`: 976 for
-generation 1, the merged layout's start; 1232 for generation 2) and every byte from there on zeroed, so a function pointer that is not
+generation 1, the merged layout's start; 1232 for generation 2, 1520 for generation 3) and every byte from there on zeroed, so a function pointer that is not
 valid for it reads as NULL even for a mod that tests the pointer itself instead of `CU_HOST_HAS_FN`. It falls back
 or declines. `CU_HOST_HAS` / `CU_HOST_HAS_FN` also compare `apiVersion` with the generation that introduced the field
 (`CU_HOST_FIELD_GEN`), so a new mod on an older loader finds a newer function missing. A change that moves or
@@ -580,10 +582,129 @@ H->trackQcClear(t, CU_TRACK_QC_ALL);                  // no confirmation: ask fi
   edits out of a learn. Learn a mod switched on ends when it unloads or stops watching the track, the
   track is no longer the active or a watched one, the track is switched off or deleted, or the project
   changes; Esc or the Inspector's Learn button end it too (`CU_TRACK_QC_FLAG_LEARNING` reads 0).
+  Switching it on ends a running modulation learn (`modulatorLearn`): one touch would feed both.
 - **CU_EVENT_TRACK_QC_CHANGED** goes to mods that have called a `trackQc` function: a slot of the active
   or a watched track was assigned or cleared (by anyone: the Inspector, learn, MIDI Remote, a mod), or
   learn went on, off or to another slot. Values are not part of it: read them while you show them.
 - Cubase keeps no undo for assignments (the same code as the plug-in's Quick Controls).
+- **trackQcHeader** (Cubays 0.11.0; `NULL` on 0.10.0 and older) reads and writes the values behind the
+  Inspector's Quick Controls header buttons, from Cubase on every call, with a fixed list of names:
+
+```cpp
+int32_t v = 0;
+H->trackQcHeader(t, "QCReadAll", 0, &v);              // Read all: 1 = read automation on for the track's QC devices
+v = 1;
+H->trackQcHeader(t, "QCWriteAll", 1, &v);             // Write all on: Read all goes on with it (off leaves it on)
+H->trackQcHeader(t, "supportSetDefaultFactoryQC", 0, &v);   // 1 on an instrument track, 0 on an audio track
+v = 1;
+H->trackQcHeader(t, "resetToDefault", 1, &v);         // Get Default QCs from Plug-in: no dialog, no undo
+```
+
+  `QCReadAll`, `QCWriteAll` and `QCActive` (the header's power button: one global value, not per track) read
+  and write 0 / 1; `resetToDefault` is write-only (1) and refused while `supportSetDefaultFactoryQC` is not 1;
+  `active` (a slot is assigned) and `supportSetDefaultFactoryQC` are read-only. Read all / Write all act on the
+  devices that own the slots' parameters (a plug-in's own window follows on an audio track, not on an instrument
+  track). Any other name, the wrong direction or a value not allowed returns -1 and is logged. None of these marks
+  the project modified. Cubase's own Inspector buttons change them without an event: read them while you show them.
+
+#### Track modulators (Cubays 0.10.0)
+
+A track's modulators (Cubase's Modulators tab in the Lower Zone: LFO, Envelope Follower, ...) sit in
+slots like its inserts, and a modulator is a `CuInsert`: `insertName`, `insertActive` / `insertBypassed`
+and their setters, `insertEditController`, `param*` and `embedOpen` take it unchanged (the other insert
+calls are untried on modulators). A track Quick Control can drive a modulator's parameter: then
+`CuTrackQcSlot.insert` is that modulator. The functions work on the active track and on watched tracks; they are `NULL` on 0.9.0 and
+older and where Cubase's modulator slots are not reachable, so guard each with `CU_HOST_HAS_FN`.
+UI thread.
+
+```cpp
+int n = H->modulatorCount(t);                 // 0: this track has no modulators (MIDI, VCA, folder, disabled)
+for (int i = 0; i < n; ++i) {
+    CuInsert m = H->modulatorAt(t, i);       // NULL: empty slot
+    if (m) drawCard(m);                      // insertName(m), insertBypassed(m), embedOpen(..., m, ...)
+}
+H->modulatorOpenSelector(t, firstEmpty);      // Cubase's selector with the modulator list: add or replace
+H->modulatorMove(m, 0);                       // to modulator slot 1
+H->modulatorRemove(m);
+H->modulatorsOpenWindow(t);                   // Cubase's own Modulators window, pinned to t
+H->modulatorLearn(m, 1);                      // the card's "+": the next parameter touched gets connected
+bool learning = H->modulatorLearn(m, -1) == 1; // poll while you show the "+" lit
+H->paramTouch(i, paramId);                    // a touch from your own UI, for any learn
+```
+
+- **modulatorCount** counts slots, empty ones included. Cubase gives every track that can have
+  modulators a fixed number of slots, so a track with none yet still has slots: 0 means the track
+  cannot have modulators. When no slot is empty, there is nothing to add to.
+- **insertKind** tells a modulator (`CU_INSERT_KIND_MODULATOR`) from an insert. For a modulator
+  `insertSlotIndex` is its modulator slot; `insertCount`, `insertAt` and `insertOpenSelector` are for
+  inserts only.
+- Adding, replacing, removing and moving a modulator (by anyone) is `CU_EVENT_INSERTS_CHANGED`, with
+  the same handle rules as inserts: a handle stays while the plug-in instance stays.
+- **modulatorRemove**, **modulatorMove** and **modulatorsRemoveAll** do what Cubase's own card menu
+  does, a moment later (when no mod code runs, as Cubase does it): 0 means accepted, and the change
+  arrives with `CU_EVENT_INSERTS_CHANGED`. -1: not a live modulator, a bad slot, or Cubase refuses it.
+  `modulatorsRemoveAll` asks nothing: ask first, as Cubase does.
+- **modulatorsBypassAll** bypasses or un-bypasses every modulator of the track.
+- **modulatorsOpenWindow** opens Cubase's Modulators window pinned to the track (a watched track only
+  while it is listed: not while hidden or inside a collapsed folder, -1 then) (connections, learn and
+  everything else Cubase shows there); for a track that already has one, that window comes to front.
+  Cubase owns it: it stays when the mod unloads, closes with the project, and if the track is deleted
+  it shows the selected track, as Cubase's own window does.
+- **modulatorLearn** is the "+" on Cubase's card: on = 1 switches Cubase's modulation learn on from
+  the modulator's output, and the next parameter the user touches (Cubase's window, a Cubays embed,
+  MixConsole, `paramTouch`) that Cubase accepts is connected with Cubase's defaults. Cubase runs one
+  learn at a time, so this replaces a running one; a learn already running from this modulator
+  becomes yours. Learn ends with the first connection made (a touch Cubase refuses keeps it on), with
+  on = 0, when the modulator
+  is no longer live (removed, replaced, its track neither active nor watched), when the mod unloads
+  or the project changes. Esc and Cubase's own "+" do what they do in Cubase; there is no timeout.
+  Switching it on ends Cubase's track Quick Controls learn on the active and watched tracks, and
+  `trackQcLearn` on ends it: one touch would feed both. A Quick Controls learn left on in the
+  Inspector of a track that is neither active nor watched still takes the same touch. on = -1 reads 1
+  while Cubase's learn runs from this modulator, whoever started it (a cheap read: poll it). There is
+  no event yet.
+- **paramTouch** touches a parameter of an insert or modulator (beginEdit + endEdit, the value
+  stays), as the user grabbing it. Cubase's learns take it, and so do mods' Cubays-side learns, your
+  own included. With automation in Write it may write a point, as a click on the knob does. -1 while
+  a `paramBeginEdit` gesture is open on that parameter.
+
+#### Modulation connections (Cubays 0.10.0)
+
+A connection links one output of a modulator to one parameter of a plug-in on the same track, with a
+depth, a polarity and its own on switch: what Cubase's Modulators window lists under each card.
+These functions read and change them for the active track and watched tracks, on the UI thread;
+they are `NULL` where Cubase's connection calls are not reachable (guard each with `CU_HOST_HAS_FN`).
+
+```cpp
+CuModConnection c[16];
+c[0].structSize = sizeof(CuModConnection);
+int n = H->modulationList(lfo, c, 16);         // the LFO's connections (all its outputs)
+int k = H->modulationList(filter, c, 16);      // or: which parameters of this insert are modulated
+c[0].depth = 0.5;
+H->modulationSet(&c[0], CU_MOD_SET_DEPTH);     // 50 %
+H->modulationConnect(lfo, 0, filter, cutoffId, 0);   // CU_MOD_OK or why Cubase refuses
+uint32_t out[4];
+if (H->modulatorOutputs(lfo, out, 4) > 0) meter = H->paramGet(lfo, out[0]);   // the card meter's value
+```
+
+- **modulationList** fills up to `cap` connections and returns how many there are; with `out` NULL
+  and `cap` 0 it only counts. A target without a `CuInsert` (an instrument, ...) has `target` NULL
+  and `targetKey` set: hand the struct back unchanged to change or remove it. In the list of an
+  insert, `modulator` is NULL when Cubays has no handle for it: such an entry is for reading only. Read the list again
+  after `CU_EVENT_MODULATIONS_CHANGED`; it is sent for a connection made, removed or changed by
+  anyone (Cubase's window, learn, a mod), to mods that have called one of these functions.
+- **modulationConnect** connects as Cubase's learn does, with Cubase's default depth and polarity;
+  `checkOnly` asks first. Cubase refuses a connection that exists already (`CU_MOD_EXISTS`), a parameter on
+  another track (`CU_MOD_OTHER_TRACK`), one that cannot be modulated (`CU_MOD_NOT_MODULATABLE`) and a
+  device it flags as not modulatable by a modulator (`CU_MOD_TARGET_IS_MODULATOR`); another
+  modulator's parameter is accepted.
+- **modulationSet** changes depth (-1..1, Cubase's -100..100 %), polarity and on; **modulationRemove**
+  removes; **modulationRetarget** moves a connection to another parameter with its settings (it is
+  made anew there, then the old one goes). Depth, polarity and on are settings of the connection, not
+  parameters. Changes are MixConsole History entries (consecutive ones merge into one), as with
+  Cubase's own connection controls; Edit > Undo and Edit History stay unchanged.
+- **paramRootValue**: a modulated parameter has two values. `paramGet` reads the modulated one (what
+  the plug-in uses now); `paramRootValue` reads the one the user set, around which it moves.
 
 Pair every `paramBeginEdit` with `paramEndEdit` (and end drags on `CU_MOUSE_CAPTURE_LOST` and
 `detached`). The loader tracks each mod's open edits: `paramEndEdit` reaches the plug-in as long as
@@ -591,6 +712,40 @@ it lives and still has the controller the gesture began on, also after a track s
 project switch and shutdown close gestures still open.
 `insertEditController()` returns the plugin's `Steinberg::Vst::IEditController*` if you need more of
 the VST3 API (units, MIDI mapping, ...).
+
+#### Track Modulators panel (Cubays 0.14.0)
+
+`trackModPanel` hosts Cubase's own Modulators panel of a track (the Lower Zone's Modulators tab:
+toolbar, cards with their plug-in GUIs, Add Modulator, menus, rename, drag reorder, connections,
+learn, open in window) in a mod canvas, pinned to that track whatever is selected. Everything inside
+is Cubase's; the mod only places it. `NULL` on 0.13.0 and older and where Cubase's panel cannot be
+hosted on this build: guard it with `CU_HOST_HAS_FN`.
+
+```cpp
+CuRect r = { x, y, w, 350 }, clip = visibleRect;       // canvas DIPs
+int s = H->trackModPanel(H, rowId, t, canvas, &r, &clip, 0);   // 1 shown, -1 nothing shown
+H->trackModPanel(H, rowId, NULL, canvas, NULL, NULL, 0);       // close it (0)
+// CU_EVENT_MOD_PANEL_CLOSED: Cubase closed one of yours: lay out again
+```
+
+- **id** is the mod's name for the panel (a row, say): one panel per id and mod. Call again with the
+  same id on every layout to move or clip it; another track or canvas under that id closes the old
+  panel first. Two ids may show the same track (two panels).
+- **clip** cuts the panel to what the canvas shows (scrolled rows); an empty clip hides it. The
+  panel scrolls its own cards sideways (wheel included); scroll your rows vertically around it.
+- **Height**: Cubase's Lower Zone gives the panel 350; the toolbar and one card whole take about 335.
+- **-1**: the track is gone, neither active nor watched, hidden or in a collapsed folder (unless
+  active), disabled, cannot have modulators (MIDI,
+  folder, ...), or the panel could not be made (a panel open under that id is closed). Try again
+  after the track or the track list changes, not on every layout.
+- **CU_EVENT_MOD_PANEL_CLOSED** (sent only to the mod that opened it): Cubase closed a panel itself:
+  its track was deleted or disabled, the panel's own pin or track picker moved it, the project closed
+  or the active project changed, or its canvas was hidden. The core closes a mod's panels when it
+  unloads. A layout that comes before the event (pin or track picker) opens the panel on your track
+  again; once Cubays stops, every call returns -1.
+- The panel's open-in-window button opens Cubase's Modulators window for the track (or brings an open
+  one to front), and Cubase's Modulators key commands act as in the Lower Zone; Cubase's windows and
+  the panel follow each other.
 
 ### Embedded plug-in GUIs and Lower Zone height
 
@@ -909,7 +1064,10 @@ H->floatWindowShow(win, 1);
 - Applies DWM dark title bar (`DWMWA_USE_IMMERSIVE_DARK_MODE`) matching Cubase's live dark/light
   theme and fills its background with `CU_COL_PANEL`.
 - `floatWindowSetTitle(win, utf8)` updates the caption; `floatWindowHwnd(win)` returns the `HWND`
-  (or `NULL` once destroyed); `floatWindowDestroy(win)` parks any attached `CuChildView` before
+  (or `NULL` once destroyed); `floatWindowSetAlwaysOnTop(win, on)` (guard with `CU_HOST_HAS_FN`)
+  toggles whether the window stays above Cubase's windows (owned, no taskbar button, no
+  `WS_EX_TOPMOST`) or acts as an ordinary unowned window with a taskbar button that can go behind
+  the project window; `floatWindowDestroy(win)` parks any attached `CuChildView` before
   destroying the window. Destroy floating windows in `CubaysModExit`; handles are monotonic and
   never reused after destruction.
 - Keys: while focus is in a floating window (or a child view in it) Cubase does not handle key
@@ -1104,6 +1262,102 @@ if (CU_HOST_HAS_FN(H, projectDataDelete))
   `CU_PD_BUSY` -5, `CU_PD_IO` -6 (a file could not be read or written; logged), `CU_PD_THREAD` -7,
   `CU_PD_UNAVAILABLE` -8 (this Cubase build: the core cannot read the project's file name).
 
+### Project Edit History (check `CU_HOST_HAS_FN`)
+
+Since Cubays 0.16.0 a mod can put its own steps on the active project's Edit History: Ctrl+Z /
+Ctrl+Shift+Z, Edit > Undo / Redo and Edit > History undo and redo them like Cubase's own, and a group
+joins Cubase commands committed inside it and the mod's steps into one History row. The five
+functions are NULL when the core could not check Cubase's Edit History on this build.
+
+```cpp
+struct SlotDelete { int32_t index; uint32_t argb; };      // flat: the core keeps a copy
+
+static int undoDelete(void* d, size_t n)
+{
+    auto* p = static_cast<SlotDelete*>(d);
+    if (n == sizeof *p) insertSlot(p->index, p->argb); // re-resolve and bounds-check inside
+    return 0;                                          // also when the palette is gone: never retried
+}
+static int redoDelete(void* d, size_t n)
+{
+    auto* p = static_cast<SlotDelete*>(d);
+    if (n == sizeof *p) removeSlot(p->index);
+    return 0;
+}
+
+bool deleteSlot(const CuHost* H, int index)
+{
+    if (!CU_HOST_HAS_FN(H, undoGroupBegin) || H->undoGroupBegin(H) != CU_UNDO_OK) return false;
+    if (!remapTracksWithCubaseCommand(index)) {        // a Cubase command: lands in the open group
+        H->undoGroupAbort(H, 1);                       // undoes what the group holds, adds no row
+        return false;
+    }
+    SlotDelete p{ index, slotColour(index) };
+    removeSlot(index);                                 // the edit first, then its record
+    if (H->undoPush(H, nullptr, &p, sizeof p, undoDelete, redoDelete, nullptr) != CU_UNDO_OK) {
+        insertSlot(p.index, p.argb);                   // not taken: revert it yourself
+        H->undoGroupAbort(H, 1);
+        return false;
+    }
+    return H->undoGroupEnd(H, "Delete Palette Color") == CU_UNDO_OK;   // one row: remap + delete
+}
+```
+
+- **`undoPush(self, name, data, size, undoFn, redoFn, freeFn)`** records an edit the mod has already
+  made (redoFn is not called now). `name` (UTF-8, required outside a group) is the History title;
+  inside an open group it is ignored and the outermost `undoGroupEnd` titles the row. The payload:
+  `data` + `size > 0` is copied by the core (freed by the core after `freeFn`, which must not free it);
+  `data` + `size == 0` is your own pointer kept as it is (`freeFn` required, it owns the memory);
+  `NULL` + 0 is a callback without data. On any non-OK result the core took nothing and never calls
+  `freeFn`. On `CU_UNDO_OK` the payload is the entry's: never touch it again. A committed step marks
+  the project modified (undoing back to the saved state clears it); with Maximum Undo 0, Cubase
+  drops the step without marking the project modified (same as Cubase's own commands), `freeFn` has
+  already run when the call returns, and the call still returns `CU_UNDO_OK`. Limits: `CU_UNDO_DATA_MAX` (4 MB) per copy,
+  `CU_UNDO_MOD_TOTAL_MAX` (32 MB) of copies alive per mod, History-held ones included.
+- **Callbacks.** `undoFn` on Ctrl+Z, `redoFn` on Ctrl+Shift+Z, on the UI thread, guarded like every mod
+  call. Return 0 on success. Non-zero means "failed": Cubase undoes the other steps of the row back,
+  keeps the row where it is (no dialog) and calls you again on the next Ctrl+Z. If what the entry
+  changes is gone for good, return 0. Steps of a row run in reverse order on undo, in order on redo.
+- **`freeFn`** runs at most once per accepted entry, on the UI thread: when Cubase lets the step go
+  (Redo stack dropped, Maximum Undo trim, project close or quit; with Edit > History open possibly
+  later, when the window lets go), or when your mod is unloaded or reloaded (after `CubaysModExit`,
+  before the DLL is freed). Never for a mod that faulted, and never for entries still alive when
+  Cubase quits after the mods stopped.
+- **Groups.** `undoGroupBegin` opens a group (nestable); everything recorded until the matching
+  `undoGroupEnd(name)` is one row. While a group is open, Ctrl+Z is disabled. An inner end drops its
+  name. An empty group adds nothing. A non-empty outermost end without a valid name is still committed,
+  under your mod's name, and returns `CU_UNDO_BAD_ARG`. `undoGroupAbort(rollback)` closes the level
+  without a row: with `rollback` 1 the core undoes what the group holds (Cubase commands and your
+  steps); if one fails, the group is committed under your mod's name and the call returns
+  `CU_UNDO_FAILED`. With `rollback` 0 you have reverted your own changes already: allowed only when
+  the group holds only your own steps, else it is committed under your mod's name (`CU_UNDO_FAILED`).
+  An abort inside another open group (yours or Cubase's) only closes its level and returns
+  `CU_UNDO_FAILED`. End and abort always close your level once one is open.
+- **A group left open** when the mod call that opened it returns (or faults), when the next UI turn
+  finds the opening code gone, on unload, on project change or at quit is committed under your mod's
+  name and logged as an error.
+- **`undoInProgress()`** is 1 while a mod's undo / redo callback runs or Cubase undoes / redoes, else 0.
+  It cannot tell afterwards that a polled `CU_EVENT_*` came from a Ctrl+Z.
+- **Inside the callbacks and while a group is open:**
+  1. No pushes from `undoFn` / `redoFn`: `undo*` calls answer `CU_UNDO_REENTRANT`, and a Cubase
+     command committed there (a colour change, `MCommandPreparer::commit`, a recording `setInt`) is
+     discarded by the core with an error in the log.
+  2. No modal UI or message loops inside `undoFn` / `redoFn` / `freeFn` or while a group is open.
+  3. UI thread only (`CU_UNDO_THREAD` from any other).
+  4. Begin and end (or abort) a group in the same mod call; never across timers, `postToUi`, drags or
+     message-loop turns.
+  5. Look the target up again in each callback and check bounds: never trust a cached Cubase pointer
+     or assume an index still holds what it did (the user may have changed it, e.g. in Settings).
+  6. Return 0 when the state is gone for good: non-zero rolls the row back and retries on every Ctrl+Z.
+  7. `freeFn` touches only `(data, size)`: no `undo*` call, no Cubase project API, no `free(data)` for
+     a core copy, nothing your `CubaysModExit` already tore down.
+  8. Never push in reaction to a change event caused by Ctrl+Z / Ctrl+Shift+Z: the events are polled
+     after Cubase's undo pass, and a push then drops Cubase's Redo stack.
+- **Return codes** (`CuUndoResult`): `CU_UNDO_OK` 0, `CU_UNDO_NO_PROJECT` -1, `CU_UNDO_BAD_ARG` -2,
+  `CU_UNDO_THREAD` -3, `CU_UNDO_REENTRANT` -4 (inside a callback or `freeFn`, during an undo / redo, or
+  while your mod unloads), `CU_UNDO_TOO_LARGE` -5, `CU_UNDO_NO_GROUP` -6, `CU_UNDO_UNAVAILABLE` -7,
+  `CU_UNDO_FAILED` -8.
+
 ## Layer 1 — skin XML (experimental)
 
 Files in `"skin"` are merged into Cubase's skin through Cubase's own `UIWizard::addXml`, so
@@ -1126,6 +1380,34 @@ Added after API 1.0 (guard each one with `CU_HOST_HAS_FN(host, fn)` before using
   NULL when the translator hook is unavailable: write ASCII text then.
 - `uiLanguage()`: `"zh"` or `"en"`, the language Cubase shows (always `"en"` without `skinText`).
 - `loaderApi`: loader-internal, NULL for mods (the built-in settings UI module uses it).
+
+### Extending Cubase skin templates and named views (Cubays 0.16.0)
+
+Guard each function below with `CU_HOST_HAS_FN(host, fn)` (CuHost generation 4). All are UI thread only.
+
+```cpp
+CuSkinExtension ext{};
+ext.structSize   = sizeof(ext);
+ext.templateName = "ColorSelectorPopupPanel";
+ext.anchor       = "<container>";
+ext.where        = CU_SKIN_WRAP_ROW;
+ext.xml          = "<view name=\"mymod.PickerSlot\" size=\"0,0,253,516\"/>";
+
+int vh = H->skinViewRegister(H, "mymod.PickerSlot", onCreatePickerSlot, ctx);
+int eh = H->skinTemplateExtend(H, &ext);   // > 0 handle; removed automatically on mod unload
+```
+
+- **`skinTemplateExtend(self, &ext)` / `skinTemplateRemove(self, handle)`:** extends a built-in Cubase skin `<template>` without duplicating or patching `skin.srf`. The core extracts the original `<template name="...">` from `skin.srf`, applies every active extension for that template in mod load order (then registration order), renames the composed copy to `cubays.<Template>.<n>`, merges it via `UIWizard::addXml`, and redirects `UIDescription::findTemplate` to the copy.
+  - Anchor placement (`CuSkinWhere`): `ext.anchor` is the exact start of the anchored opening tag inside the template body (e.g. `"<variant condition=\"hasDefault\">"` or `"<container>"`). `CU_SKIN_BEFORE` / `CU_SKIN_AFTER` inserts `ext.xml` before or after the anchored element; `CU_SKIN_FIRST_CHILD` / `CU_SKIN_LAST_CHILD` inserts it inside that element (a self-closing anchor is refused); `CU_SKIN_WRAP_ROW` wraps the anchored element in `<container><flow-layout preset="row"/>...</container>` with `ext.xml` placed after it. Multiple mods may extend the same template; a later mod's anchor may sit inside an element wrapped by an earlier `CU_SKIN_WRAP_ROW`.
+  - `ext.xml` must be an ASCII XML fragment (encode non-ASCII `title=` / `tip=` text with `skinText`).
+  - Return codes: `> 0` handle; `< 0`: `-1` bad argument / unknown mod / unsupported `where` / wrong thread, `-2` template not found in `skin.srf`, `-3` anchor not found (or self-closing for `FIRST_CHILD`/`LAST_CHILD`, or missing matching end tag), `-4` merge failed (or fragment / composed result not well-formed), `-5` unavailable on this Cubase build.
+  - Fail-closed and lifecycle: a failed registration does not alter the live template; skin reloads (`setDescription`) re-merge every active extension automatically; mod unload, reload, or fault removes the mod's extensions and rebuilds affected templates (reverting to Cubase's stock template when none remain).
+- **`skinViewRegister(self, name, fn, user)` / `skinViewUnregister(self, handle)`:** registers a named view factory that Cubase invokes when instantiating `<view name="<name>" .../>` inside a skin template.
+  - `name` must start with `<modid>.` (printable ASCII without `< > " ' & / \`, at most 256 bytes). Returns a `> 0` handle, or `< 0`: `-1` bad argument, missing `<modid>.` prefix, or name already actively registered; `-5` unavailable on this Cubase build or factory slot limit reached. Pass the handle to `skinViewUnregister(self, handle)`.
+  - `fn(user, const CuSkinViewSite* site)` receives `site->name` (the registered name) and `site->controller` (Cubase's borrowed `IController*` the template is built against, valid for the call). Return a new Cubase `CuView` on each call (for example from `skinCreateView`), or `NULL` to decline (such as when `site->controller` is not the target controller). Cubase owns the returned view and destroys it with the enclosing template; never return the same view twice or return a view that is already embedded elsewhere. Returning `NULL` — as well as a fault, unregister, or mod unload — omits the `<view>` node altogether (no view inserted into the parent container, no `size=` preferred frame applied, and no flow-layout gap reserved), so a declined controller keeps Cubase's stock layout and window size (including under `CU_SKIN_WRAP_ROW`, where the single-child row wrapper has zero margins and zero gap). Only the declined `<view>` element itself is omitted: if sibling markup (such as a divider or extra controls) should disappear with the view, place it inside the view's own template rather than beside `<view>` in the extension fragment. (On a build where `UIWizard::createViewFromNode` is unavailable, declined views fall back to the core's `0x0` `cubays.EmptyView`.)
+  - **Explicit `size=` rule:** every `<view>` tag in an extension fragment that instantiates a registered named view **must** carry an explicit non-empty `size="x,y,w,h"` attribute (e.g. `size="0,0,253,516"`). Cubase's named-view path gives a view without `size=` a `0,0,0,0` frame.
+- **`valueSetText(c, tag, utf8)`:** sets the UTF-8 string of a `Binding::StringValue` added with `valueAddText`, updating bound `text-entry` / `text-search` widgets.
+- **`colorSetPageRefresh(self)`:** refreshes Cubase's Settings Project Colors Setup page (`ColorSetPreferenceController`) after a mod modifies the project's `UColorSet`, rebuilding its slot parameters and live list if the page is open (no-op otherwise).
 
 ## Layer 3 — internals
 

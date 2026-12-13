@@ -63,9 +63,10 @@ bool  fnpathFile(void* fnpath, std::wstring& path);
 enum class DocKind { Unknown, Active, OtherProject, Copy };
 DocKind documentKind(void* doc, void** rootOut = nullptr);
 // Cubase's own question box (the alert service behind Alert::ask, modal, UI thread): 1 = the first button, 2 = the
-// second, 0 = closed without a button (Esc, the title bar's X), -1 = unavailable on this build.
+// second, 3 = the third (only when `third` is given), 0 = closed without a button (Esc, the title bar's X), -1 =
+// unavailable on this build.
 bool  alertAvailable();
-int   alertChoose(const wchar_t* text, const wchar_t* first, const wchar_t* second);
+int   alertChoose(const wchar_t* text, const wchar_t* first, const wchar_t* second, const wchar_t* third = nullptr);
 void* selectedChannel(void** trackEvent = nullptr, void** trackOut = nullptr);   // trackEvent: MTrackEvent*, trackOut: MTrack*
 std::string trackDisplayName(void* trackEvent, void* channel);   // the name the track list shows
 // AppUI scene colours (live dark theme): out[i] = role first+i (0xAARRGGBB). false = not mapped / not ready / fault.
@@ -241,11 +242,64 @@ bool  isResizeHandlerDragging(void* resizeHandler);
 // Cubase's own plug-in selector popup for this slot, at the mouse position (what clicking an insert
 // cell does). Picking loads or replaces the plug-in through the slot's effectType value
 // (MixConsole history, preferences, editor auto-open all as usual). false = not available / faulted.
-bool  slotOpenSelector(void* slot);
-int   slotToggleSelector(void* slot);           // 0 opened, 1 was open for this slot and closed, -1 failed
+// `kind`: what the popup lists (0 insert effects, 2 modulators: what Cubase's Modulators zone passes).
+bool  slotOpenSelector(void* slot, int kind = 0);
+int   slotToggleSelector(void* slot, int kind = 0);   // 0 opened, 1 was open for this slot and closed, -1 failed
 bool  selectorAvailable();                   // symbols resolved and no fault so far
 void* selectorOpenFor();                     // slot our open selector popup writes into, or nullptr
 void  closeSelector();                       // close it (slot / track gone, shutdown)
+
+// ---- track modulators ----
+// The Modulators folder of a VSTChannel: APluginSlot* in order (a fixed count made with the channel, empty included);
+// empty for a channel without one (MIDI / VCA / folder tracks have no channel; some channels have no folder).
+std::vector<void*> modulatorSlots(void* channel);
+// Modulators::Service's IService slots, the breakout window calls and their symbols passed the check
+// (kModulatorSlotUses: judged on their own, they never fail the core).
+bool  modulatorsAvailable();
+// Cubase's Remove of the modulator in `slot` (IService vslot 52). checkOnly: only whether it may be removed (the
+// device does not refuse it). 1 = removed / removable, 0 = refused (empty slot, the device refuses), -1 = unavailable or faulted.
+int   modulatorRemove(void* slot, bool checkOnly);
+// Cubase's "move to" of a modulator card (IService vslot 55, duplicate off): the device in `src` goes to `dst`
+// (same folder). 1 = done / possible, 0 = refused (same slot, not movable), -1 = unavailable or faulted.
+int   modulatorMove(void* src, void* dst, bool checkOnly);
+// Cubase's Modulators breakout window pinned to `trackEvent` (MTrackEvent* of the active project `root`): an open
+// one of the same track comes to front. The window's own handle (UWindow*) or nullptr.
+void* modulatorsOpenWindow(void* root, void* trackEvent);
+// Cubase's Modulators panel of one track for the core to host (topbar.cpp).
+// modPanelAvailable: the controllers were checked (RTTI, slot code, signatures) on this build. modulatorsPanelCreate: a
+// ModulatorsTabZoneView (UView*, one reference: the caller's) driven by a private ModulatorsBreakoutWindowController pinned
+// to `trackEvent` with the Lower Zone's card list and open-in-window; *ctrlOut: that controller (the view holds it).
+// modulatorsPanelRestore: gives it back the breakout's own vtable (before the core lets go of the view).
+// modulatorsPanelTrack: the track it shows now and whether it is pinned. modulatorsPanelBindWindow: the controller's
+// window weak ref -> Cubase closes `uwindow` when the project closes, as it does its own Modulators windows.
+bool  modPanelAvailable();
+void* modulatorsPanelCreate(void* root, void* trackEvent, void** ctrlOut);
+void  modulatorsPanelRestore(void* ctrl);
+void* modulatorsPanelTrack(void* ctrl, bool* keep = nullptr);
+bool  modulatorsPanelBindWindow(void* ctrl, void* uwindow);
+
+// Modulation learn (Modulators::Service, one learn at a time for all of Cubase).
+struct ModParam { int64_t device; int32_t tag; int32_t pad; };   // Cubase's DeviceParamID: runtime device id + parameter tag
+bool  modulationLearnAvailable();                     // the calls below can run (own layout rows)
+bool  modulatorDeviceId(void* device, int64_t* out);   // a VstCtrlInternalEffect's runtime id (IInstance vslot 3)
+bool  modulatorSources(void* device, std::vector<ModParam>& out);   // all its outputs (IService vslot 30)
+bool  modulatorSource(void* device, ModParam* out);     // the modulator's first output (IService vslot 30)
+int   modulationLearnState(ModParam* source);           // 1 running (source filled), 0 off, -1 unavailable
+int   modulationLearnStart(const ModParam& source);     // Cubase's card "+" learn from `source`; 0 / -1
+int   modulationLearnStop();                            // ends the running learn, whoever started it; 0 / -1
+
+// Modulation connections (Modulators::Service, any track; UI thread).
+struct ModConnRec { ModParam source, target; double depth; int32_t polarity; bool active; };
+bool  modConnectionsAvailable();
+int   vstParamTagBase();                                     // a VST3 parameter's value tag = ParamID + this
+bool  modConnectionsOf(const ModParam* source, int64_t targetDevice, std::vector<ModConnRec>& out);   // source, else target device
+int   modConnect(const ModParam& source, const ModParam& target, bool checkOnly);   // Cubase's result: 6 made / would be
+bool  modRemoveConnection(const ModParam& source, const ModParam& target);
+bool  modActivateConnection(const ModParam& source, const ModParam& target, bool on);
+bool  modUpdateConnection(const ModConnRec& c);                 // depth, polarity, on (one history entry)
+int   modRootValue(void* device, const ModParam& p, double* out);   // the target effect; 1 found, 0 not modulated, -1
+bool  modConnListen(void (*onChange)());                       // Cubase's change listener on; onChange: UI thread, under its lock
+void  modConnUnlisten();
 
 // ---- track Quick Controls (qc.cpp) ----
 // The slots of the track's QC node, its channel's getObject and the QuickControl<n> value proxies passed the layout

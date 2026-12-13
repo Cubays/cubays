@@ -420,6 +420,15 @@ void paintPanelBg(HWND h)
     }
 }
 
+// A plug-in that resizes itself (its own corner, Advanced) moves the host window under the clip at once; the part of the clip the host
+// leaves still shows the old picture until the clip's own WM_PAINT, which waits behind the plug-in's repaints (trails while dragging).
+// The clip alone is painted now (panel colour, no children: no plug-in code runs, so it is safe inside the plug-in's call).
+void paintClipNow(const Embed* e)
+{
+    if (e && e->clipHwnd && IsWindow(e->clipHwnd))
+        RedrawWindow(e->clipHwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_NOCHILDREN | RDW_UPDATENOW);
+}
+
 // WM_SETCURSOR a plug-in window passes up (DefWindowProc asks the parent first): the plug-in's own cursor stays. Our
 // class cursor (and the canvas's) would win on every move, and JUCE plug-ins set theirs only when it changes.
 LRESULT CALLBACK clipWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
@@ -1264,6 +1273,7 @@ private:
             SetWindowPos(hostHwnd, nullptr, 0, 0, nw, nh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
             e = owner_;
             if (!e || e->closing) return kResultFalse;
+            paintClipNow(e);
             e->lastHostW = nw;
             e->lastHostH = nh;
             return kResultOk;
@@ -1319,6 +1329,7 @@ private:
         SetWindowPos(hostHwnd, nullptr, 0, 0, nw, nh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         e = owner_;
         if (!e || e->closing) return kResultFalse;
+        paintClipNow(e);
         e->lastHostW = nw;
         e->lastHostH = nh;
 
@@ -1375,6 +1386,7 @@ private:
                                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
                     e = owner_;
                     if (!e || e->closing) return kResultFalse;
+                    paintClipNow(e);
                     e->lastHostW = vw;
                     e->lastHostH = vh;
                 }

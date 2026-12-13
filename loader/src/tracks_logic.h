@@ -81,6 +81,11 @@ bool qcStateChanged(const QcState& a, const QcState& b);
 int32_t qcToInt(double normalized, int32_t min, int32_t max);
 double  qcToNormalized(int32_t v, int32_t min, int32_t max);
 
+// The Inspector's QC header values (CuHost.trackQcHeader): a whitelist of names, each readable and / or writable. A name not
+// listed, or the wrong direction, is refused; `value` is what a write may carry (the switches are 0 / 1, resetToDefault only 1).
+enum class QcHeaderVerdict { Ok, UnknownName, ReadOnly, WriteOnly, BadValue };
+QcHeaderVerdict qcHeaderCheck(const char* name, bool set, int32_t value);
+
 // Cubase's track QC learn as mods switched it on (trackQcLearn): per track and mod, on the channel the track had then
 // (`channel`: the model's channel id, a re-created channel is another one). Cubase has one learn per channel: it is
 // switched off when the last session on that channel ends (provided the channel lives, which the model knows).

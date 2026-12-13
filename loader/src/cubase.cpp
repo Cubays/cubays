@@ -115,6 +115,46 @@ const SlotUse kTrackQcSlotUses[] = {
                                                  "IValue.vslot.edit" } },
 };
 
+// The track modulator calls (Modulators::Service's IService subobject, the breakout window's context class): looked up in
+// the same scan but judged on their own, so a change there turns off the modulator API, not the core.
+const SlotUse kModulatorSlotUses[] = {
+    { ".?AVService@Modulators@Automation@Steinberg@@", 0x10, { "ModService.vslot.removeModulator",
+                                                              "ModService.vslot.moveModulator" } },
+    { ".?AVModulatorsUIContext@GUI@Modulators@Automation@Steinberg@@", 0, {} },
+};
+
+// Modulation connections (the service's connection calls and its listener): judged on their own, so a change there turns
+// off the connection API only.
+const SlotUse kModConnSlotUses[] = {
+    { ".?AVService@Modulators@Automation@Steinberg@@", 0x10, { "ModService.vslot.addListener", "ModService.vslot.removeListener",
+                                                              "ModService.vslot.tryCreateConnection",
+                                                              "ModService.vslot.removeConnection",
+                                                              "ModService.vslot.updateConnection",
+                                                              "ModService.vslot.activateConnection" } },
+    { ".?AVService@Modulators@Automation@Steinberg@@", 0x10, { "ModService.vslot.connectionsForSource",
+                                                              "ModService.vslot.connectionsForTargetDevice",
+                                                              "ModService.vslot.getRootValue" } },
+};
+
+// Modulation learn (a modulator's output, the service's learn calls): judged on their own, so a change there turns off
+// modulatorLearn, not the rest of the modulator API.
+const SlotUse kModLearnSlotUses[] = {
+    { ".?AVService@Modulators@Automation@Steinberg@@", 0x10, { "ModService.vslot.sourcesOfDevice",
+                                                              "ModService.vslot.startLearn",
+                                                              "ModService.vslot.stopLearn" } },
+    { ".?AVVstCtrlInternalEffect@Steinberg@@", 0x50, { "Instance.vslot.id" } },
+};
+
+// Cubase's Modulators panel in a mod canvas (modPanel*): the breakout controller the panel is made of and the Lower Zone
+// controller whose list it shows. Judged on their own (with the checks in modPanelAvailable), so a change there turns off
+// the panel only.
+const SlotUse kModPanelSlotUses[] = {
+    { ".?AVModulatorsBreakoutWindowController@GUI@Modulators@Automation@Steinberg@@", 0,
+      { "ModulatorsCtrl.vslot.openInOtherPlace", "ModulatorsCtrl.vslot.isInLowerzone", "ModulatorsCtrl.vslot.onCommand" } },
+    { ".?AVModulatorsLowerzoneController@GUI@Modulators@Automation@Steinberg@@", 0,
+      { "ModulatorsCtrl.vslot.openInOtherPlace", "ModulatorsCtrl.vslot.isInLowerzone", "ModulatorsCtrl.vslot.onCommand" } },
+};
+
 // The zone tab view fit's two classes (fitZoneView): looked up in the same scan, never fail the core.
 const char* const kZoneViewRtti[] = { ".?AVPlugZoneComponentIPlugView@ZoneComponents@Steinberg@@",
                                       ".?AVContentContainerView@ZoneViews@Steinberg@@" };
@@ -127,6 +167,16 @@ uintptr_t g_fnpathIPathVt = 0;      // FNPath's IPath vtable (FNPath + 0x10), fr
 uintptr_t g_zoneViewVt[2]{};        // kZoneViewRtti's primary vtables, from the same scan; 0: zone views are not fitted
 uintptr_t g_win32PlugViewVt = 0;    // kWin32PlugViewRtti's primary vtable, from the same scan; 0: no UPlugView is found
 int  g_trackQcLayout = -1;          // kTrackQcSlotUses, same scan: -1 not run, 0 failed, 1 ok
+int  g_modLearnLayout = -1;         // kModLearnSlotUses, same scan
+int  g_modConnLayout = -1;          // kModConnSlotUses, same scan
+int  g_modLayout = -1;              // kModulatorSlotUses, same scan: -1 not run, 0 failed, 1 ok
+uintptr_t g_modServiceVt = 0;       // Service's IService vtable (Service + 0x10), from the same scan
+uintptr_t g_modContextVt = 0;       // ModulatorsUIContext's vtable, from the same scan
+int  g_modPanelLayout = -1;         // kModPanelSlotUses, same scan: -1 not run, 0 failed, 1 ok
+uintptr_t g_breakoutCtrlVt = 0;     // ModulatorsBreakoutWindowController's primary vtable, from the same scan
+uintptr_t g_lowerzoneCtrlVt = 0;    // ModulatorsLowerzoneController's primary vtable, from the same scan
+uintptr_t g_effInstanceIdFn = 0;    // VstCtrlInternalEffect's IInstance (+0x50) vslot 3 (device id), from the same scan
+bool g_modFaulted = false;          // a modulator call into Cubase faulted: the modulator calls are off for the session
 int  g_inspectorLayout = -1;        // kInspectorSlotUses, same scan: -1 not run, 0 failed, 1 ok
 uintptr_t g_inspectorVt[std::size(kInspectorSlotUses)]{};   // their vtables, from the same scan
 std::string g_layoutWhy;
@@ -218,15 +268,62 @@ bool verifyLayout()
     // One pass over the image for both tables; the project rows are reported apart and never fail the core.
     constexpr size_t kMain = std::size(kSlotUses), kProject = std::size(kProjectSlotUses), kZone = std::size(kZoneViewRtti);
     constexpr size_t kInspector = std::size(kInspectorSlotUses), kTrackQc = std::size(kTrackQcSlotUses);
+    constexpr size_t kMod = std::size(kModulatorSlotUses), kModLearn = std::size(kModLearnSlotUses);
+    constexpr size_t kModConn = std::size(kModConnSlotUses), kModPanel = std::size(kModPanelSlotUses);
     std::vector<std::pair<std::string, uint32_t>> specs;
-    specs.reserve(kMain + kProject + kZone + 1 + kInspector + kTrackQc);
+    specs.reserve(kMain + kProject + kZone + 1 + kInspector + kTrackQc + kMod + kModLearn + kModConn + kModPanel);
     for (auto& u : kSlotUses) specs.emplace_back(u.rtti, u.colOff);
     for (auto& u : kProjectSlotUses) specs.emplace_back(u.rtti, u.colOff);
     for (const char* n : kZoneViewRtti) specs.emplace_back(n, 0u);
     specs.emplace_back(kWin32PlugViewRtti, 0u);
     for (auto& u : kInspectorSlotUses) specs.emplace_back(u.rtti, u.colOff);
     for (auto& u : kTrackQcSlotUses) specs.emplace_back(u.rtti, u.colOff);
+    for (auto& u : kModulatorSlotUses) specs.emplace_back(u.rtti, u.colOff);
+    for (auto& u : kModLearnSlotUses) specs.emplace_back(u.rtti, u.colOff);
+    for (auto& u : kModConnSlotUses) specs.emplace_back(u.rtti, u.colOff);
+    for (auto& u : kModPanelSlotUses) specs.emplace_back(u.rtti, u.colOff);
     auto vts = hooks::vtablesOf(specs);
+
+    {
+        const size_t at = kMain + kProject + kZone + 1 + kInspector + kTrackQc + kMod + kModLearn + kModConn;
+        size_t checkedP = 0;
+        std::string badP = checkSlotUses(kModPanelSlotUses, vts.data() + at, kModPanel, checkedP);
+        g_modPanelLayout = badP.empty() ? 1 : 0;
+        g_breakoutCtrlVt = vts[at];
+        g_lowerzoneCtrlVt = vts[at + 1];
+        if (badP.empty()) CU_LOGI("modulators panel: %zu vtable slot uses verified", checkedP);
+        else CU_LOGW("modulators panel: layout check failed, unavailable this session: %s", badP.c_str());
+    }
+
+    {
+        const size_t at = kMain + kProject + kZone + 1 + kInspector + kTrackQc;
+        size_t checkedM = 0;
+        std::string badM = checkSlotUses(kModulatorSlotUses, vts.data() + at, kMod, checkedM);
+        g_modLayout = badM.empty() ? 1 : 0;
+        g_modServiceVt = vts[at];
+        g_modContextVt = vts[at + 1];
+        if (badM.empty()) CU_LOGI("track modulators: %zu vtable slot uses verified", checkedM);
+        else CU_LOGW("track modulators: layout check failed, unavailable this session: %s", badM.c_str());
+    }
+
+    {
+        const size_t at = kMain + kProject + kZone + 1 + kInspector + kTrackQc + kMod;
+        size_t checkedL = 0;
+        std::string badL = checkSlotUses(kModLearnSlotUses, vts.data() + at, kModLearn, checkedL);
+        g_modLearnLayout = badL.empty() ? 1 : 0;
+        if (badL.empty()) g_effInstanceIdFn = *(const uintptr_t*)(vts[at + 1] + 8 * (size_t)O("Instance.vslot.id"));
+        if (badL.empty()) CU_LOGI("modulation learn: %zu vtable slot uses verified", checkedL);
+        else CU_LOGW("modulation learn: layout check failed, unavailable this session: %s", badL.c_str());
+    }
+
+    {
+        const size_t at = kMain + kProject + kZone + 1 + kInspector + kTrackQc + kMod + kModLearn;
+        size_t checkedC = 0;
+        std::string badC = checkSlotUses(kModConnSlotUses, vts.data() + at, kModConn, checkedC);
+        g_modConnLayout = badC.empty() ? 1 : 0;
+        if (badC.empty()) CU_LOGI("modulation connections: %zu vtable slot uses verified", checkedC);
+        else CU_LOGW("modulation connections: layout check failed, unavailable this session: %s", badC.c_str());
+    }
 
     {
         const size_t at = kMain + kProject + kZone + 1 + kInspector;
@@ -683,7 +780,7 @@ struct AlertResult {
     uint8_t pad[7]{};
 };
 
-int alertChoose(const wchar_t* text, const wchar_t* first, const wchar_t* second)
+int alertChoose(const wchar_t* text, const wchar_t* first, const wchar_t* second, const wchar_t* third)
 {
     using GetFn = void* (__fastcall*)(char);
     using ShowFn = void* (__fastcall*)(void* self, AlertResult* out, const AlertRequest* in);
@@ -695,13 +792,14 @@ int alertChoose(const wchar_t* text, const wchar_t* first, const wchar_t* second
     req.text = text;
     req.button[0] = first;
     req.button[1] = second;
+    if (third && *third) req.button[2] = third;
     AlertResult res;
     (*reinterpret_cast<ShowFn**>(svc))[0](svc, &res, &req);
     if (res.object) {
         using ReleaseFn = uint32_t (__fastcall*)(void*);
         (*reinterpret_cast<ReleaseFn**>(res.object))[2](res.object);
     }
-    return res.code == 1 || res.code == 2 ? res.code : res.code == 0 ? 0 : -1;
+    return res.code == 1 || res.code == 2 || (res.code == 3 && req.button[2].size()) ? res.code : res.code == 0 ? 0 : -1;
 }
 
 void* trackDeviceNode(void* track)
@@ -1873,11 +1971,11 @@ using OpenSelectorFn = int32_t(__fastcall*)(int64_t*, const int32_t*, void*, voi
 
 // Plain frames (no C++ unwinding) so __try can wrap calls into Cubase that have
 // not been exercised at runtime yet: a fault is logged instead of taking Cubase down.
-int sehOpenSelector(OpenSelectorFn open, int64_t* store, const int32_t* pt, void* value)
+int sehOpenSelector(OpenSelectorFn open, int64_t* store, const int32_t* pt, void* value, int32_t kind)
 {
     // MSVC x64 std::function<void()> is 64 bytes; all zero = empty, which Cubase skips (impl at +0x38).
     alignas(16) unsigned char noCallback[64] = {};
-    __try { return open(store, pt, value, nullptr, 0, noCallback); }
+    __try { return open(store, pt, value, nullptr, kind, noCallback); }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 
@@ -1941,14 +2039,14 @@ void closeSelector()
     g_popupSlot = nullptr;
 }
 
-int slotToggleSelector(void* slot)
+int slotToggleSelector(void* slot, int kind)
 {
     if (selectorStillOpen()) {
         void* was = g_popupSlot;
         closeSelector();
         if (was == slot) return 1;           // second click on the same slot closes it, as in Cubase
     }
-    return slotOpenSelector(slot) ? 0 : -1;
+    return slotOpenSelector(slot, kind) ? 0 : -1;
 }
 
 bool mouseScreenPos(int32_t pt[2])
@@ -1962,7 +2060,7 @@ bool mouseScreenPos(int32_t pt[2])
     return sehMousePos((char*)*desk + ifaceOff, slot, pt);
 }
 
-bool slotOpenSelector(void* slot)
+bool slotOpenSelector(void* slot, int kind)
 {
     if (!selectorAvailable()) return false;
     auto open = sym::fn<OpenSelectorFn>("PluginSelector::open");
@@ -1981,7 +2079,7 @@ bool slotOpenSelector(void* slot)
         CU_LOGE("plug-in selector: mouse position faulted - selector disabled until Cubase restarts");
         return false;
     }
-    int r = sehOpenSelector(open, &g_popupId, pt, value);   // closes our previous popup first
+    int r = sehOpenSelector(open, &g_popupId, pt, value, kind);   // closes our previous popup first
     g_popupSlot = r == 0 ? slot : nullptr;
     if (r < 0) {
         g_selectorFaulted = true;
@@ -2386,6 +2484,736 @@ bool inspectorOffsets(int& mapOff, int& pathSlot, int& rootSlot, int& findSlot, 
 } // namespace
 
 bool trackQcLayoutOk() { return sym::trusted() && verifyLayout() && g_trackQcLayout == 1; }
+
+// ---------------------------------------------------------------- track modulators
+std::vector<void*> modulatorSlots(void* ch)
+{
+    std::vector<void*> out;
+    int off = O("VSTChannel.modulators");
+    if (!ch || off <= 0 || !guard(ch, "VSTChannel")) return out;
+    void* folder = at(ch, off);
+    if (!folder || !guard(folder, "ASlotFolder")) return out;
+    int n = nodeChildCount(folder);
+    for (int i = 0; i < n && i < 64; ++i)
+        if (void* s = nodeChild(folder, i); s && guard(s, "APluginSlot")) out.push_back(s);
+    return out;
+}
+
+bool modulatorsAvailable()
+{
+    return !g_modFaulted && sym::trusted() && verifyLayout() && g_modLayout == 1 && g_modServiceVt && g_modContextVt &&
+           sym::get("Modulators::iservice") && sym::get("ModulatorsUIContext::ctor") &&
+           sym::get("ModulatorsUIContext::dtor") && sym::get("Modulators::openBreakout") &&
+           O("VSTChannel.modulators") > 0 && O("ModulatorsUIContext.size") == 0x70;
+}
+
+namespace {
+using ModServiceFn = void* (__fastcall*)();
+
+void* sehModService(ModServiceFn fn)
+{
+    __try { return fn(); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
+
+// The IService subobject of Modulators::Service, only when its vtable is the verified one.
+void* modService()
+{
+    if (!modulatorsAvailable()) return nullptr;
+    void* is = sehModService(sym::fn<ModServiceFn>("Modulators::iservice"));
+    if (!is) { g_modFaulted = true; CU_LOGE("modulators: service accessor faulted or returned nothing: modulator calls off until Cubase restarts"); return nullptr; }
+    uintptr_t vt = 0;
+    if (!hooks::safeCopy(is, &vt, sizeof vt) || vt != g_modServiceVt) {
+        static bool logged = false;
+        if (!logged) { logged = true; CU_LOGW("modulators: service %p has vtable %p, not Service's IService %p", is, (void*)vt, (void*)g_modServiceVt); }
+        return nullptr;
+    }
+    return is;
+}
+
+int sehModRemove(void* is, int vs, void* slot, bool checkOnly)
+{
+    __try { return vcall<bool>(is, vs, slot, checkOnly) ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+int sehModMove(void* is, int vs, void* src, void* dst, bool checkOnly)
+{
+    __try { return vcall<bool>(is, vs, src, dst, false, checkOnly) ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+using CtxCtorFn = void* (__fastcall*)(void*, void*);
+using CtxDtorFn = void (__fastcall*)(void*);
+using OpenBreakoutFn = void* (__fastcall*)(void*);
+
+// -1 = faulted while the context was built (nothing to destroy), -2 = faulted later (the context was built),
+// -3 = the context is not a ModulatorsUIContext after its ctor (left alone: nothing of it is called).
+void* sehOpenBreakout(CtxCtorFn ctor, CtxDtorFn dtor, OpenBreakoutFn open, uintptr_t ctxVt, void* root, void* trackEvent,
+                      int& fault)
+{
+    alignas(16) unsigned char ctx[0x80] = {};
+    fault = 0;
+    __try { ctor(ctx, root); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { fault = -1; return nullptr; }
+    if (*reinterpret_cast<uintptr_t*>(ctx) != ctxVt) { fault = -3; return nullptr; }
+    void* w = nullptr;
+    __try {
+        *reinterpret_cast<bool*>(ctx + O("ModulatorsUIContext.keepTrack")) = true;
+        *reinterpret_cast<void**>(ctx + O("ModulatorsUIContext.track")) = trackEvent;
+        w = open(ctx);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { fault = -2; w = nullptr; }
+    __try { dtor(ctx); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { fault = -2; }
+    return w;
+}
+} // namespace
+
+int modulatorRemove(void* slot, bool checkOnly)
+{
+    void* is = modService();
+    if (!is || !slot || !guard(slot, "APluginSlot")) return -1;
+    int r = sehModRemove(is, O("ModService.vslot.removeModulator"), slot, checkOnly);
+    if (r < 0) { g_modFaulted = true; CU_LOGE("modulators: remove faulted (slot %p, checkOnly %d): modulator calls off until Cubase restarts", slot, checkOnly); }
+    return r;
+}
+
+int modulatorMove(void* src, void* dst, bool checkOnly)
+{
+    void* is = modService();
+    if (!is || !src || !dst || !guard(src, "APluginSlot") || !guard(dst, "APluginSlot")) return -1;
+    int r = sehModMove(is, O("ModService.vslot.moveModulator"), src, dst, checkOnly);
+    if (r < 0) { g_modFaulted = true; CU_LOGE("modulators: move faulted (%p -> %p, checkOnly %d): modulator calls off until Cubase restarts", src, dst, checkOnly); }
+    return r;
+}
+
+// ---- modulation learn (batch 2)
+namespace {
+// Model::Connection as startLearn / stopLearn take it (0x40 B); the template Cubase's card "+" passes
+// (AddConnectionController::onValueChanged 0x1BEB0B0): no source / target, depth 0.25 (its constant at 0x41C1A28),
+// bipolar, on, no extra object.
+struct ModConnection {
+    ModParam source{ 0, -1, 0 };
+    ModParam target{ 0, -1, 0 };
+    double   depth = 0.25;
+    int32_t  polarity = 0;
+    uint8_t  active = 1;
+    uint8_t  pad1[3]{};
+    uint8_t  flag30 = 0;
+    uint8_t  pad2[7]{};
+    void*    extra = nullptr;
+};
+static_assert(sizeof(ModParam) == 16 && sizeof(ModConnection) == 0x40 && offsetof(ModConnection, depth) == 0x20 &&
+              offsetof(ModConnection, active) == 0x2C && offsetof(ModConnection, flag30) == 0x30 &&
+              offsetof(ModConnection, extra) == 0x38, "Model::Connection layout");
+
+struct RawVec { ModParam* first; ModParam* last; ModParam* end; };
+
+int64_t sehDeviceId(void* inst, int vs, bool& ok)
+{
+    ok = true;
+    __try { return vcall<int64_t>(inst, vs); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { ok = false; return 0; }
+}
+
+bool sehSources(void* is, int vs, RawVec* out, int64_t id)
+{
+    __try { vcall<void*>(is, vs, out, id); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+bool sehStartLearn(void* is, int vs, const ModParam* src, const ModConnection* tmpl)
+{
+    __try { vcall<void>(is, vs, src, (int64_t)0, tmpl); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+bool sehStopLearn(void* is, int vs, const ModParam* src, const ModConnection* tmpl)
+{
+    __try { vcall<void>(is, vs, src, tmpl); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+void modFault(const char* what)
+{
+    g_modFaulted = true;
+    CU_LOGE("modulators: %s faulted: modulator calls off until Cubase restarts", what);
+}
+} // namespace
+
+bool modulationLearnAvailable()
+{
+    return modulatorsAvailable() && g_modLearnLayout == 1 && g_effInstanceIdFn && O("ModService.learnOn") > 0 &&
+           O("ModService.learnSource") > 0 && O("ModService.learnTemplate") > 0 && O("Effect.instance") > 0;
+}
+
+bool modulatorDeviceId(void* device, int64_t* out)
+{
+    if (!modulationLearnAvailable() || !device || !g_effInstanceIdFn || !guard(device, "VstCtrlInternalEffect")) return false;
+    void* inst = (char*)device + O("Effect.instance");
+    uintptr_t vt = 0, fn = 0;
+    int vs = O("Instance.vslot.id");
+    if (!hooks::safeCopy(inst, &vt, sizeof vt) || !vt || !hooks::safeCopy((const void*)(vt + 8 * (size_t)vs), &fn, sizeof fn) ||
+        fn != g_effInstanceIdFn)
+        return false;
+    bool ok = false;
+    int64_t id = sehDeviceId(inst, vs, ok);
+    if (!ok) { modFault("device id"); return false; }
+    if (out) *out = id;
+    return id != 0;
+}
+
+bool modulatorSources(void* device, std::vector<ModParam>& out)
+{
+    out.clear();
+    int64_t id = 0;
+    void* is = modService();
+    if (!is || !modulatorDeviceId(device, &id)) return false;
+    RawVec v{};
+    if (!sehSources(is, O("ModService.vslot.sourcesOfDevice"), &v, id)) { modFault("sources of a modulator"); return false; }
+    if (v.first) {
+        bool sane = v.last >= v.first && v.end >= v.last && v.last - v.first <= 64;
+        if (sane) out.assign(v.first, v.last);
+        // Cubase's std::allocator buffer (ucrt malloc, the core is /MD on the same ucrt). A buffer of 4096 bytes or more
+        // was over-allocated for alignment and keeps its real address just below (MSVC _Allocate_manually_vector_aligned).
+        size_t bytes = (size_t)((char*)v.end - (char*)v.first);
+        void* raw = v.first;
+        if (bytes >= 4096) raw = reinterpret_cast<void**>(v.first)[-1];
+        free(raw);
+        if (!sane) { CU_LOGW("modulators: a modulator lists an implausible output count: ignored"); return false; }
+    }
+    return true;
+}
+
+bool modulatorSource(void* device, ModParam* out)
+{
+    std::vector<ModParam> all;
+    if (!modulatorSources(device, all) || all.empty()) return false;
+    if (out) *out = all[0];
+    return true;
+}
+
+int modulationLearnState(ModParam* source)
+{
+    if (!modulationLearnAvailable()) return -1;
+    void* is = modService();
+    if (!is) return -1;
+    int32_t on = 0;
+    ModParam src{};
+    if (!hooks::safeCopy((char*)is + O("ModService.learnOn"), &on, sizeof on) ||
+        !hooks::safeCopy((char*)is + O("ModService.learnSource"), &src, sizeof src))
+        return -1;
+    if (on != 1) return 0;
+    if (source) *source = src;
+    return 1;
+}
+
+int modulationLearnStart(const ModParam& source)
+{
+    if (!modulationLearnAvailable()) return -1;
+    void* is = modService();
+    if (!is) return -1;
+    ModConnection tmpl;
+    if (!sehStartLearn(is, O("ModService.vslot.startLearn"), &source, &tmpl)) { modFault("start learn"); return -1; }
+    return modulationLearnState(nullptr) == 1 ? 0 : -1;
+}
+
+int modulationLearnStop()
+{
+    if (!modulationLearnAvailable()) return -1;
+    void* is = modService();
+    if (!is) return -1;
+    ModParam src{};
+    if (modulationLearnState(&src) != 1) return 0;
+    // stopLearn ends only the learn whose source and template ids match: hand it the running learn's own.
+    ModConnection tmpl;
+    if (!hooks::safeCopy((char*)is + O("ModService.learnTemplate"), &tmpl, 2 * sizeof(ModParam))) return -1;
+    if (!sehStopLearn(is, O("ModService.vslot.stopLearn"), &src, &tmpl)) { modFault("stop learn"); return -1; }
+    return modulationLearnState(nullptr) == 0 ? 0 : -1;
+}
+
+// ---- modulation connections (batch 3)
+namespace {
+struct ConnAddress { ModParam source, target; };
+static_assert(sizeof(ConnAddress) == 32, "ConnectionAddress layout");
+struct ConnVec { ModConnection* first; ModConnection* last; ModConnection* end; };
+
+void releaseExtra(void* extra)
+{
+    if (extra) reinterpret_cast<Steinberg::FUnknown*>(extra)->release();
+}
+
+// Copies the list out and frees it as Cubase's vector would: each element's +0x38 reference, then the buffer (ucrt
+// heap, shared with the /MD core; a block of 4096 bytes or more keeps its real address just below).
+bool takeConnections(ConnVec& v, std::vector<ModConnRec>& out)
+{
+    __try {
+        if (!v.first) return true;
+        if (v.last < v.first || v.end < v.last || (size_t)(v.last - v.first) > 100000) return false;
+        for (ModConnection* c = v.first; c != v.last; ++c) {
+            out.push_back({ c->source, c->target, c->depth, c->polarity, c->active != 0 });
+            releaseExtra(c->extra);
+        }
+        size_t bytes = (size_t)((char*)v.end - (char*)v.first);
+        void* raw = v.first;
+        if (bytes >= 4096) raw = reinterpret_cast<void**>(v.first)[-1];
+        free(raw);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+bool sehConnList(void* is, int vs, ConnVec* out, const ModParam* src, int64_t device)
+{
+    __try {
+        if (src) vcall<void*>(is, vs, out, src);
+        else vcall<void*>(is, vs, out, device);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+int sehTryCreate(void* is, int vs, const ConnAddress* a, bool checkOnly)
+{
+    __try { return vcall<int32_t>(is, vs, a, checkOnly); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -100; }
+}
+
+bool sehConnAddressCall(void* is, int vs, const ConnAddress* a, int on)
+{
+    __try {
+        if (on < 0) vcall<void>(is, vs, a);
+        else vcall<void>(is, vs, a, on != 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+bool sehUpdateConnection(void* is, int vs, ModConnection* c)
+{
+    __try { vcall<void>(is, vs, c); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// getRootValue's first argument is not the plug-in's IEditController: it calls vslot 5 on it (setComponentState on an
+// IEditController). Cubase's own callers (0x1BE8DE0, 0x1C156A0, 0x1C16580) pass the device queried for the IID at
+// 0x5505F50 (helper 0x189CEC0) and release it after. 1 found, 0 not modulated / no such interface, -1 fault.
+int sehRootValue(void* is, int vs, void* device, const uint8_t* iid, const ModParam* p, double* out)
+{
+    void* ifc = nullptr;
+    __try {
+        if (vcall<int32_t>(device, 0, iid, &ifc) != 0 || !ifc) return 0;
+        int r = vcall<bool>(is, vs, ifc, p, out) ? 1 : 0;
+        vcall<uint32_t>(ifc, 2);
+        return r;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+// Modulators::Service::IListener (5 slots, no destructor slot; Cubase's ModulationConnectionHandler implements the
+// same). Called on the UI thread with the service's mutex held: it only hands the change on, never calls Cubase.
+std::atomic<void (*)()> g_modConnChanged{ nullptr };
+
+struct ModConnListener {
+    virtual void connectionsChanged() { notify(); }
+    virtual void connectionUpdated(ModConnection* copy)   // a copy with a reference on +0x38 for us
+    {
+        if (copy) { __try { releaseExtra(copy->extra); copy->extra = nullptr; } __except (EXCEPTION_EXECUTE_HANDLER) {} }
+        notify();
+    }
+    virtual void rootValuesChanged(const void*) {}        // a modulated parameter's own value: not a connection change
+    virtual void learnResult(int64_t*, int*, bool) {}
+    virtual void learnState(bool, ModParam*, ModParam*) {}
+    static void notify()
+    {
+        try { if (auto f = g_modConnChanged.load(std::memory_order_acquire)) f(); }
+        catch (...) {}   // nothing may unwind into Cubase
+    }
+};
+ModConnListener g_modConnListener;
+bool g_modConnListening = false;
+
+bool sehListener(void* is, int vs, void* l)
+{
+    __try { vcall<void>(is, vs, l); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+} // namespace
+
+int vstParamTagBase() { return O("VstParam.tagBase"); }
+
+bool modConnectionsAvailable()
+{
+    return modulationLearnAvailable() && g_modConnLayout == 1 && O("VstParam.tagBase") > 0;
+}
+
+bool modConnectionsOf(const ModParam* source, int64_t targetDevice, std::vector<ModConnRec>& out)
+{
+    out.clear();
+    void* is = modConnectionsAvailable() ? modService() : nullptr;
+    if (!is) return false;
+    ConnVec v{};
+    int vs = source ? O("ModService.vslot.connectionsForSource") : O("ModService.vslot.connectionsForTargetDevice");
+    if (!sehConnList(is, vs, &v, source, targetDevice)) { modFault("connection list"); return false; }
+    if (!takeConnections(v, out)) { modFault("connection list copy"); out.clear(); return false; }
+    return true;
+}
+
+int modConnect(const ModParam& source, const ModParam& target, bool checkOnly)
+{
+    void* is = modConnectionsAvailable() ? modService() : nullptr;
+    if (!is) return -1;
+    ConnAddress a{ source, target };
+    int r = sehTryCreate(is, O("ModService.vslot.tryCreateConnection"), &a, checkOnly);
+    if (r == -100) { modFault("create connection"); return -1; }
+    return r;
+}
+
+bool modRemoveConnection(const ModParam& source, const ModParam& target)
+{
+    void* is = modConnectionsAvailable() ? modService() : nullptr;
+    if (!is) return false;
+    ConnAddress a{ source, target };
+    if (!sehConnAddressCall(is, O("ModService.vslot.removeConnection"), &a, -1)) { modFault("remove connection"); return false; }
+    return true;
+}
+
+bool modActivateConnection(const ModParam& source, const ModParam& target, bool on)
+{
+    void* is = modConnectionsAvailable() ? modService() : nullptr;
+    if (!is) return false;
+    ConnAddress a{ source, target };
+    if (!sehConnAddressCall(is, O("ModService.vslot.activateConnection"), &a, on ? 1 : 0)) { modFault("activate connection"); return false; }
+    return true;
+}
+
+bool modUpdateConnection(const ModConnRec& c)
+{
+    void* is = modConnectionsAvailable() ? modService() : nullptr;
+    if (!is) return false;
+    ModConnection conn;                 // flag30 0, extra null: what every list Cubase builds holds
+    conn.source = c.source;
+    conn.target = c.target;
+    conn.depth = c.depth;
+    conn.polarity = c.polarity;
+    conn.active = c.active ? 1 : 0;
+    if (!sehUpdateConnection(is, O("ModService.vslot.updateConnection"), &conn)) { modFault("update connection"); return false; }
+    return true;
+}
+
+int modRootValue(void* device, const ModParam& p, double* out)
+{
+    // The IID as Cubase 16.0.5 has it; anything else at the resolved address turns the call off.
+    static const uint8_t kIid[16] = { 0x64, 0xE1, 0xBC, 0x65, 0x12, 0xFF, 0x68, 0x4B,
+                                      0xBF, 0x9C, 0x98, 0x9D, 0x50, 0x1D, 0xD4, 0x6B };
+    void* is = modConnectionsAvailable() ? modService() : nullptr;
+    const uint8_t* iid = reinterpret_cast<const uint8_t*>(sym::get("ModRoot.iid"));
+    uint8_t seen[16] = {};
+    if (!is || !device || !out || !iid || !hooks::safeCopy(iid, seen, sizeof seen) || memcmp(seen, kIid, sizeof kIid) != 0 ||
+        !guard(device, "VstCtrlInternalEffect"))
+        return -1;
+    int r = sehRootValue(is, O("ModService.vslot.getRootValue"), device, kIid, &p, out);
+    if (r < 0) modFault("root value");
+    return r;
+}
+
+bool modConnListen(void (*onChange)())
+{
+    if (g_modConnListening) return true;
+    void* is = modConnectionsAvailable() ? modService() : nullptr;
+    if (!is) return false;
+    g_modConnChanged.store(onChange, std::memory_order_release);
+    if (!sehListener(is, O("ModService.vslot.addListener"), &g_modConnListener)) { modFault("add listener"); return false; }
+    g_modConnListening = true;
+    CU_LOGI("modulation connections: listening to Cubase's changes");
+    return true;
+}
+
+void modConnUnlisten()
+{
+    if (!g_modConnListening) return;
+    g_modConnListening = false;
+    g_modConnChanged.store(nullptr, std::memory_order_release);
+    // Not through modService(): the listener must come off even after a fault turned the modulator calls off.
+    void* is = sehModService(sym::fn<ModServiceFn>("Modulators::iservice"));
+    uintptr_t vt = 0;
+    if (!is || !hooks::safeCopy(is, &vt, sizeof vt) || vt != g_modServiceVt ||
+        !sehListener(is, O("ModService.vslot.removeListener"), &g_modConnListener)) {
+        CU_LOGE("modulation connections: the listener could not be removed; it stays (it only reads an atomic)");
+        return;
+    }
+    CU_LOGI("modulation connections: listener removed");
+}
+
+void* modulatorsOpenWindow(void* root, void* trackEvent)
+{
+    if (!modulatorsAvailable() || !root || !trackEvent || root != activeRoot() || !guard(trackEvent, "MTrackEvent")) return nullptr;
+    int fault = 0;
+    void* w = sehOpenBreakout(sym::fn<CtxCtorFn>("ModulatorsUIContext::ctor"), sym::fn<CtxDtorFn>("ModulatorsUIContext::dtor"),
+                              sym::fn<OpenBreakoutFn>("Modulators::openBreakout"), g_modContextVt, root, trackEvent, fault);
+    if (fault) {
+        g_modFaulted = true;
+        CU_LOGE("modulators: opening the Modulators window failed (%s): modulator calls off until Cubase restarts",
+                fault == -1 ? "context faulted" : fault == -3 ? "context has another vtable" : "open / context end faulted");
+    }
+    return w;
+}
+
+// ---- Cubase's Modulators panel of one track, as a view the core hosts (topbar.cpp) ----
+namespace {
+using BreakoutCtorFn = void* (__fastcall*)(void*, void*);
+using OpNewFn = void* (__fastcall*)(size_t);
+using WeakRefFn = void* (__fastcall*)(void*);
+
+// The panel's controller is a ModulatorsBreakoutWindowController (a private context pinned to the track, as Cubase's own
+// Modulators window has) that answers as the Lower Zone's does: isInLowerzone (the horizontal card list), the
+// toolbar's open-in-window and the key commands (Open Modulators in Window). Its vtable is a copy of the breakout's with
+// those three slots taken from ModulatorsLowerzoneController's; [0] is the complete object locator, so RTTI still names the breakout class. Built once
+// after modPanelAvailable's checks; never freed (a controller Cubase ends after the core let go may still point here).
+constexpr int kPanelVtMax = 64;
+uintptr_t g_panelVt[1 + kPanelVtMax] = {};
+int g_panelVtState = -1;   // -1 not checked, 0 refused for the session, 1 built
+
+// Cubase finds its open Modulators windows by asking each window's controller isTypeOf
+// ("ModulatorsBreakoutWindowController"): open-in-window brings the track's open one to front (0x1BE1140, 0x1C00790), the
+// window layout stores it as a Modulators window (0x1BE05F0 / 0x1BE0670). The panel is none of them: its controller answers
+// no to that one name (else the panel's own open-in-window "brought the panel to front" and opened nothing), the rest
+// goes to the breakout's isTypeOf.
+using CtrlIsTypeOfFn = bool (__fastcall*)(void*, const char*, bool);
+CtrlIsTypeOfFn g_breakoutIsTypeOf = nullptr;
+
+bool __fastcall panelIsTypeOf(void* self, const char* cls, bool askBase)
+{
+    if (cls && !strcmp(cls, "ModulatorsBreakoutWindowController")) return false;
+    return g_breakoutIsTypeOf(self, cls, askBase);
+}
+
+uintptr_t vtSlot(uintptr_t vt, int k)
+{
+    uintptr_t fn = 0;
+    return hooks::safeCopy((const void*)(vt + 8 * (size_t)k), &fn, sizeof fn) ? fn : 0;
+}
+
+bool codeIs(uintptr_t fn, const uint8_t* bytes, size_t n)
+{
+    uint8_t code[8] = {};
+    return fn && n <= sizeof code && hooks::safeCopy((const void*)fn, code, n) && memcmp(code, bytes, n) == 0;
+}
+
+// The Lower Zone controller's open-in-window (vslot 25, 0x1BFBD30 on 16.0.5): mov rcx,[rcx+context] / test rcx,rcx /
+// jne openBreakout / ret. Checked by its code and jump target, not by a signature: the same 17 bytes open another
+// function (0x2BC1140, a jump elsewhere), so a byte pattern alone matches twice.
+bool isLowerzoneOpenInWindow(uintptr_t fn)
+{
+    uint8_t c[17] = {};
+    if (!fn || !hooks::safeCopy((const void*)fn, c, sizeof c)) return false;
+    static const uint8_t kHead[] = { 0x48, 0x8B, 0x89 }, kMid[] = { 0x48, 0x85, 0xC9, 0x0F, 0x85 };
+    int32_t disp = 0, rel = 0;
+    memcpy(&disp, c + 3, 4);
+    memcpy(&rel, c + 12, 4);
+    uintptr_t target = fn + 16 + (intptr_t)rel;
+    return memcmp(c, kHead, 3) == 0 && disp == O("ModulatorsCtrl.context") && memcmp(c + 7, kMid, 5) == 0 && c[16] == 0xC3 &&
+           target == sym::get("Modulators::openBreakout");
+}
+
+// The Lower Zone controller's command handler (vslot 27, 0x1BFB570 on 16.0.5): it opens nothing without a context
+// (cmp qword [rcx+context],0 after its prologue) and answers "Modulators / Open Modulators in Window" (the breakout's
+// answers "... in Lower Zone"); the panel takes it so Cubase's key commands do what they do in the Lower Zone.
+bool isLowerzoneOnCommand(uintptr_t fn)
+{
+    uint8_t c[19] = {};
+    if (!fn || !hooks::safeCopy((const void*)fn, c, sizeof c)) return false;
+    static const uint8_t kHead[] = { 0x40, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x83, 0xB9 };
+    int32_t disp = 0;
+    memcpy(&disp, c + 14, 4);
+    return memcmp(c, kHead, sizeof kHead) == 0 && disp == O("ModulatorsCtrl.context") && c[18] == 0x00;
+}
+
+// "" when the controllers are the ones the panel was made for, else why not.
+std::string checkPanelControllers()
+{
+    if (g_modPanelLayout != 1 || !g_breakoutCtrlVt || !g_lowerzoneCtrlVt) return "controller vtables not found or failed the slot check";
+    const int slots = O("ModulatorsCtrl.vtSlots"), sOpen = O("ModulatorsCtrl.vslot.openInOtherPlace");
+    const int sLz = O("ModulatorsCtrl.vslot.isInLowerzone"), sCmd = O("ModulatorsCtrl.vslot.onCommand");
+    if (slots <= 0 || slots > kPanelVtMax || sOpen < 0 || sOpen >= slots || sLz < 0 || sLz >= slots || sCmd < 0 || sCmd >= slots)
+        return "offsets missing";
+    if (hooks::vtableSlots(g_breakoutCtrlVt) != (size_t)slots || hooks::vtableSlots(g_lowerzoneCtrlVt) != (size_t)slots)
+        return "controller vtables are not " + std::to_string(slots) + " slots";
+    uintptr_t bOpen = sym::get("ModulatorsBreakoutWindowController::openInLowerzone");
+    if (!bOpen || vtSlot(g_breakoutCtrlVt, sOpen) != bOpen || !isLowerzoneOpenInWindow(vtSlot(g_lowerzoneCtrlVt, sOpen)))
+        return "the open-in-window slots are not the verified functions";
+    static const uint8_t kRetFalse[] = { 0x32, 0xC0, 0xC3 }, kRetTrue[] = { 0xB0, 0x01, 0xC3 };   // xor al,al / mov al,1; ret
+    if (!codeIs(vtSlot(g_breakoutCtrlVt, sLz), kRetFalse, 3) || !codeIs(vtSlot(g_lowerzoneCtrlVt, sLz), kRetTrue, 3))
+        return "isInLowerzone is not false / true in the two controllers";
+    if (!isLowerzoneOnCommand(vtSlot(g_lowerzoneCtrlVt, sCmd))) return "the Lower Zone's command handler is not the verified function";
+    const int sType = O("FObject.vslot.isTypeOf");
+    if (sType <= 0 || sType >= slots || sType == sOpen || sType == sLz || sType == sCmd || !hooks::isCodeAddr(vtSlot(g_breakoutCtrlVt, sType)))
+        return "the breakout's isTypeOf slot is not a function";
+    if (!sym::get("ModulatorsBreakoutWindowController::ctor") || !sym::get("Cubase::operatorNew") ||
+        !sym::get("WeakAddressRef::get") || !sym::get("ModulatorsBreakoutWindowController::closeWindow"))
+        return "symbols unresolved";
+    if (O("ModulatorsCtrl.size") != 0x1B8 || O("ModulatorsCtrl.context") <= 0 || O("ModulatorsCtrl.windowRef") <= 0 ||
+        O("ModulatorsCtrl.icontroller") <= 0 || O("UWindow.weakSubobj") <= 0 || O("IController.vslot.lookupValue") <= 0)
+        return "offsets missing";
+    return {};
+}
+
+// -1 faulted building the context, -2 faulted later, -3 context of another class.
+void* sehMakePanelCtrl(CtxCtorFn ctor, CtxDtorFn dtor, BreakoutCtorFn bctor, OpNewFn opNew, uintptr_t ctxVt, void* root,
+                       void* trackEvent, size_t size, int keepOff, int trackOff, int& fault)
+{
+    alignas(16) unsigned char ctx[0x80] = {};
+    fault = 0;
+    __try { ctor(ctx, root); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { fault = -1; return nullptr; }
+    if (*reinterpret_cast<uintptr_t*>(ctx) != ctxVt) { fault = -3; return nullptr; }
+    void* ctrl = nullptr;
+    __try {
+        *reinterpret_cast<bool*>(ctx + keepOff) = true;
+        *reinterpret_cast<void**>(ctx + trackOff) = trackEvent;
+        void* mem = opNew(size);
+        ctrl = mem ? bctor(mem, ctx) : nullptr;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { fault = -2; ctrl = nullptr; }
+    __try { dtor(ctx); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { fault = -2; }
+    return ctrl;
+}
+
+void* sehPanelCreateView(void* ictrl)
+{
+    __try { return skinCreateView("ModulatorsTabZoneView", ictrl); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
+
+void* sehPanelLookupValue(void* ictrl, int slot, const char* name)
+{
+    __try { return vcall<void*>(ictrl, slot, name); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
+
+bool sehPanelRelease(void* obj)
+{
+    __try { vcall<uint32_t>(obj, 2); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+void* sehWeakRef(WeakRefFn fn, void* addr)
+{
+    __try { return fn(addr); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
+
+int32_t refCountOf(void* obj)
+{
+    int32_t n = 0;
+    return hooks::safeCopy((char*)obj + 8, &n, sizeof n) ? n : -1;   // FObject's reference count
+}
+} // namespace
+
+bool modPanelAvailable()
+{
+    if (g_panelVtState == 0 || !modulatorsAvailable()) return false;
+    if (g_panelVtState == 1) return true;
+    std::string why = checkPanelControllers();
+    const int slots = O("ModulatorsCtrl.vtSlots");
+    if (why.empty() && !hooks::safeCopy((const void*)(g_breakoutCtrlVt - 8), g_panelVt, 8 * (size_t)(1 + slots)))
+        why = "the breakout vtable could not be read";
+    if (!why.empty()) {
+        g_panelVtState = 0;
+        CU_LOGW("modulators panel: unavailable this session: %s", why.c_str());
+        return false;
+    }
+    for (int k : { O("ModulatorsCtrl.vslot.openInOtherPlace"), O("ModulatorsCtrl.vslot.isInLowerzone"),
+                   O("ModulatorsCtrl.vslot.onCommand") })
+        g_panelVt[1 + k] = vtSlot(g_lowerzoneCtrlVt, k);
+    const int sType = O("FObject.vslot.isTypeOf");
+    g_breakoutIsTypeOf = (CtrlIsTypeOfFn)g_panelVt[1 + sType];
+    g_panelVt[1 + sType] = (uintptr_t)&panelIsTypeOf;
+    g_panelVtState = 1;
+    CU_LOGI("modulators panel: controller checked (breakout vtable %p, Lower Zone list, open-in-window and commands from %p, "
+            "not a Modulators window to Cubase)", (void*)g_breakoutCtrlVt, (void*)g_lowerzoneCtrlVt);
+    return true;
+}
+
+void* modulatorsPanelCreate(void* root, void* trackEvent, void** ctrlOut)
+{
+    if (ctrlOut) *ctrlOut = nullptr;
+    if (!modPanelAvailable() || !root || !trackEvent || root != activeRoot() || !guard(trackEvent, "MTrackEvent")) return nullptr;
+    int fault = 0;
+    void* ctrl = sehMakePanelCtrl(sym::fn<CtxCtorFn>("ModulatorsUIContext::ctor"), sym::fn<CtxDtorFn>("ModulatorsUIContext::dtor"),
+                                  sym::fn<BreakoutCtorFn>("ModulatorsBreakoutWindowController::ctor"),
+                                  sym::fn<OpNewFn>("Cubase::operatorNew"), g_modContextVt, root, trackEvent,
+                                  (size_t)O("ModulatorsCtrl.size"), O("ModulatorsUIContext.keepTrack"),
+                                  O("ModulatorsUIContext.track"), fault);
+    if (fault) {
+        g_modFaulted = true;
+        CU_LOGE("modulators panel: making the controller failed (%s): modulator calls off until Cubase restarts",
+                fault == -1 ? "context faulted" : fault == -3 ? "context has another vtable" : "controller / context end faulted");
+        return nullptr;
+    }
+    if (!ctrl) { CU_LOGE("modulators panel: no controller made for track %p", trackEvent); return nullptr; }
+    uintptr_t vt = 0;
+    if (!hooks::safeCopy(ctrl, &vt, sizeof vt) || vt != g_breakoutCtrlVt) {
+        // Not the object the checks were made for: nothing of it is called, not even its release (left to leak).
+        g_panelVtState = 0;
+        CU_LOGE("modulators panel: controller %p has vtable %p, not the breakout's %p: panels off this session", ctrl, (void*)vt,
+                (void*)g_breakoutCtrlVt);
+        return nullptr;
+    }
+    *reinterpret_cast<uintptr_t*>(ctrl) = (uintptr_t)&g_panelVt[1];
+    void* ictrl = (char*)ctrl + O("ModulatorsCtrl.icontroller");
+    // What init (0x1BFAE10) set from the breakout's isInLowerzone, set again for the Lower Zone's: the toolbar's switch
+    // offers the window, not the Lower Zone.
+    void* supports = sehPanelLookupValue(ictrl, O("IController.vslot.lookupValue"), "supportsOpenInLowerzone");
+    if (!supports || !valueSetInt(supports, 0)) CU_LOGW("modulators panel: supportsOpenInLowerzone could not be reset");
+    void* view = sehPanelCreateView(ictrl);
+    int32_t refs = refCountOf(ctrl);
+    if (!view) {
+        modulatorsPanelRestore(ctrl);
+        sehPanelRelease(ctrl);
+        CU_LOGE("modulators panel: ModulatorsTabZoneView could not be made for track %p", trackEvent);
+        return nullptr;
+    }
+    // The view holds the controller as Cubase's breakout window's does (0x1C003A0 releases its own after createView);
+    // if it did not, ours stays for the view's life (a leak, never a dangling controller).
+    if (refs >= 2) sehPanelRelease(ctrl);
+    else CU_LOGW("modulators panel: the view holds no controller reference (%d): the controller is kept", refs);
+    if (ctrlOut) *ctrlOut = ctrl;
+    return view;
+}
+
+void modulatorsPanelRestore(void* ctrl)
+{
+    uintptr_t vt = 0;
+    if (ctrl && hooks::safeCopy(ctrl, &vt, sizeof vt) && vt == (uintptr_t)&g_panelVt[1])
+        *reinterpret_cast<uintptr_t*>(ctrl) = g_breakoutCtrlVt;
+}
+
+void* modulatorsPanelTrack(void* ctrl, bool* keep)
+{
+    void* ctx = nullptr;
+    void* track = nullptr;
+    bool k = false;
+    uintptr_t vt = 0;
+    if (keep) *keep = false;
+    if (!ctrl || !hooks::safeCopy((char*)ctrl + O("ModulatorsCtrl.context"), &ctx, sizeof ctx) || !ctx) return nullptr;
+    if (!hooks::safeCopy(ctx, &vt, sizeof vt) || vt != g_modContextVt) return nullptr;
+    hooks::safeCopy((char*)ctx + O("ModulatorsUIContext.track"), &track, sizeof track);
+    hooks::safeCopy((char*)ctx + O("ModulatorsUIContext.keepTrack"), &k, sizeof k);
+    if (keep) *keep = k;
+    return track;
+}
+
+bool modulatorsPanelBindWindow(void* ctrl, void* uwindow)
+{
+    auto weak = sym::fn<WeakRefFn>("WeakAddressRef::get");
+    const int refOff = O("ModulatorsCtrl.windowRef");
+    if (!ctrl || !uwindow || !weak || refOff <= 0) return false;
+    void* old = nullptr;
+    if (!hooks::safeCopy((char*)ctrl + refOff, &old, sizeof old) || old) return false;
+    void* r = sehWeakRef(weak, (char*)uwindow + O("UWindow.weakSubobj"));
+    if (!r) return false;
+    *reinterpret_cast<void**>((char*)ctrl + refOff) = r;   // released by the controller's destructor (0x1BE0E20)
+    return true;
+}
 
 bool inspectorAvailable()
 {

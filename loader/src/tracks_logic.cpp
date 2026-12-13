@@ -1,6 +1,7 @@
 #include "tracks_logic.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <iterator>
 #include <unordered_map>
 #include <unordered_set>
@@ -144,6 +145,26 @@ double qcToNormalized(int32_t v, int32_t min, int32_t max)
 {
     if (max <= min) return 0.0;
     return std::clamp(((double)v - (double)min) / ((double)max - (double)min), 0.0, 1.0);
+}
+
+QcHeaderVerdict qcHeaderCheck(const char* name, bool set, int32_t value)
+{
+    enum { R = 1, W = 2 };
+    struct Entry { const char* name; int access; };
+    static const Entry kNames[] = {
+        { "QCActive", R | W }, { "QCReadAll", R | W }, { "QCWriteAll", R | W },
+        { "resetToDefault", W },
+        { "active", R }, { "supportSetDefaultFactoryQC", R },
+    };
+    if (!name) return QcHeaderVerdict::UnknownName;
+    for (const Entry& e : kNames) {
+        if (std::strcmp(e.name, name) != 0) continue;
+        if (set && !(e.access & W)) return QcHeaderVerdict::ReadOnly;
+        if (!set && !(e.access & R)) return QcHeaderVerdict::WriteOnly;
+        if (set && value != 1 && (value != 0 || std::strcmp(name, "resetToDefault") == 0)) return QcHeaderVerdict::BadValue;
+        return QcHeaderVerdict::Ok;
+    }
+    return QcHeaderVerdict::UnknownName;
 }
 
 void QcLearns::start(uintptr_t track, uintptr_t channel, const std::string& owner)

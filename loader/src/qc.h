@@ -61,5 +61,11 @@ int  trackEditPerform(void* channel, int slot, void* dest, double normalized);
 int  trackEditEnd(void* channel, int slot, void* dest);
 // Cubase's own learn on the node (its QCLearn value; the Inspector's Learn button): on with `slot` selected, or off.
 int  trackLearn(void* channel, int slot, bool on);                // 0 / -1
+// One of the Inspector's QC header values on the node (QCActive, QCReadAll, QCWriteAll, resetToDefault, active,
+// supportSetDefaultFactoryQC: the caller has checked the name against tracks::qcHeaderCheck). Read (set = 0): *value is
+// the value now; supportSetDefaultFactoryQC reads 0 on a track whose node does not answer it (an audio track), every
+// other name -1 when it is not reached. Write: sets it and reads it back into *value; resetToDefault is refused (-1)
+// unless supportSetDefaultFactoryQC is 1. 0 / -1.
+int  trackHeader(void* channel, const char* name, int set, int32_t* value);
 
 } // namespace cucu::qc

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Cubays VERSION 0.9.0 LANGUAGES C CXX)
+project(Cubays VERSION 0.16.0 LANGUAGES C CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Cubays targets Cubase on Windows x64 and must be built with MSVC x64 "
@@ -120,7 +120,23 @@ add_library(CubaysCore SHARED
   loader/src/notice.cpp
   loader/src/projectdata.cpp
   loader/src/projectdata_logic.cpp
+  loader/src/skinext.cpp
+  loader/src/skinext_logic.cpp
+  loader/src/undo.cpp
+  loader/src/undo_logic.cpp
   ${VST3_PLUGINTERFACES_DIR}/pluginterfaces/base/funknown.cpp)
+# The core's version (this project's) and the build's git short hash go to the start-up log line (runtime.cpp only).
+set(CU_GIT_HASH "unknown")
+find_package(Git QUIET)
+if(GIT_FOUND)
+  execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_CURRENT_SOURCE_DIR}" describe --always --dirty --abbrev=7
+                  OUTPUT_VARIABLE cu_git_out RESULT_VARIABLE cu_git_rc OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  if(cu_git_rc EQUAL 0 AND cu_git_out)
+    set(CU_GIT_HASH "${cu_git_out}")
+  endif()
+endif()
+set_source_files_properties(loader/src/runtime.cpp PROPERTIES
+  COMPILE_DEFINITIONS "CU_CORE_VERSION=\"${PROJECT_VERSION}\";CU_CORE_GIT=\"${CU_GIT_HASH}\"")
 target_include_directories(CubaysCore PRIVATE loader/src loader/ui ${TP} ${VST3_PLUGINTERFACES_DIR})
 target_link_libraries(CubaysCore PRIVATE cubays_sdk minhook miniz
   d2d1 dwrite dwmapi windowscodecs version shlwapi shell32 comdlg32 ole32 user32 bcrypt)
@@ -192,6 +208,21 @@ set_target_properties(cubays_projectdata_selftest PROPERTIES OUTPUT_NAME "cubays
 target_include_directories(cubays_projectdata_selftest PRIVATE loader/src)
 target_link_libraries(cubays_projectdata_selftest PRIVATE bcrypt)
 
+# Offline check of the skin-extension XML logic (no Cubase): build/cubays-skinext-selftest.exe
+add_executable(cubays_skinext_selftest
+  loader/src/skinext_logic.cpp
+  loader/selftest/skinext_selftest.cpp)
+set_target_properties(cubays_skinext_selftest PROPERTIES OUTPUT_NAME "cubays-skinext-selftest")
+target_include_directories(cubays_skinext_selftest PRIVATE loader/src)
+target_link_libraries(cubays_skinext_selftest PRIVATE cubays_sdk)
+
+# Offline check of the Edit History logic (no Cubase): build/cubays-undo-selftest.exe
+add_executable(cubays_undo_selftest
+  loader/src/undo_logic.cpp
+  loader/selftest/undo_selftest.cpp)
+set_target_properties(cubays_undo_selftest PROPERTIES OUTPUT_NAME "cubays-undo-selftest")
+target_include_directories(cubays_undo_selftest PRIVATE loader/src)
+
 # The selftests run with every build (a target with no output is always out of date; naming a selftest in COMMAND
 # builds it first): a failed check fails the build.
 add_custom_target(selftests ALL
@@ -202,6 +233,8 @@ add_custom_target(selftests ALL
   COMMAND cubays_zones_selftest
   COMMAND cubays_tracks_selftest
   COMMAND cubays_projectdata_selftest
+  COMMAND cubays_skinext_selftest
+  COMMAND cubays_undo_selftest
   COMMENT "Running the selftests")
 
 # Mods are NOT built here: each mod is its own repository and builds against the SDK copy it carries

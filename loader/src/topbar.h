@@ -57,7 +57,14 @@ bool drawerAvailable();
 int  modDrawerSet(const std::string& owner, void* effect, Canvas* canvas, const CuRect& rect, const CuRect& clip);
 void modDrawerClose(const std::string& owner, void* effect);
 bool modDrawerOpen(const std::string& owner, void* effect);
-void onCanvasHidden(Canvas* c);           // closes the drawers on that canvas (or one it hosts)
+// Cubase's own Modulators panel of one track (see CuHost::trackModPanel), keyed by (owner, panelId); panelTrack: the mod's
+// CuTrack. 1 shown, -1 not (closed if it was open). Cubase closing one (project close, the controller moved off the track)
+// tells its owner (CU_EVENT_MOD_PANEL_CLOSED); the owner's own close, a move to another track / canvas and unload do not.
+bool trackModPanelAvailable();
+int  trackModPanelSet(const std::string& owner, int panelId, void* panelTrack, void* root, void* trackEvent, Canvas* canvas,
+                      const CuRect& rect, const CuRect& clip);
+void trackModPanelClose(const std::string& owner, int panelId);
+void onCanvasHidden(Canvas* c);           // closes the drawers and panels on that canvas (or one it hosts)
 void onCanvasDpiChanged(Canvas* c);       // re-places them at the new scale
 
 } // namespace cucu::topbar

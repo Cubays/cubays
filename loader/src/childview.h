@@ -28,6 +28,7 @@ CuFloatWindow floatCreate(const std::string& owner, CuCanvas ownerCanvas, const 
 void          floatDestroy(CuFloatWindow w);
 void          floatShow(CuFloatWindow w, int show);
 void          floatSetTitle(CuFloatWindow w, const char* utf8Title);
+int           floatSetAlwaysOnTop(CuFloatWindow w, int on);
 void*         floatHwnd(CuFloatWindow w);
 CuCanvas      floatCanvas(CuFloatWindow w);          // the window's canvas, or null
 CuFloatWindow canvasWindow(CuCanvas c);              // the window a window canvas belongs to, or null

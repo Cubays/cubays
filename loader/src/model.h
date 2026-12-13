@@ -34,6 +34,31 @@ void*    insertEditController(CuInsert i);
 int      insertOpenSelector(CuTrack t, int slot);
 int      insertEditorShown(CuInsert i);
 void     showInsertEditor(CuInsert i, int show);
+// Track modulators (CuHost.modulator*): slots of the channel's Modulators folder, CuInsert handles like inserts.
+// modulatorCount / modulatorAt / insertKind are snapshot reads; the rest are live calls (UI thread). Remove and move
+// are posted and checked again when they run (0 = accepted).
+int      modulatorCount(CuTrack t);
+CuInsert modulatorAt(CuTrack t, int slot);
+int      insertKind(CuInsert i);
+int      modulatorOpenSelector(CuTrack t, int slot);
+int      modulatorRemove(CuInsert m);
+int      modulatorMove(CuInsert m, int toSlot);
+int      modulatorsBypassAll(CuTrack t, int on);
+int      modulatorsRemoveAll(CuTrack t);
+int      modulatorsOpenWindow(CuTrack t);
+// Cubase's Modulators panel of track t in `canvas` (CuHost.trackModPanel): rect NULL closes; 1 shown, 0 closed, -1 not.
+int      trackModPanel(const std::string& owner, int id, CuTrack t, CuCanvas canvas, const CuRect* rect, const CuRect* clip, int flags);
+bool     modulatorsAvailable();   // the folder is read (cb::modulatorsAvailable() at start)
+int      modulatorLearn(const std::string& owner, CuInsert m, int on);   // Cubase's modulation learn from m's output
+int      paramTouch(CuInsert i, uint32_t id);                            // beginEdit + endEdit, nothing performed
+// Modulation connections (Modulators::Service, read live; UI thread). The owner gets CU_EVENT_MODULATIONS_CHANGED.
+int      modulationList(const std::string& owner, CuInsert i, CuModConnection* out, int cap);
+int      modulatorOutputs(const std::string& owner, CuInsert m, uint32_t* paramIds, int cap);
+int      modulationConnect(const std::string& owner, CuInsert m, int output, CuInsert target, uint32_t paramId, int checkOnly);
+int      modulationSet(const std::string& owner, const CuModConnection* c, uint32_t fields);
+int      modulationRemove(const std::string& owner, const CuModConnection* c);
+int      modulationRetarget(const std::string& owner, const CuModConnection* c, CuInsert target, uint32_t paramId);
+int      paramRootValue(const std::string& owner, CuInsert i, uint32_t id, double* out);
 void*    slotOfInsert(CuInsert i);          // APluginSlot* while live, else nullptr
 bool     resolveInsert(CuInsert i, void** slotOut, void** effectOut);   // live APluginSlot* + VstCtrlEffect*
 
@@ -76,6 +101,9 @@ int      trackQcAssign(const std::string& owner, CuTrack t, int slot, CuInsert i
 int      trackQcClear(const std::string& owner, CuTrack t, int slot);
 int      trackQcEdit(const std::string& owner, CuTrack t, int slot, int phase, double normalized);
 int      trackQcLearn(const std::string& owner, CuTrack t, int slot, int on);
+// One of the Inspector's QC header values (QCActive, QCReadAll, QCWriteAll, resetToDefault, active, supportSetDefaultFactoryQC):
+// anything else, a write to a read-only name, a read of resetToDefault and a value it may not take are refused (-1).
+int      trackQcHeader(const std::string& owner, CuTrack t, const char* name, int32_t set, int32_t* value);
 
 int      paramCount(CuInsert i);
 int      paramInfo(CuInsert i, int index, CuParamInfo* out);

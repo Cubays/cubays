@@ -26,6 +26,7 @@
 #include "runtime.h"
 #include "snapshot.h"
 #include "settings.h"
+#include "skinext.h"
 #include "style.h"
 #include "symbols.h"
 #include "tooltip.h"
@@ -34,6 +35,7 @@
 #include "watchdog.h"
 #include "tabhost.h"
 #include "inspector.h"
+#include "undo.h"
 #include "zonetab.h"
 
 namespace cucu {
@@ -662,6 +664,7 @@ void reportCoreFault(const char* what, const std::string& why)
     if (!slot) slot = &g_coreLog[31];
     if (slot->last && now - slot->last < 10000) { ++slot->quiet; return; }
     std::string more = slot->quiet ? " (" + std::to_string(slot->quiet) + " more since the last report)" : "";
+    notice::reportFault(what, 1 + slot->quiet);        // the bottom-right notice with its Restart button; its text follows these counts
     slot->last = now;
     slot->quiet = 0;
     CU_LOGE("core fault in %s: %s - that frame was dropped, Cubays keeps running degraded%s", what, why.c_str(), more.c_str());
@@ -768,7 +771,10 @@ bool callGuarded(const std::string* owner, const char* what, GuardedFn fn, void*
             g_owner = owner ? &id : prev;
         }
     }
-    if (ok) return true;
+    if (ok) {
+        undo::callExited();                            // an Edit History group the call left open is committed now
+        return true;
+    }
     // Put the guard page back, or the next overflow kills the process: the fault taken, or one the filter caught.
     if (f.code == EXCEPTION_STACK_OVERFLOW || f.resetStack) _resetstkoflw();
     // The mod it is put on: callMod's owner, or the mod that called the host API a callCore guards.
@@ -781,6 +787,7 @@ bool callGuarded(const std::string* owner, const char* what, GuardedFn fn, void*
     }
     else if (m) markFaulted(*m, reasonOf(f, why));
     else reportCoreFault(what, owner ? why + " (" + id + ")" : why);
+    undo::callExited();                                // after the guard page is back and the mod marked: no freeFn of it
     return false;
 }
 
@@ -916,6 +923,7 @@ void __fastcall hkSetDescription(void* wizard, void* desc)
     callCore("skin reinject", [] {                // a core fault stops here, so the flag below is cleared
         cb::skinDefineCondition("cubays");
         mergeModSkins(true);
+        skinext::reinject();
         settings::reinject();
     });
     g_inReinject = false;
@@ -967,6 +975,7 @@ void lateStart()
     step("lateStart tab host", TabHost, 0, [] { tabhost::start(); });   // the Cubays Lower Zone tab (mod tabs live in its strip)
     step("lateStart manager tab", 0, TabHost, [] { manager::registerTab(); });
     step("lateStart i18n", 0, 0, [] { i18n::start(); });                // Unicode text in generated skin templates
+    step("lateStart skinext", 0, 0, [] { skinext::start(); });          // template extensions & named views (owns findTemplate hook)
     step("lateStart settings", 0, 0, [] { settings::start(); });        // "Mods" category in the Settings dialog
     step("lateStart shadow copies", 0, 0, [] { cleanShadowCopies(); });
     step("lateStart key commands", 0, 0, [] { keycmd::lateStart(); });
@@ -1027,6 +1036,7 @@ ModCall::~ModCall()
 }
 
 bool inModCall() { return g_modDepth > 0; }
+int modCallDepth() { return g_modDepth; }            // Edit History groups (undo.cpp): the mod call that opened one
 const std::string& currentOwner() { return g_owner ? *g_owner : kNoOwner; }
 
 void purgeQueued(HMODULE owner)
@@ -1065,6 +1075,7 @@ void runtimeStart(Steinberg::FUnknown*)
     logInit();
     initFaultGuard();
     CU_LOGI("Cubays loader starting");
+    CU_LOGI("Cubays core %s (git %s)", CU_CORE_VERSION, CU_CORE_GIT);
     if (!hooks::init()) return;
     sym::load();
     cb::unstableStart();                     // Cubase's unstable mode for faults in mods with hooks or patches (logs what is missing)
@@ -1094,7 +1105,10 @@ void runtimeStop()
     callCore("runtimeStop zone tabs", [] { zone::unregisterAll(); });
     callCore("runtimeStop inspector sections", [] { inspector::unregisterAll(); });
     callCore("runtimeStop model", [] { model::stop(); });           // broadcasts CU_EVENT_SHUTDOWN
+    callCore("runtimeStop edit history", [] { undo::beforeStopMods(); });   // open groups committed while mods still run
+    callCore("runtimeStop skinext", [] { skinext::stop(); });       // deactivate named-view factories & redirects before CubaysModExit
     callCore("runtimeStop mods", [] { stopMods(); });               // CubaysModExit; DLLs stay mapped (views may outlive us)
+    callCore("runtimeStop edit history end", [] { undo::afterStopMods(); });   // live entries become silent tombstones
     callCore("runtimeStop project data", [] { projectdata::stop(); });   // after the mods: CubaysModExit may still write
     callCore("runtimeStop child views", [] { childview::shutdown(); });   // destroy any remaining child views, floating windows and parking HWND
     callCore("runtimeStop embed cleanup", [] { embed::cleanupAll(); });   // silent safety net if anything remained after stopMods

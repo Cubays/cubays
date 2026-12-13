@@ -28,5 +28,9 @@ bool wantsNative(uint32_t zone, const std::string& id);        // popped out in 
 constexpr float kPaletteRad = 6, kPaletteHead = 36;
 void paintPaletteHeader(Canvas* k, const char* title, CuRect closeR, bool closeHot);
 
+// A raised text button on the popup body (zone level; Cubase's Show All / Reset All): hover +5 %, pressed = surface
+// + 25 %, text 80 %, disabled text dimmed.
+void paintPaletteButton(Canvas* k, CuRect r, const char* text, bool enabled, bool hot, bool pressed);
+
 } // namespace tabhost
 } // namespace cucu

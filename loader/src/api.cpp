@@ -33,8 +33,10 @@
 #include "runtime.h"
 #include "settings.h"
 #include "settingtext.h"
+#include "skinext.h"
 #include "style.h"
 #include "symbols.h"
+#include "undo.h"
 #include "qc.h"
 #include "topbar.h"
 #include "uiapi.h"
@@ -630,6 +632,24 @@ int apiTrackQcEdit(CuTrack t, int slot, int phase, double v)
     return model::trackQcEdit(callerId(_ReturnAddress()), t, slot, phase, v);
 }
 int apiTrackQcLearn(CuTrack t, int slot, int on) { return model::trackQcLearn(callerId(_ReturnAddress()), t, slot, on); }
+int apiTrackQcHeader(CuTrack t, const char* name, int32_t set, int32_t* value)
+{
+    return model::trackQcHeader(callerId(_ReturnAddress()), t, name, set, value);
+}
+int apiModulatorLearn(CuInsert m, int on) { return model::modulatorLearn(callerId(_ReturnAddress()), m, on); }
+int apiModulationList(CuInsert i, CuModConnection* out, int cap) { return model::modulationList(callerId(_ReturnAddress()), i, out, cap); }
+int apiModulatorOutputs(CuInsert m, uint32_t* ids, int cap) { return model::modulatorOutputs(callerId(_ReturnAddress()), m, ids, cap); }
+int apiModulationConnect(CuInsert m, int output, CuInsert target, uint32_t paramId, int checkOnly)
+{
+    return model::modulationConnect(callerId(_ReturnAddress()), m, output, target, paramId, checkOnly);
+}
+int apiModulationSet(const CuModConnection* c, uint32_t fields) { return model::modulationSet(callerId(_ReturnAddress()), c, fields); }
+int apiModulationRemove(const CuModConnection* c) { return model::modulationRemove(callerId(_ReturnAddress()), c); }
+int apiModulationRetarget(const CuModConnection* c, CuInsert target, uint32_t paramId)
+{
+    return model::modulationRetarget(callerId(_ReturnAddress()), c, target, paramId);
+}
+int apiParamRootValue(CuInsert i, uint32_t id, double* out) { return model::paramRootValue(callerId(_ReturnAddress()), i, id, out); }
 
 // Per-project data (0.9.0): the key belongs to the calling mod (self).
 int apiProjectDataGet(const CuHost* self, int place, const char* key, char* buf, int cap)
@@ -735,6 +755,10 @@ int apiModDrawerSet(const CuHost* self, CuInsert i, CuCanvas canvas, const CuRec
 }
 void apiModDrawerClose(const CuHost* self, CuInsert i) { model::insertModDrawerClose(idOf(self), i); }
 int apiModDrawerOpen(const CuHost* self, CuInsert i) { return model::insertModDrawerOpen(idOf(self), i); }
+int apiTrackModPanel(const CuHost* self, int id, CuTrack t, CuCanvas canvas, const CuRect* rect, const CuRect* clip, int flags)
+{
+    return model::trackModPanel(idOf(self), id, t, canvas, rect, clip, flags);
+}
 
 int apiQcLearnPoll(const CuHost* self, CuInsert i, uint32_t* paramId)
 {
@@ -1311,13 +1335,78 @@ const CuHost* makeHostTable(ModInfo& mod)
         h.trackQcEdit = apiTrackQcEdit;
         if (qc::trackLearnAvailable()) h.trackQcLearn = apiTrackQcLearn;
     }
+    h.trackQcHeader = qc::trackAvailable() ? apiTrackQcHeader : nullptr;
     h.projectDataGet = apiProjectDataGet;              // without the Cubase internals these return CU_PD_UNAVAILABLE
     h.projectDataSet = apiProjectDataSet;
     h.projectDataDelete = apiProjectDataDelete;
-    memset(h.reserved3, 0, sizeof h.reserved3);         // generation 3's free slots read NULL (CU_HOST_HAS_FN)
+    if (model::modulatorsAvailable()) {
+        h.modulatorCount = model::modulatorCount;
+        h.modulatorAt = model::modulatorAt;
+        h.modulatorOpenSelector = cb::selectorAvailable() ? model::modulatorOpenSelector : nullptr;
+        h.modulatorRemove = model::modulatorRemove;
+        h.modulatorMove = model::modulatorMove;
+        h.modulatorsBypassAll = model::modulatorsBypassAll;
+        h.modulatorsRemoveAll = model::modulatorsRemoveAll;
+        h.modulatorsOpenWindow = model::modulatorsOpenWindow;
+        h.insertKind = model::insertKind;
+    }
+    h.modulatorLearn = cb::modulationLearnAvailable() ? apiModulatorLearn : nullptr;
+    h.paramTouch = model::paramTouch;
+    bool conn = cb::modConnectionsAvailable();
+    h.modulationList = conn ? apiModulationList : nullptr;
+    h.modulatorOutputs = conn ? apiModulatorOutputs : nullptr;
+    h.modulationConnect = conn ? apiModulationConnect : nullptr;
+    h.modulationSet = conn ? apiModulationSet : nullptr;
+    h.modulationRemove = conn ? apiModulationRemove : nullptr;
+    h.modulationRetarget = conn ? apiModulationRetarget : nullptr;
+    h.paramRootValue = conn ? apiParamRootValue : nullptr;
+    h.trackModPanel = model::modulatorsAvailable() && topbar::trackModPanelAvailable() ? apiTrackModPanel : nullptr;
+    h.floatWindowSetAlwaysOnTop = childview::floatSetAlwaysOnTop;
+    // Generation 4, skin extension (skinext.h).
+    if (skinext::available()) {
+        h.skinTemplateExtend = skinext::extend;
+        h.skinTemplateRemove = skinext::remove;
+        if (sym::get("UIWizard::registerNamedView")) {
+            h.skinViewRegister = skinext::viewRegister;
+            h.skinViewUnregister = skinext::viewUnregister;
+        }
+    }
+    h.valueSetText = sym::get("Binding::StringValue::setString") ? skinext::valueSetText : nullptr;
+    h.colorSetPageRefresh = skinext::colorSetPageRefreshAvailable() ? skinext::colorSetPageRefresh : nullptr;
+    // Generation 4, Edit History (undo.cpp): NULL when its symbols / vtables did not check out on this build.
+    const bool undoOk = undo::available();
+    h.undoPush = undoOk ? undo::push : nullptr;
+    h.undoGroupBegin = undoOk ? undo::groupBegin : nullptr;
+    h.undoGroupEnd = undoOk ? undo::groupEnd : nullptr;
+    h.undoGroupAbort = undoOk ? undo::groupAbort : nullptr;
+    h.undoInProgress = undoOk ? undo::inProgress : nullptr;
+    memset(h.reserved4, 0, sizeof h.reserved4);         // generation 4's free slots read NULL (CU_HOST_HAS_FN)
     if (gen < CUBAYS_API_VERSION)                      // a function pointer past what the mod's generation shares must not be there
         memset(reinterpret_cast<char*>(&h) + h.structSize, 0, sizeof(CuHost) - h.structSize);
     return &t->h;
+}
+
+// The track modulator fields are generation 3 (inside reserved3's old range): a generation-3 mod on an older 0.x core
+// finds them NULL, never misread.
+static_assert(CU_HOST_FIELD_GEN(modulatorCount) == 3 && CU_HOST_FIELD_GEN(paramTouch) == 3 && CU_HOST_FIELD_GEN(paramRootValue) == 3, "modulator fields: generation 3");
+static_assert(CU_HOST_FIELD_GEN(trackQcHeader) == 3, "trackQcHeader: generation 3");
+static_assert(CU_HOST_FIELD_GEN(floatWindowSetAlwaysOnTop) == 3, "floatWindowSetAlwaysOnTop: generation 3");
+static_assert(offsetof(CuHost, floatWindowSetAlwaysOnTop) + sizeof(((CuHost*)nullptr)->floatWindowSetAlwaysOnTop) == CU_HOST_GEN3_SIZE, "floatWindowSetAlwaysOnTop ends generation 3");
+static_assert(offsetof(CuHost, reserved4) + sizeof(((CuHost*)nullptr)->reserved4) == sizeof(CuHost), "reserved4 ends the table");
+static_assert(CU_HOST_FIELD_GEN(skinTemplateExtend) == 4 && CU_HOST_FIELD_GEN(undoInProgress) == 4, "skin extension / Edit History fields: generation 4");
+static_assert(CU_HOST_COMMON_SIZE_GEN(3) == 1520 && CU_HOST_COMMON_SIZE_GEN(4) == sizeof(CuHost), "generation 3 / 4 shared sizes");
+
+// Who calls with `self` (Edit History, undo.cpp): 1 a live table (its mod's id and DLL), 0 a retired one (an unloaded
+// build's), -1 not a CuHost table of the loader's.
+int hostTableOwner(const CuHost* self, std::string* id, HMODULE* module)
+{
+    Table* t = tableOf(self);
+    if (!t) return -1;
+    HMODULE m = t->module.load();
+    if (!m) return 0;
+    if (id) *id = t->id;
+    if (module) *module = m;
+    return 1;
 }
 
 // The mod's DLL is about to be freed: its tables stop accepting queued work.
@@ -1327,6 +1416,14 @@ void retireHostTable(const std::string& id)
     if (it == g_current.end()) return;
     it->second->module = nullptr;
     g_current.erase(it);
+}
+
+bool liveHostId(const CuHost* self, std::string& idOut)
+{
+    Table* t = liveTableOf(self);
+    if (!t) return false;
+    idOut = t->id;
+    return true;
 }
 
 } // namespace cucu

@@ -3,6 +3,7 @@
 // window (CU_FLOATWIN_EDITOR: behaves like Cubase's own MixConsole / Key Editor windows, may hold a canvas).
 #include <windows.h>
 #include <dwmapi.h>
+#include <shobjidl.h>
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -99,7 +100,7 @@ struct FloatWinImpl {
     bool creating = false;
     bool destroying = false;
     uint32_t resizeSeq = 0;
-    // Editor window (CU_FLOATWIN_EDITOR): ownerHwnd is the project window it belongs to (it has no Win32 owner).
+    // Editor window (CU_FLOATWIN_EDITOR): ownerHwnd is the project window it belongs to (no Win32 owner unless floatWindowSetAlwaysOnTop(1)).
     bool editor = false;
     Canvas* canvas = nullptr;               // the window canvas (our reference), or null
     HWND lastFocus = nullptr;               // the window's child that had the focus when it was deactivated
@@ -128,6 +129,7 @@ bool g_shuttingDown = false;
 int  g_inFloatCloseDepth = 0;
 bool g_keySend = false;                     // see kKeySendFile
 HWND g_parkHwnd = nullptr;
+HHOOK g_cbtHook = nullptr;                  // UI-thread WH_CBT: detach owned editor floats before their owner HWND is destroyed
 
 uintptr_t g_nextViewId = 1;
 uintptr_t g_nextFloatId = 1;
@@ -1512,23 +1514,66 @@ void parkView(ChildViewImpl* v)
 // A visible popup owned by `owner`: the dialog a plug-in in the window opened (it runs its own message loop on the stack of the
 // plug-in that opened it). Tooltips and other no-activate popups do not count. A dialog Cubase's own prompt disabled is still
 // there (enabledOnly false); enabledOnly is for the prompt of Cubase's project window, the one that is the active modal.
-struct OwnedPopupFind { HWND owner; bool enabledOnly; bool found; };
+// When modalOnly is true (owner is Cubase's project window), owned tool / floating palette windows (WS_EX_TOOLWINDOW, e.g.
+// Cubase's Always-on-Top plug-in editors and UPanel) and owned editor / document frames (WS_EX_APPWINDOW, WS_MINIMIZEBOX /
+// WS_MAXIMIZEBOX, or non-WS_POPUP non-dialog windows) are skipped, while standard Win32 dialogs (#32770 / WC_DIALOG),
+// WS_EX_DLGMODALFRAME windows, and Cubase's native WS_POPUP modal dialogs still match.
+// When modalOnly is false (owner is our own float window, already disabled), keep the broader check so no plug-in's custom
+// modal dialog is missed.
+struct OwnedPopupFind { HWND owner; bool enabledOnly; bool modalOnly; bool found; };
 BOOL CALLBACK findOwnedPopup(HWND h, LPARAM lp)
 {
     auto* f = reinterpret_cast<OwnedPopupFind*>(lp);
     if (GetWindow(h, GW_OWNER) != f->owner || !IsWindowVisible(h) || (f->enabledOnly && !IsWindowEnabled(h))) return TRUE;
-    if (GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_NOACTIVATE) return TRUE;
-    wchar_t cn[32]{};
-    if (GetClassNameW(h, cn, 32) && wcscmp(cn, L"tooltips_class32") == 0) return TRUE;
+    LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    if (ex & WS_EX_NOACTIVATE) return TRUE;
+    wchar_t cn[40]{};
+    if (GetClassNameW(h, cn, 40) &&
+        (wcscmp(cn, L"tooltips_class32") == 0 || wcscmp(cn, kFloatClass) == 0 ||
+         wcscmp(cn, kParkClass) == 0 || wcscmp(cn, L"CubaysPopup") == 0 ||
+         wcscmp(cn, L"CubaysTooltip") == 0)) return TRUE;
+    if (f->modalOnly) {
+        if (ex & (WS_EX_TOOLWINDOW | WS_EX_APPWINDOW)) return TRUE;
+        if (!isDialog(h) && !(ex & WS_EX_DLGMODALFRAME)) {
+            LONG_PTR st = GetWindowLongPtrW(h, GWL_STYLE);
+            if (st & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) return TRUE;
+            if (!(st & WS_POPUP)) return TRUE;
+        }
+    }
     f->found = true;
     return FALSE;
 }
 
-bool hasOwnedPopup(HWND owner, bool enabledOnly)
+bool hasOwnedPopup(HWND owner, bool enabledOnly, bool modalOnly = false)
 {
-    OwnedPopupFind f{ owner, enabledOnly, false };
+    OwnedPopupFind f{ owner, enabledOnly, modalOnly, false };
     EnumWindows(&findOwnedPopup, reinterpret_cast<LPARAM>(&f));
     return f.found;
+}
+
+// Before Windows destroys a project window, clear GWLP_HWNDPARENT on any Always-on-Top editor window it owns so Windows
+// does not synchronously destroy our float (and any modal dialog it owns) inside DestroyWindow(owner). The editor window
+// then closes through the core's normal path (onProjectChanged / editorTick / closeEditorWindows -> destroyFloatInternal
+// with PROJECT_CHANGED / SHUTDOWN and W2f modal wait).
+LRESULT CALLBACK cbtProc(int code, WPARAM wp, LPARAM lp)
+{
+    if (code == HCBT_DESTROYWND && wp) {
+        HWND dying = reinterpret_cast<HWND>(wp);
+        for (auto& [id, w] : g_floats) {
+            if (!w || !w->editor || w->destroying || !w->hwnd || !IsWindow(w->hwnd)) continue;
+            if (GetWindow(w->hwnd, GW_OWNER) == dying) {
+                SetWindowLongPtrW(w->hwnd, GWLP_HWNDPARENT, 0);
+            }
+        }
+    }
+    return CallNextHookEx(g_cbtHook, code, wp, lp);
+}
+
+void ensureCbtHook()
+{
+    if (g_cbtHook) return;
+    g_cbtHook = SetWindowsHookExW(WH_CBT, &cbtProc, nullptr, GetCurrentThreadId());
+    if (!g_cbtHook) CU_LOGW("childview: WH_CBT hook failed (%lu)", GetLastError());
 }
 
 // owns-modal(W) (embed-modal-contract.md section 1): the window is disabled by someone other than the core, or by the core for
@@ -1726,7 +1771,7 @@ void followModalState(CuFloatWindow fh)
         if (projEn) {
             w->projDisabledByUs = false;
             w->projWaitSince = 0;
-        } else if (hasOwnedPopup(proj, true) && (!w->projWaitSince || now - w->projWaitSince < kProjPromptCapMs)) {
+        } else if (hasOwnedPopup(proj, true, /*modalOnly=*/true) && (!w->projWaitSince || now - w->projWaitSince < kProjPromptCapMs)) {
             if (!w->projWaitSince) {
                 w->projWaitSince = now;
                 CU_LOGI("[%s] editor window %p: the project window stays disabled, a prompt of it is open", owner, (void*)self);
@@ -1926,6 +1971,7 @@ void start()
 {
     g_shuttingDown = false;
     ensureClasses();
+    ensureCbtHook();
     Canvas::ChildViewHooks hooks{};
     hooks.onAttached = &onCanvasAttached;
     hooks.onVisibilityChanged = &onCanvasVisibilityChanged;
@@ -1966,6 +2012,10 @@ void shutdown()
     for (CuFloatWindow fh : floatIds)
         if (auto* w = lookupFloat(fh)) destroyFloatInternal(w, false);
 
+    if (g_cbtHook) {
+        UnhookWindowsHookEx(g_cbtHook);
+        g_cbtHook = nullptr;
+    }
     if (g_parkHwnd && IsWindow(g_parkHwnd)) {
         DestroyWindow(g_parkHwnd);
         g_parkHwnd = nullptr;
@@ -2389,6 +2439,74 @@ void floatSetTitle(CuFloatWindow handle, const char* utf8Title)
     if (!w || !w->hwnd || !IsWindow(w->hwnd) || guardOwner(w->owner)) return;
     std::wstring t = (utf8Title && *utf8Title) ? widen(utf8Title) : L"";
     SetWindowTextW(w->hwnd, t.c_str());
+}
+
+void syncTaskbarTab(HWND h, bool showTab)
+{
+    if (!h || !IsWindow(h) || !IsWindowVisible(h)) return;
+    ITaskbarList* tbl = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&tbl))) && tbl) {
+        if (SUCCEEDED(tbl->HrInit())) {
+            if (showTab) tbl->AddTab(h);
+            else tbl->DeleteTab(h);
+        }
+        tbl->Release();
+    }
+}
+
+int floatSetAlwaysOnTop(CuFloatWindow handle, int on)
+{
+    if (!onUiThread()) { CU_LOGE("childview: floatWindowSetAlwaysOnTop must run on the UI thread"); return -1; }
+    FloatWinImpl* w = lookupFloatMod(handle);
+    if (!w || !w->hwnd || !IsWindow(w->hwnd) || guardOwner(w->owner)) return -1;
+    HWND h = w->hwnd;
+    std::string ownerMod = w->owner;
+    bool want = (on != 0);
+    if (!w->editor && !want) {
+        CU_LOGW("[%s] floatWindowSetAlwaysOnTop(0): refused on owned (non-editor) window %p", ownerMod.c_str(), (void*)h);
+        return -1;
+    }
+    HWND owner = nullptr;
+    if (want) {
+        owner = w->ownerHwnd;
+        if (!owner || !IsWindow(owner) || owner == h) {
+            CU_LOGW("[%s] floatWindowSetAlwaysOnTop(1): owner window %p is gone for %p", ownerMod.c_str(), (void*)owner, (void*)h);
+            return -1;
+        }
+        ensureCbtHook();
+    }
+    LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    LONG_PTR newEx = want ? (ex & ~(LONG_PTR)(WS_EX_APPWINDOW | WS_EX_TOPMOST))
+                          : ((ex | (LONG_PTR)WS_EX_APPWINDOW) & ~(LONG_PTR)WS_EX_TOPMOST);
+    SetWindowLongPtrW(h, GWLP_HWNDPARENT, want ? reinterpret_cast<LONG_PTR>(owner) : 0);
+    if (newEx != ex) SetWindowLongPtrW(h, GWL_EXSTYLE, newEx);
+
+    HWND after = nullptr;
+    UINT swp = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+    if (want && IsWindowVisible(h) && IsWindowVisible(owner)) {
+        // Place h directly above owner if it is currently behind owner, without jumping over other apps above owner.
+        bool above = false;
+        for (HWND t = GetWindow(h, GW_HWNDNEXT); t; t = GetWindow(t, GW_HWNDNEXT)) {
+            if (t == owner) { above = true; break; }
+        }
+        if (!above) {
+            HWND prev = GetWindow(owner, GW_HWNDPREV);
+            while (prev && (prev == h || (GetWindowLongW(prev, GWL_EXSTYLE) & WS_EX_TOPMOST)))
+                prev = GetWindow(prev, GW_HWNDPREV);
+            after = prev ? prev : HWND_TOP;
+        } else {
+            swp |= SWP_NOZORDER;
+        }
+    } else {
+        swp |= SWP_NOZORDER;
+    }
+    SetWindowPos(h, after, 0, 0, 0, 0, swp);
+    w = lookupFloat(handle);
+    if (!w || !w->hwnd || !IsWindow(w->hwnd)) return 0;
+    if (IsWindowVisible(w->hwnd)) syncTaskbarTab(w->hwnd, !want);
+    CU_LOGI("[%s] window %p always-on-top: %s (owner=%p)", ownerMod.c_str(), (void*)h,
+            want ? "on" : "off", (void*)(want ? owner : nullptr));
+    return 0;
 }
 
 CuCanvas floatCanvas(CuFloatWindow handle)

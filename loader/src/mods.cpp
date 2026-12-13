@@ -24,9 +24,11 @@
 #include "product.h"
 #include "runtime.h"
 #include "settings.h"
+#include "skinext.h"
 #include "qc.h"
 #include "topbar.h"
 #include "inspector.h"
+#include "undo.h"
 #include "zone_logic.h"
 #include "zonetab.h"
 
@@ -341,6 +343,7 @@ void disconnect(ModInfo& m)
     modsettings::unsubscribeOwner(m.id);
     if (m.faulted) childview::quarantineOwner(m.id);   // again: the fault may have been marked off the UI thread
     childview::beginOwnerUnload(m.id);
+    undo::Unloading undoUnloading(m.id);   // its undo* calls answer CU_UNDO_REENTRANT while it is taken apart
     topbar::cleanupOwner(m.id);
     qc::cleanupOwner(m.id);         // its Quick Controls learn ends, every listener off
     embed::cleanupOwner(m.id);
@@ -350,11 +353,13 @@ void disconnect(ModInfo& m)
     // callbacks as usual, its windows keep their procedures (only focus and onDestroyed are held back while unloading).
     childview::cleanupOwner(m.id);
     settings::dropPageProvider(m.id);
+    skinext::ownerUnloading(m.id);
     model::endEditsOf(m.id);
     zone::detachOwner(m.id);        // views stay in Cubase, now showing a placeholder; controllers killed
     inspector::detachOwner(m.id);
     childview::cleanupOwner(m.id);
     childview::endOwnerUnload(m.id);
+    undo::detachOwner(m);           // its Edit History groups committed, its entries tombstones (freeFn only if not faulted)
     retireHostTable(m.id);
     purgeQueued(m.module);
 }
@@ -566,6 +571,7 @@ bool unloadMod(ModInfo& m, std::string* why)
     }
     model::unsubscribeOwner(m.id);      // no events into a module that is shutting down
     childview::beginOwnerUnload(m.id);  // suppress WM_SETFOCUS re-push while CubaysModExit destroys children
+    undo::Unloading undoUnloading(m.id);   // its undo* calls answer CU_UNDO_REENTRANT until unloadMod returns
     keycmd::ownerUnloading(m.id);       // its key commands stay in Cubase (swallowed) but never call it again
     modsettings::unsubscribeOwner(m.id);
     if (auto ex = (CuModExitFn)GetProcAddress(m.module, CU_MOD_EXIT_NAME)) guardedExit(m, ex);
@@ -577,12 +583,14 @@ bool unloadMod(ModInfo& m, std::string* why)
     embed::cleanupOwner(m.id);          // detach any remaining embedded GUIs and restore Lower Zone height
     childview::cleanupOwner(m.id);      // destroy any remaining child views and floating windows owned by this mod
     settings::dropPageProvider(m.id);   // the Settings page no longer asks it for views
+    skinext::ownerUnloading(m.id);      // drop its template extensions and named views before FreeLibrary
     model::endEditsOf(m.id);            // no half-open automation gesture left behind
     zone::detachOwner(m.id);            // views stay in Cubase, now showing a placeholder
     inspector::detachOwner(m.id);       // Inspector sections too
     childview::cleanupOwner(m.id);      // sweep any child view / float window created during CuCanvasClass::destroyed
     childview::disarmOwnerImage(m.id, m.module);   // a frame left waiting for a dialog (W2b) keeps no window running its code
     childview::endOwnerUnload(m.id);
+    undo::detachOwner(m);               // its Edit History groups committed, then freeFn for each live entry before FreeLibrary
     retireHostTable(m.id);              // its threads can no longer queue work
     purgeQueued(m.module);              // drop work it already queued
     if (!patchesClean) {

@@ -822,4 +822,29 @@ int trackLearn(void* channel, int slot, bool on)
     return -1;
 }
 
+int trackHeader(void* channel, const char* name, int set, int32_t* value)
+{
+    Node n;
+    if (!name || !resolveTrack(channel, n)) return -1;
+    void* v = lookupValue(n.ic, name);
+    bool reset = std::strcmp(name, "resetToDefault") == 0;
+    if (!set) {
+        if (!v) {
+            if (std::strcmp(name, "supportSetDefaultFactoryQC") != 0) return -1;
+            if (value) *value = 0;
+            return 0;
+        }
+        if (value) *value = cb::valueGetInt(v);
+        return 0;
+    }
+    if (!v || !value) return -1;
+    if (reset) {
+        void* sup = lookupValue(n.ic, "supportSetDefaultFactoryQC");
+        if (!sup || cb::valueGetInt(sup) != 1) return -1;   // the plug-in has no factory Quick Controls: nothing to restore
+    }
+    if (!cb::valueSetInt(v, *value)) return -1;
+    *value = cb::valueGetInt(v);
+    return 0;
+}
+
 } // namespace cucu::qc

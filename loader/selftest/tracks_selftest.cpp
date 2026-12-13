@@ -160,6 +160,25 @@ int main()
         CHECK(qcToNormalized(3, 3, 3) == 0.0);
         for (int v = 0; v <= 32767; v += 97) CHECK(qcToInt(qcToNormalized(v, 0, 32767), 0, 32767) == v);   // round trip
     }
+    // The Inspector's QC header values: a fixed list of names, each readable and / or writable.
+    {
+        CHECK(qcHeaderCheck("QCReadAll", false, 0) == QcHeaderVerdict::Ok);
+        CHECK(qcHeaderCheck("QCReadAll", true, 1) == QcHeaderVerdict::Ok && qcHeaderCheck("QCReadAll", true, 0) == QcHeaderVerdict::Ok);
+        CHECK(qcHeaderCheck("QCWriteAll", true, 1) == QcHeaderVerdict::Ok && qcHeaderCheck("QCActive", true, 0) == QcHeaderVerdict::Ok);
+        CHECK(qcHeaderCheck("QCActive", false, 0) == QcHeaderVerdict::Ok);
+        CHECK(qcHeaderCheck("QCWriteAll", true, 2) == QcHeaderVerdict::BadValue && qcHeaderCheck("QCWriteAll", true, -1) == QcHeaderVerdict::BadValue);
+        CHECK(qcHeaderCheck("resetToDefault", true, 1) == QcHeaderVerdict::Ok);
+        CHECK(qcHeaderCheck("resetToDefault", true, 0) == QcHeaderVerdict::BadValue);      // only 1 triggers it
+        CHECK(qcHeaderCheck("resetToDefault", false, 0) == QcHeaderVerdict::WriteOnly);
+        CHECK(qcHeaderCheck("active", false, 0) == QcHeaderVerdict::Ok && qcHeaderCheck("active", true, 1) == QcHeaderVerdict::ReadOnly);
+        CHECK(qcHeaderCheck("supportSetDefaultFactoryQC", false, 0) == QcHeaderVerdict::Ok);
+        CHECK(qcHeaderCheck("supportSetDefaultFactoryQC", true, 1) == QcHeaderVerdict::ReadOnly);
+        CHECK(qcHeaderCheck("QCLearn", false, 0) == QcHeaderVerdict::UnknownName);          // trackQcLearn's
+        CHECK(qcHeaderCheck("removeAll", true, 1) == QcHeaderVerdict::UnknownName);         // trackQcClear's
+        CHECK(qcHeaderCheck("setDefaultFactoryQC", true, 1) == QcHeaderVerdict::UnknownName);
+        CHECK(qcHeaderCheck("qcreadall", false, 0) == QcHeaderVerdict::UnknownName);        // exact match
+        CHECK(qcHeaderCheck("", true, 1) == QcHeaderVerdict::UnknownName && qcHeaderCheck(nullptr, false, 0) == QcHeaderVerdict::UnknownName);
+    }
     // Track QC learn sessions: Cubase's learn on a channel goes off when the last mod's session on it ends.
     {
         QcLearns l;
