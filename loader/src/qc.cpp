@@ -154,11 +154,28 @@ bool resolve(void* effect, Node& n)
     return true;
 }
 
+// Same-tick UI-thread cache for resolveTrack: a single tick calls trackRead + up to 4 trackHeader reads on the same
+// channel back-to-back. Revalidating both vtable guards avoids redundant getObject("quickControls") + RTTI className()
+// calls while staying safe against teardown (also explicitly cleared on channel end / project change / writes).
+struct TrackNodeCache {
+    void* channel = nullptr;
+    Node  node{};
+    ULONGLONG tickMs = 0;
+};
+TrackNodeCache g_trackCache;
+
 // The track's node: the channel's getObject("quickControls") answers the node's IController (0x29A1970); the node
 // must be the base class itself (a plug-in's node is a PPlugQuickControls).
 bool resolveTrack(void* channel, Node& n)
 {
     if (!channel || !qc::trackAvailable() || !cb::guard(channel, "VSTChannel")) return false;
+    const bool ui = onUiThread();
+    ULONGLONG now = ui ? GetTickCount64() : 0;
+    if (ui && g_trackCache.channel == channel && now >= g_trackCache.tickMs && now - g_trackCache.tickMs <= 16 &&
+        g_trackCache.node.node && cb::guard(g_trackCache.node.node, "PQuickControls")) {
+        n = g_trackCache.node;
+        return true;
+    }
     void* nodeIc = sehLookup((char*)channel + O("Channel.icontroller"), O("IController.vslot.getObject"), "quickControls");
     if (!nodeIc) return false;
     void* node = (char*)nodeIc - O("QcNode.icontroller");
@@ -166,6 +183,7 @@ bool resolveTrack(void* channel, Node& n)
     n.node = node;
     n.ic = nodeIc;
     n.iq = (char*)node + O("QcNode.iquick");
+    if (ui) g_trackCache = { channel, n, now };
     return true;
 }
 
@@ -555,15 +573,23 @@ void cleanupOwner(const std::string& id)
         if (s->active && s->owner == id) finish(s, "mod unloaded");
 }
 
+void invalidateTrackCache(void* channel)
+{
+    if (!onUiThread()) return;
+    if (!channel || g_trackCache.channel == channel) g_trackCache = {};
+}
+
 void onProjectChanged()
 {
     if (!onUiThread()) return;
+    g_trackCache = {};
     for (Session* s : g_sessions) finish(s, "project changed");
 }
 
 void onTrackChanged()
 {
     if (!onUiThread()) return;
+    g_trackCache = {};
     for (Session* s : g_sessions) finish(s, "track changed");
 }
 
@@ -579,6 +605,7 @@ void pruneLiveInserts(const std::vector<void*>& liveEffects)
 void shutdown()
 {
     if (!onUiThread()) return;
+    g_trackCache = {};
     for (Session* s : g_sessions) finish(s, "shutdown");
 }
 
@@ -843,6 +870,7 @@ int trackHeader(void* channel, const char* name, int set, int32_t* value)
         if (!sup || cb::valueGetInt(sup) != 1) return -1;   // the plug-in has no factory Quick Controls: nothing to restore
     }
     if (!cb::valueSetInt(v, *value)) return -1;
+    g_trackCache = {};
     *value = cb::valueGetInt(v);
     return 0;
 }

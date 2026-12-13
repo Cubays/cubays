@@ -2,12 +2,15 @@
  * SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Cubays
  *
- * Cubays mod SDK — C ABI between the loader and mods.          API v1
+ * Cubays mod SDK — C ABI between the loader and mods (see CUBAYS_API_VERSION).
  *
- * The loader (Cubays.dll) lives in
+ * A small stub (Cubays.dll) lives in
  *   C:\Program Files\Common Files\Steinberg\Shared Components\
  * and is started by Cubase itself as a "Service" component: no launcher,
- * no patched files, no MIDI Remote. Remove the DLL and Cubase is stock.
+ * no patched files, no MIDI Remote. It shadow-loads the core
+ * (%APPDATA%\Cubays\runtime\CubaysCore.dll), which in turn loads the
+ * Settings > Mods UI module (%APPDATA%\Cubays\runtime\ui\ui.dll) and mods.
+ * Remove the stub DLL and Cubase is stock.
  *
  * A mod is a folder  %APPDATA%\Cubays\mods\<id>\  containing:
  *   mod.json            manifest (docs/MODS.md)

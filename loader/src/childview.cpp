@@ -1515,8 +1515,8 @@ void parkView(ChildViewImpl* v)
 // plug-in that opened it). Tooltips and other no-activate popups do not count. A dialog Cubase's own prompt disabled is still
 // there (enabledOnly false); enabledOnly is for the prompt of Cubase's project window, the one that is the active modal.
 // When modalOnly is true (owner is Cubase's project window), owned tool / floating palette windows (WS_EX_TOOLWINDOW, e.g.
-// Cubase's Always-on-Top plug-in editors and UPanel) and owned editor / document frames (WS_EX_APPWINDOW, WS_MINIMIZEBOX /
-// WS_MAXIMIZEBOX, or non-WS_POPUP non-dialog windows) are skipped, while standard Win32 dialogs (#32770 / WC_DIALOG),
+// Cubase's Always-on-Top plug-in editors and UPanel) and owned editor / document frames (WS_EX_APPWINDOW, WS_MINIMIZEBOX,
+// or non-WS_POPUP non-dialog windows) are skipped, while standard Win32 dialogs (#32770 / WC_DIALOG),
 // WS_EX_DLGMODALFRAME windows, and Cubase's native WS_POPUP modal dialogs still match.
 // When modalOnly is false (owner is our own float window, already disabled), keep the broader check so no plug-in's custom
 // modal dialog is missed.
@@ -1536,7 +1536,11 @@ BOOL CALLBACK findOwnedPopup(HWND h, LPARAM lp)
         if (ex & (WS_EX_TOOLWINDOW | WS_EX_APPWINDOW)) return TRUE;
         if (!isDialog(h) && !(ex & WS_EX_DLGMODALFRAME)) {
             LONG_PTR st = GetWindowLongPtrW(h, GWL_STYLE);
-            if (st & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) return TRUE;
+            // Narrowed from (WS_MINIMIZEBOX | WS_MAXIMIZEBOX) to WS_MINIMIZEBOX: Cubase's sizable WS_POPUP modal dialogs
+            // can carry WS_MAXIMIZEBOX without WS_EX_DLGMODALFRAME; skipping WS_MINIMIZEBOX (along with TOOLWINDOW,
+            // APPWINDOW and non-WS_POPUP) excludes modeless editor frames as a low-risk trade-off against rare
+            // minimisable dialogs in a double-modal overlap.
+            if (st & WS_MINIMIZEBOX) return TRUE;
             if (!(st & WS_POPUP)) return TRUE;
         }
     }
@@ -1559,11 +1563,16 @@ LRESULT CALLBACK cbtProc(int code, WPARAM wp, LPARAM lp)
 {
     if (code == HCBT_DESTROYWND && wp) {
         HWND dying = reinterpret_cast<HWND>(wp);
+        // Snapshot matching HWNDs before mutating owner, and include floats mid-closeNow (w->destroying) so a re-entrant
+        // DestroyWindow(proj) inside a plug-in's removed() cannot destroy our float HWND under closeNow.
+        std::vector<HWND> detach;
         for (auto& [id, w] : g_floats) {
-            if (!w || !w->editor || w->destroying || !w->hwnd || !IsWindow(w->hwnd)) continue;
-            if (GetWindow(w->hwnd, GW_OWNER) == dying) {
-                SetWindowLongPtrW(w->hwnd, GWLP_HWNDPARENT, 0);
-            }
+            if (!w || !w->editor || !w->hwnd || !IsWindow(w->hwnd)) continue;
+            if (GetWindow(w->hwnd, GW_OWNER) == dying) detach.push_back(w->hwnd);
+        }
+        for (HWND h : detach) {
+            if (IsWindow(h) && GetWindow(h, GW_OWNER) == dying)
+                SetWindowLongPtrW(h, GWLP_HWNDPARENT, 0);
         }
     }
     return CallNextHookEx(g_cbtHook, code, wp, lp);
@@ -1633,6 +1642,10 @@ void closeBare(CuFloatWindow fh, bool unloading)
 // The close itself (W1 with no dialog of its own, W2 when the dialog is gone, shutdown, destroyed from outside).
 void closeNow(FloatWinImpl* w, bool externalDestroy, bool tellMod, int embedReason)
 {
+    LARGE_INTEGER fq{}, tc0{}, tc1{}, tc2{}, tc3{}, tc4{};
+    QueryPerformanceFrequency(&fq);
+    QueryPerformanceCounter(&tc0);
+    auto msBetween = [&](LARGE_INTEGER a, LARGE_INTEGER b) { return (double)(b.QuadPart - a.QuadPart) * 1000.0 / (double)fq.QuadPart; };
     CuFloatWindow fh = w->handle;
     const bool unloading = embedReason == kCloseByUnload || g_unloadingOwners.count(w->owner) != 0;
     if (embedReason == kCloseByMod || embedReason == kCloseByUnload) { embedReason = 0; tellMod = false; }
@@ -1644,17 +1657,25 @@ void closeNow(FloatWinImpl* w, bool externalDestroy, bool tellMod, int embedReas
         w->projDisabledByUs = false;
         if (w->ownerHwnd && IsWindow(w->ownerHwnd)) EnableWindow(w->ownerHwnd, TRUE);
     }
+    // Hide the frame immediately (w->destroying is already true, so floatWndProc ignores WM_SHOWWINDOW/WM_ACTIVATE):
+    // closing feels instant instead of keeping the window frozen on screen while embeds/canvas tear down.
+    if (!externalDestroy && w->hwnd && IsWindow(w->hwnd) && IsWindowVisible(w->hwnd)) {
+        ShowWindow(w->hwnd, SW_HIDE);
+        if (!(w = lookupAny(fh))) return;
+    }
 
     // Park any CuChildView hosted inside this floating window BEFORE destroying its HWND.
     for (CuChildView vh : attachedViewsOf(fh))
         if (auto* v = lookupView(vh)) parkView(v);
     if (!(w = lookupAny(fh))) return;
+    QueryPerformanceCounter(&tc1);
 
     // The embeds get the core's reason (a busy plug-in's view is parked, closed for the mod).
     if (embedReason && g_embedCloser && w->canvas && Canvas::isAlive(w->canvas) && w->canvas->hwnd() && !unloading) {
         g_embedCloser(w->canvas->hwnd(), embedReason);
         if (!(w = lookupAny(fh))) return;
     }
+    QueryPerformanceCounter(&tc2);
 
     // The window canvas goes first, while the window is still there: hidden (its embeds close, the mod hears
     // visibility 0), detached, destroyed. `destroying` already makes every host call on this window a no-op.
@@ -1668,6 +1689,7 @@ void closeNow(FloatWinImpl* w, bool externalDestroy, bool tellMod, int embedReas
         }
         if (!(w = lookupAny(fh))) return;
     }
+    QueryPerformanceCounter(&tc3);
 
     // The parked views whose root was this window: reaped now when their plug-in is not busy (its death would destroy the
     // plug-in's owned windows before their removed()).
@@ -1688,7 +1710,10 @@ void closeNow(FloatWinImpl* w, bool externalDestroy, bool tellMod, int embedReas
         SetWindowLongPtrW(h, GWLP_USERDATA, 0);
         if (!externalDestroy) {
             DestroyWindow(h);
-            CU_LOGI("[%s] window %p destroyed", owner.c_str(), (void*)h);
+            QueryPerformanceCounter(&tc4);
+            CU_LOGI("[%s] window %p destroyed (perf: total=%.1fms pre=%.1fms embedClose=%.1fms canvasRem=%.1fms destroyWin=%.1fms)",
+                    owner.c_str(), (void*)h, msBetween(tc0, tc4), msBetween(tc0, tc1), msBetween(tc1, tc2),
+                    msBetween(tc2, tc3), msBetween(tc3, tc4));
         }
     }
     delete w;
@@ -2000,6 +2025,10 @@ void start()
 void shutdown()
 {
     g_shuttingDown = true;
+    if (g_cbtHook) {
+        UnhookWindowsHookEx(g_cbtHook);
+        g_cbtHook = nullptr;
+    }
     Canvas::setChildViewHooks({});
     std::vector<CuChildView> viewIds;
     viewIds.reserve(g_views.size());
@@ -2012,10 +2041,6 @@ void shutdown()
     for (CuFloatWindow fh : floatIds)
         if (auto* w = lookupFloat(fh)) destroyFloatInternal(w, false);
 
-    if (g_cbtHook) {
-        UnhookWindowsHookEx(g_cbtHook);
-        g_cbtHook = nullptr;
-    }
     if (g_parkHwnd && IsWindow(g_parkHwnd)) {
         DestroyWindow(g_parkHwnd);
         g_parkHwnd = nullptr;
@@ -2300,12 +2325,17 @@ CuFloatWindow floatCreate(const std::string& owner, CuCanvas ownerCanvas, const 
         }
     }
 
+    LARGE_INTEGER fq{}, tf0{}, tf1{}, tf2{}, tf3{}, tf4{};
+    QueryPerformanceFrequency(&fq);
+    QueryPerformanceCounter(&tf0);
+    auto msBetween = [&](LARGE_INTEGER a, LARGE_INTEGER b) { return (double)(b.QuadPart - a.QuadPart) * 1000.0 / (double)fq.QuadPart; };
     std::wstring title = (w->desc.title && *w->desc.title) ? widen(w->desc.title) : L"Cubays";
     w->creating = true;
     g_floats[reinterpret_cast<uintptr_t>(fh)] = w;
     // An editor window has no owner (Cubase's own editor windows have none: taskbar button, may sit behind the project window).
     HWND hwnd = CreateWindowExW(exStyle, kFloatClass, title.c_str(), style,
                                 x, y, winW, winH, editor ? nullptr : ownerRoot, nullptr, selfModule(), fh);
+    QueryPerformanceCounter(&tf1);
     if (auto* alive = lookupFloat(fh)) alive->creating = false;
     if (!hwnd) {
         CU_LOGE("[%s] floatWindowCreate failed (%lu)", owner.c_str(), GetLastError());
@@ -2334,6 +2364,7 @@ CuFloatWindow floatCreate(const std::string& owner, CuCanvas ownerCanvas, const 
     w->dipH = crc.bottom / w->scale;
     applyThemeToFloat(w->hwnd);
     applyCubaseIcon(w->hwnd, ownerRoot);
+    QueryPerformanceCounter(&tf2);
 
     if (w->desc.canvas) {                      // the window's client area: one canvas of the mod's class
         auto b = std::make_shared<CanvasBinding>();
@@ -2352,12 +2383,15 @@ CuFloatWindow floatCreate(const std::string& owner, CuCanvas ownerCanvas, const 
         w = lookupFloat(fh);
         if (!w) return nullptr;
     }
+    QueryPerformanceCounter(&tf3);
     if (editor) SetTimer(w->hwnd, kEditorTimer, kEditorTimerMs, nullptr);
     wchar_t ptitle[120]{};
     if (ownerRoot && IsWindow(ownerRoot)) GetWindowTextW(ownerRoot, ptitle, 120);
-    CU_LOGI("[%s] floatWindowCreate: %s window %p at (%d,%d) %dx%d px, %.2f scale%s%s, project window %p '%s'", owner.c_str(),
-            editor ? "editor" : "owned", (void*)w->hwnd, x, y, winW, winH, w->scale, w->canvas ? ", with a canvas" : "",
-            w->rectKey.empty() ? "" : (saved.dipW > 0.f ? ", rect restored" : ", rect remembered"), (void*)ownerRoot, narrow(ptitle).c_str());
+    QueryPerformanceCounter(&tf4);
+    CU_LOGI("[%s] floatWindowCreate: %s window %p at (%d,%d) %dx%d px, %.2f scale%s%s, project window %p '%s' (perf: total=%.1fms win=%.1fms themeIcon=%.1fms canvas=%.1fms)",
+            owner.c_str(), editor ? "editor" : "owned", (void*)w->hwnd, x, y, winW, winH, w->scale, w->canvas ? ", with a canvas" : "",
+            w->rectKey.empty() ? "" : (saved.dipW > 0.f ? ", rect restored" : ", rect remembered"), (void*)ownerRoot, narrow(ptitle).c_str(),
+            msBetween(tf0, tf4), msBetween(tf0, tf1), msBetween(tf1, tf2), msBetween(tf2, tf3));
     return fh;
 }
 
@@ -2378,10 +2412,14 @@ void floatShow(CuFloatWindow handle, int show)
     std::vector<std::pair<CuChildView, uint32_t>> attached;
     for (CuChildView vh : attachedViewsOf(handle))
         if (auto* v = lookupView(vh)) attached.push_back({ vh, v->focusSeq });
+    LARGE_INTEGER fq{}, ts0{}, ts1{}, ts2{};
+    QueryPerformanceFrequency(&fq);
+    QueryPerformanceCounter(&ts0);
+    auto msBetween = [&](LARGE_INTEGER a, LARGE_INTEGER b) { return (double)(b.QuadPart - a.QuadPart) * 1000.0 / (double)fq.QuadPart; };
+    std::string ownerMod = w->owner;
     if (show && w->editor) {
         // Taken to the front only while Cubase has the foreground (the user's click opened it): a window a mod opens
         // by itself never pulls the user out of another application.
-        applyThemeToFloat(w->hwnd);
         DWORD fgPid = 0;
         if (HWND fg = GetForegroundWindow()) GetWindowThreadProcessId(fg, &fgPid);
         bool front = fgPid == GetCurrentProcessId();
@@ -2406,14 +2444,20 @@ void floatShow(CuFloatWindow handle, int show)
             }
         }
         else ShowWindow(w->hwnd, iconic ? (front ? SW_RESTORE : SW_SHOWMINNOACTIVE) : (front ? SW_SHOW : SW_SHOWNOACTIVATE));
+        QueryPerformanceCounter(&ts1);
         w = lookupFloat(handle);
         if (front && w && w->hwnd && IsWindow(w->hwnd)) {
             SetForegroundWindow(w->hwnd);
             w = lookupFloat(handle);
             if (w && w->hwnd && IsWindow(w->hwnd)) SetActiveWindow(w->hwnd);
         }
+        // Paint the window canvas right away so its content appears with the frame instead of waiting for deferred work.
+        if (w = lookupFloat(handle); w && w->canvas && Canvas::isAlive(w->canvas) && w->canvas->hwnd() && IsWindow(w->canvas->hwnd()))
+            UpdateWindow(w->canvas->hwnd());
+        QueryPerformanceCounter(&ts2);
+        CU_LOGI("[%s] perf floatWindowShow(1): total=%.1fms show=%.1fms fg+paint=%.1fms",
+                ownerMod.c_str(), msBetween(ts0, ts2), msBetween(ts0, ts1), msBetween(ts1, ts2));
     } else if (show) {
-        applyThemeToFloat(w->hwnd);
         ShowWindow(w->hwnd, IsIconic(w->hwnd) ? SW_RESTORE : SW_SHOW);
         w = lookupFloat(handle);
         if (w && w->hwnd && IsWindow(w->hwnd)) {

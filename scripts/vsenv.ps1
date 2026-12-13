@@ -20,13 +20,18 @@ if (Test-Path $vswhere) {
     }
     finally { $ErrorActionPreference = $saved }
 }
-# Unregistered installs (no vswhere entry): $env:CUCU_VS or a few common roots.
+# Unregistered installs (no vswhere entry): $env:CUBAYS_VS (legacy alias $env:CUCU_VS) or common roots.
 if (-not $vs) {
-    foreach ($c in @($env:CUCU_VS, "C:\Program Files\Microsoft Visual Studio\2022\Community")) {
+    foreach ($c in @($env:CUBAYS_VS, $env:CUCU_VS,
+                     "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022\BuildTools",
+                     "$env:ProgramFiles\Microsoft Visual Studio\2022\BuildTools",
+                     "$env:ProgramFiles\Microsoft Visual Studio\2022\Community",
+                     "$env:ProgramFiles\Microsoft Visual Studio\2022\Professional",
+                     "$env:ProgramFiles\Microsoft Visual Studio\2022\Enterprise")) {
         if ($c -and (Test-Path (Join-Path $c "Common7\Tools\VsDevCmd.bat"))) { $vs = $c; break }
     }
 }
-if (-not $vs) { throw "No Visual Studio with the MSVC x64 toolset found. Install the C++ workload or set CUCU_VS." }
+if (-not $vs) { throw "No Visual Studio with the MSVC x64 toolset found. Install the C++ workload or set CUBAYS_VS (or CUCU_VS)." }
 Write-Host "Using Visual Studio at $vs"
 
 # Import the x64 developer environment into this PowerShell session.

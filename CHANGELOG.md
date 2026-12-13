@@ -2,6 +2,30 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 
 # Changelog
 
+## 0.16.3 - 2026-12-13
+
+### Fixed
+- Avoid full synchronous plug-in repaints on every inner-scroll step of a tall embedded GUI so heavy OpenGL and JUCE plug-ins scroll smoothly while still painting the newly exposed edge
+- Preserve pending canvas repaints when a layout batch flushes during a nested loop inside a canvas paint
+
+## 0.16.2 - 2026-12-13
+
+### Fixed
+- Keep embedded plug-ins clipped at a window or Lower Zone edge repainting smoothly without trails while scrolling or dragging the divider
+- Keep embedded plug-ins and canvas updates running while a Cubase popup menu is open from an embedded top bar
+- Give newly embedded plug-ins without an early resize request the full settle window before showing, preventing size jumps on open
+
+## 0.16.1 - 2026-12-13
+
+### Changed
+- Speed up floating-window opening and closing: paint the window content right away on show, hide the frame before teardown, cache mod settings between unchanged reads, and present canvas frames without blocking on vblank
+- Reduce stutter when moving or scrolling multiple embedded plug-in GUIs and Modulators panels together by batching child-window moves, coalescing canvas repaints, and shortening the embed open settle delay
+- Reuse the track Quick Controls lookup within the same tick so open drawers avoid redundant work
+
+### Fixed
+- Guard floating editor windows mid-close against re-entrant owner destruction and unhook the window-close hook before teardown
+- Recognize sizable Cubase modal dialogs with a maximize box when tracking modal ownership
+
 ## 0.16.0 - 2026-12-13
 
 ### Changed

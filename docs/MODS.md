@@ -2,7 +2,11 @@
 
 A mod is a folder in `%APPDATA%\Cubays\mods\<id>\`. The folder name must equal `id` in
 `mod.json`. A release is a zip with that one top folder (same rule as Patchbay), installable
-from Settings > Mods ("Install .zip"; the Lower Zone **Mods** tab has the same button) or by unpacking it into `mods\`.
+from **Settings > Mods** ("Install .zip"; the Lower Zone **Mods** tab has the same button) or by unpacking it into `mods\`.
+
+> **Security note:** Native mods are unsigned Windows DLLs that execute inside the Cubase process with
+> the user's full permissions (filesystem, registry, network, in-process hooks). Only install mods
+> from authors you trust.
 
 ```
 my-mod/
@@ -62,7 +66,7 @@ my-mod/
 
 The id `cubays` is reserved. Enable/disable state and per-mod zone placement live in
 `%APPDATA%\Cubays\mods.json` (`{"disabled": ["id"], "zones": {"id": "right"}}`), written by
-Settings > Mods (and the Lower Zone Mods tab). Toggling a mod or switching its Location there applies live without
+**Settings > Mods** (and the Lower Zone Mods tab). Toggling a mod or switching its Location there applies live without
 restarting Cubase.
 
 ## Settings page
@@ -1420,7 +1424,12 @@ H->hookSymbol(H, "UIWizard::addXml", &myDetour, (void**)&origAddXml);
 
 Hooks are chained: two mods may hook the same function; each `original` calls the next one.
 Symbol names are stable across Cubase builds; the loader maps them to addresses through
-`maps\<version>.json` (built in for 16.0.5). A map for a new Cubase build is produced with the Cubays core's own tools.
+`maps\<version>.json` (built in for Cubase Pro 16.0.5.174: 331 symbols and 189 field offsets / vtable
+slots). Of those, 14 core symbols (`kRequired`) are mandatory for UI/zone/track/selection services;
+the rest gate optional features (plug-in selector, embed, top-bar, Quick Controls, Inspector sections,
+per-project data, key commands) so a missing optional symbol disables only its own feature rather than
+the whole core. On a Cubase build whose version or symbols do not match the map, offsets are marked
+untrusted and the core stays in safe mode (Settings > Mods remains reachable). A map for a new Cubase build is produced with the Cubays core's own tools.
 
 ### Verified code patching (check `CU_HOST_HAS_FN`)
 
@@ -1463,6 +1472,21 @@ if (h > 0) {
   calling retired host services once `CubaysModExit` has run. Only hooks are kept: the mod's code patches
   (`patchCode` / `patchSymbol`) are still reverted at exit, so a detour that stays enabled must keep working
   against stock bytes. At exit the core may also rewrite a kept hook's registered `original` variable (to skip non-kept hooks below it on the same function), so a kept detour must always call down through that same variable, never a copy of its value. After shutdown the core refuses every new hook install and every new `patchCode` / `patchSymbol` (`CU_PATCH_ERR_FAILED`).
+
+## Loader configuration (`style.json` & dev switches)
+
+Optional user overrides live in `%APPDATA%\Cubays\style.json` (read at start):
+
+- `nativeSettingsPage` (bool, default `true`): hosts **Settings > Mods** with Cubase's native skin
+  widgets (`ui.dll`); set `false` to fall back to the legacy canvas view.
+- `fontScale` (number, `0.5 < scale < 3.0`, default `1.0`): scales canvas font sizes.
+- `colors` (object): per-role `#RRGGBB` / `#AARRGGBB` palette overrides keyed by camelCase role
+  name (e.g. `"background"`, `"panel"`, `"panelHeader"`, `"panelBorder"`, `"field"`, `"text"`,
+  `"textDim"`, `"accent"`, `"bypass"`, `"warning"`, `"button"`, `"divider"`, `"selection"`, `"glyph"`).
+
+Development diagnostics: set environment variable `CUBAYS_WATCHDOG=1` before launching Cubase to
+enable the UI-thread stall watchdog (default off). When enabled, it snapshots the UI thread stack
+and unwinds offline after resuming the thread if the UI stops pumping for 2 s+.
 
 ## Rules of the road
 

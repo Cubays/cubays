@@ -177,19 +177,46 @@ std::string jsonEscape(const std::string& s)
     return o;
 }
 
-// Every call reads the file again, so a value changed on the Settings -> Mods page (which writes
-// the same file) is seen by the mod's next call: no restart, no reload. One lock covers every
-// read and write of a settings file (mod threads and the page), and a write replaces the file in
-// one step, so no reader ever sees a half-written file.
+// Per-mod settings cache keyed by mod id, validated on every read against the file's size and last-write time
+// (GetFileAttributesExW), so hand edits and Settings -> Mods writes are still picked up immediately without reopening
+// and re-parsing the JSON on every settingGet call.
 LoaderMutex g_settingsMx;
+struct SettingsCacheEntry {
+    bool valid = false;
+    bool exists = false;
+    FILETIME mtime{};
+    DWORD sizeLo = 0, sizeHi = 0;
+    std::map<std::string, std::string> values;
+};
+std::map<std::string, SettingsCacheEntry> g_settingsCache;
 
 bool settingGetText(const std::string& id, const std::string& key, std::string& out)
 {
     std::lock_guard<LoaderMutex> lock(g_settingsMx);
-    std::map<std::string, std::string> s;
-    readSettings(id, s);
-    auto it = s.find(key);
-    if (it == s.end()) return false;
+    std::wstring path = settingsPath(id);
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    bool exists = GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) != FALSE;
+    auto& entry = g_settingsCache[id];
+    bool match = entry.valid && entry.exists == exists &&
+                 (!exists || (entry.mtime.dwLowDateTime == fad.ftLastWriteTime.dwLowDateTime &&
+                              entry.mtime.dwHighDateTime == fad.ftLastWriteTime.dwHighDateTime &&
+                              entry.sizeLo == fad.nFileSizeLow && entry.sizeHi == fad.nFileSizeHigh));
+    if (!match) {
+        std::map<std::string, std::string> s;
+        if (readSettings(id, s)) {
+            entry.valid = true;
+            entry.exists = exists;
+            entry.mtime = exists ? fad.ftLastWriteTime : FILETIME{};
+            entry.sizeLo = exists ? fad.nFileSizeLow : 0;
+            entry.sizeHi = exists ? fad.nFileSizeHigh : 0;
+            entry.values = std::move(s);
+        } else {
+            entry.valid = false;
+            return false;
+        }
+    }
+    auto it = entry.values.find(key);
+    if (it == entry.values.end()) return false;
     out = it->second;
     return true;
 }
@@ -205,6 +232,7 @@ int settingGetFor(const std::string& id, const char* key, char* buf, int cap)
 bool settingSetFor(const std::string& id, const std::string& key, const std::string& value)
 {
     std::lock_guard<LoaderMutex> lock(g_settingsMx);
+    g_settingsCache.erase(id);
     std::map<std::string, std::string> s;
     if (!readSettings(id, s)) return false;
     s[key] = value;

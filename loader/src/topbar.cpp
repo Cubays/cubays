@@ -1077,9 +1077,20 @@ void layoutDrawer(TrackedPopup* p, const CuRect& rect, const CuRect& clip)
     const bool wasShown = p->shown, clipMoved = !EqualRect(&newClip, &oldClip), hostMoved = !EqualRect(&newHost, &p->hostPx);
     const uint64_t pid = p->id;
     HWND clipH = p->clipHwnd, canvasH = p->canvas ? p->canvas->hwnd() : nullptr;
-    SetWindowPos(p->hostHwnd, nullptr, rx - cx, ry - cy, rw, rh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
-    p->hostPx = newHost;
-    if (p->plugView && (rw != p->pxW || rh != p->pxH)) {
+    const bool needHost = !wasShown || hostMoved;
+    const bool needClip = !wasShown || clipMoved;
+    const bool needOnSize = p->plugView && (rw != p->pxW || rh != p->pxH);
+    if (!needHost && !needClip && !needOnSize) return;
+    LARGE_INTEGER fq{}, tl0{}, tl1{}, tl2{}, tl3{}, tl4{}, tl5{};
+    QueryPerformanceFrequency(&fq);
+    auto msB = [&](LARGE_INTEGER a, LARGE_INTEGER b) { return (double)(b.QuadPart - a.QuadPart) * 1000.0 / (double)fq.QuadPart; };
+    QueryPerformanceCounter(&tl0);
+    if (needHost) {
+        SetWindowPos(p->hostHwnd, nullptr, rx - cx, ry - cy, rw, rh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+        p->hostPx = newHost;
+    }
+    QueryPerformanceCounter(&tl1);
+    if (needOnSize) {
         ViewRect vr(0, 0, rw, rh);              // pixels, as a plug-in's onSize gets them
         uint64_t id = p->id;
         void* effect = p->effect;
@@ -1088,19 +1099,30 @@ void layoutDrawer(TrackedPopup* p, const CuRect& rect, const CuRect& clip)
         if (ok) { p->pxW = rw; p->pxH = rh; }
         else CU_LOGW("topbar: onSize failed for the hosted view of %p (panel %d)", effect, p->panelId);
     }
-    SetWindowPos(p->clipHwnd, nullptr, cx, cy, cw, ch, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | (p->shown ? 0u : SWP_SHOWWINDOW));
-    p->clipPx = newClip;
+    QueryPerformanceCounter(&tl2);
+    if (needClip) {
+        SetWindowPos(p->clipHwnd, nullptr, cx, cy, cw, ch, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | (wasShown ? 0u : SWP_SHOWWINDOW));
+        p->clipPx = newClip;
+    }
+    QueryPerformanceCounter(&tl3);
     p->shown = true;
     // Moved with SWP_NOCOPYBITS, the windows' new places keep the old pixels until they repaint, and Cubase's view and
     // the canvas would repaint only later: while the rows scroll or the divider is dragged that shows as trails, doubled
     // edges and blank strips. Both are repainted now, as embed.cpp does for a plug-in's windows: Cubase's view, and the
-    // canvas where the clip was and where it is.
+    // canvas where the clip was and where it is (coalesced when inside a Canvas layout batch).
     if (!wasShown || (!clipMoved && !hostMoved)) return;
     if (IsWindow(clipH)) RedrawWindow(clipH, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    QueryPerformanceCounter(&tl4);
     if (!livePopup(pid) || !clipMoved || !canvasH || !IsWindow(canvasH)) return;   // Cubase may have closed it while painting
     RECT dirty{};
     UnionRect(&dirty, &oldClip, &newClip);
-    RedrawWindow(canvasH, &dirty, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    if (p->canvas && Canvas::isAlive(p->canvas) && p->canvas->inLayoutBatch()) p->canvas->noteBatchChildDirty(dirty);
+    else RedrawWindow(canvasH, &dirty, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    QueryPerformanceCounter(&tl5);
+    if (msB(tl0, tl5) >= 4.0) {
+        CU_LOGD("perf topbar layoutDrawer: total=%.1fms swpH=%.1fms onSize=%.1fms swpC=%.1fms rdwC=%.1fms rdwCanvas=%.1fms",
+                msB(tl0, tl5), msB(tl0, tl1), msB(tl1, tl2), msB(tl2, tl3), msB(tl3, tl4), msB(tl4, tl5));
+    }
 }
 
 TrackedPopup* openDrawer(const std::string& owner, void* effect, Canvas* canvas, const CuRect& rect)
@@ -1468,9 +1490,13 @@ int trackModPanelSet(const std::string& owner, int panelId, void* panelTrack, vo
             closeOld("Cubase moved it off its track before the poll saw it; the mod's layout opens it again");
     }
     if (!p) {
+        LARGE_INTEGER fq{}, tp0{}, tp1{};
+        QueryPerformanceFrequency(&fq); QueryPerformanceCounter(&tp0);
         p = openTrackPanel(owner, panelId, panelTrack, root, trackEvent, canvas, rect);
         if (!p) return -1;
-        CU_LOGI("modulators panel %d of %s opened for track %p (%.0f x %.0f DIP)", panelId, owner.c_str(), trackEvent, rect.w, rect.h);
+        QueryPerformanceCounter(&tp1);
+        CU_LOGI("modulators panel %d of %s opened for track %p (%.0f x %.0f DIP; perf: %.1fms)", panelId, owner.c_str(), trackEvent, rect.w, rect.h,
+                (double)(tp1.QuadPart - tp0.QuadPart) * 1000.0 / (double)fq.QuadPart);
         if (!g_panelTicker) g_panelTicker = addTicker(&pollTrackPanels, "modulators panels");
     }
     uint64_t id = p->id;

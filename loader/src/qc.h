@@ -34,6 +34,7 @@ void noteOwnEdit(CuInsert handle, const std::string& owner, uint32_t paramId);  
 void cleanupOwner(const std::string& id);                // mod unload / hot reload
 void onProjectChanged();
 void onTrackChanged();
+void invalidateTrackCache(void* channel = nullptr);   // clears same-tick track QC node cache (channel teardown / project change)
 void pruneLiveInserts(const std::vector<void*>& liveEffects);   // sessions of effects not in the list end
 void shutdown();
 

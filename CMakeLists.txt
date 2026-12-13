@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Cubays VERSION 0.16.0 LANGUAGES C CXX)
+project(Cubays VERSION 0.16.3 LANGUAGES C CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Cubays targets Cubase on Windows x64 and must be built with MSVC x64 "
@@ -117,6 +117,7 @@ add_library(CubaysCore SHARED
   loader/src/watchdog.cpp
   loader/src/api.cpp
   loader/src/manager.cpp
+  loader/src/manager_zip.cpp
   loader/src/notice.cpp
   loader/src/projectdata.cpp
   loader/src/projectdata_logic.cpp
@@ -208,6 +209,24 @@ set_target_properties(cubays_projectdata_selftest PROPERTIES OUTPUT_NAME "cubays
 target_include_directories(cubays_projectdata_selftest PRIVATE loader/src)
 target_link_libraries(cubays_projectdata_selftest PRIVATE bcrypt)
 
+# Offline check of the watchdog opt-in / offline stack-copy unwind / stop timeout (no Cubase):
+# build/cubays-watchdog-selftest.exe
+add_executable(cubays_watchdog_selftest
+  loader/src/watchdog.cpp
+  loader/selftest/watchdog_selftest.cpp)
+set_target_properties(cubays_watchdog_selftest PROPERTIES OUTPUT_NAME "cubays-watchdog-selftest")
+target_include_directories(cubays_watchdog_selftest PRIVATE loader/src)
+
+# Offline check of mod-.zip validation, backslash normalization, streaming extraction, staging & feedback (no Cubase):
+# build/cubays-manager-selftest.exe
+add_executable(cubays_manager_selftest
+  loader/src/manager_zip.cpp
+  loader/src/json.cpp
+  loader/selftest/manager_selftest.cpp)
+set_target_properties(cubays_manager_selftest PROPERTIES OUTPUT_NAME "cubays-manager-selftest")
+target_include_directories(cubays_manager_selftest PRIVATE loader/src)
+target_link_libraries(cubays_manager_selftest PRIVATE miniz)
+
 # Offline check of the skin-extension XML logic (no Cubase): build/cubays-skinext-selftest.exe
 add_executable(cubays_skinext_selftest
   loader/src/skinext_logic.cpp
@@ -233,6 +252,8 @@ add_custom_target(selftests ALL
   COMMAND cubays_zones_selftest
   COMMAND cubays_tracks_selftest
   COMMAND cubays_projectdata_selftest
+  COMMAND cubays_watchdog_selftest
+  COMMAND cubays_manager_selftest
   COMMAND cubays_skinext_selftest
   COMMAND cubays_undo_selftest
   COMMENT "Running the selftests")

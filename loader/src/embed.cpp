@@ -40,10 +40,10 @@ constexpr wchar_t kHostClass[] = L"CubaysEmbedHost";
 constexpr wchar_t kCoverClass[] = L"CubaysEmbedCover";
 constexpr wchar_t kParkClass[] = L"CubaysEmbedPark";
 constexpr int32_t kMaxViewDim = 8192;
-// Delay BRIGADE (JUCE) measured 17 ms after attached() returned (a posted callback); the park ends on the canvas tick
+// Delay BRIGADE (JUCE) measured 17 ms after attached() returned (a posted callback); the park ends on the tick
 // (WM_TIMER, after the posted messages), at least this long after attached() returned:
 constexpr ULONGLONG kParkMaxMs = 150;      // a plug-in that does not ask for a size is shown at its place after this
-constexpr ULONGLONG kParkSettleMs = 60;    // ... and one that asked, this long after its last request
+constexpr ULONGLONG kParkSettleMs = 30;    // ... and one that asked after attached(), this long after its last request
 constexpr ULONGLONG kTopSeenMs = 3000;     // how far back a measurement is matched against the window's old tops
 // Reopen to re-measure (see requestRemeasure):
 constexpr int       kReopenFailMax = 3;      // reopens that did not help, per embed: no more after that
@@ -103,6 +103,7 @@ struct Embed {
     int     lastClipX = 0, lastClipY = 0, lastClipW = 0, lastClipH = 0;
     int     lastHostX = 0, lastHostY = 0, lastHostW = 0, lastHostH = 0;
     bool    hasAppliedLayout = false;
+    bool    batchPending = false;      // queued setBounds waiting for Canvas::LayoutBatchScope flush
 
     bool    canResize = false;
     bool    cubaseWindowWasOpen = false;
@@ -903,6 +904,7 @@ void noteOwnRequest(Embed* e, bool cut, ULONGLONG now)
 bool applyWindowLayout(Embed* e, bool registered, bool force = false)
 {
     if (!e || !e->clipHwnd || !e->hostHwnd || !e->canvas) return false;
+    e->batchPending = false;
     placeCover(e);   // our own window only
     if (e->parked) {
         // Held hidden at the park position (see parkClip), also when the canvas moved under it (the zone push of the
@@ -933,39 +935,61 @@ bool applyWindowLayout(Embed* e, bool registered, bool force = false)
     if (wantShow) {
         bool clipChanged = force || !e->hasAppliedLayout || !e->currentlyShown ||
                            cx != e->lastClipX || cy != e->lastClipY || cw != e->lastClipW || ch != e->lastClipH;
-        bool hostChanged = force || !e->hasAppliedLayout ||
-                           hx != e->lastHostX || hy != e->lastHostY || hw != e->lastHostW || hh != e->lastHostH;
+        bool hostResized = force || !e->hasAppliedLayout || hw != e->lastHostW || hh != e->lastHostH;
+        bool hostChanged = hostResized || hx != e->lastHostX || hy != e->lastHostY;
+        double t0 = probeNowMs(), tHost = 0, tClip = 0, tRdwClip = 0, tRdwCanvas = 0;
         if (hostChanged) {
             HWND hostHwnd = e->hostHwnd;
             e->lastHostX = hx; e->lastHostY = hy; e->lastHostW = hw; e->lastHostH = hh;
-            SetWindowPos(hostHwnd, nullptr, hx, hy, hw, hh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+            SetWindowPos(hostHwnd, nullptr, hx, hy, hw, hh,
+                         SWP_NOZORDER | SWP_NOACTIVATE | (hostResized ? SWP_NOCOPYBITS : 0u));
+            tHost = probeNowMs() - t0;
             if (registered) { e = findLive(handle); if (!e) return false; }
         }
         if (clipChanged) {
             HWND clipHwnd = e->clipHwnd;
             HWND canvasHwnd = e->canvas->hwnd();
-            // The strip scrolls under the plug-in: the default blit of the old client bits drags stale pixels
-            // along (SWP_NOCOPYBITS), and the plug-in and the canvas would repaint only later, so both are
-            // repainted now: the plug-in's windows, and the canvas where the clip was and where it is.
             bool wasShown = e->currentlyShown;
+            bool pureTranslate = wasShown && !hostChanged && cw == e->lastClipW && ch == e->lastClipH;
             RECT dirty{ std::min(e->lastClipX, cx), std::min(e->lastClipY, cy),
                         std::max(e->lastClipX + e->lastClipW, cx + cw), std::max(e->lastClipY + e->lastClipH, cy + ch) };
-            UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | (wasShown ? 0u : SWP_SHOWWINDOW);
+            UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | (wasShown ? 0u : SWP_SHOWWINDOW) | (pureTranslate ? 0u : SWP_NOCOPYBITS);
             e->lastClipX = cx; e->lastClipY = cy; e->lastClipW = cw; e->lastClipH = ch;
             e->currentlyShown = true;
             e->hasAppliedLayout = true;
+            double tc0 = probeNowMs();
             SetWindowPos(clipHwnd, nullptr, cx, cy, cw, ch, flags);
+            tClip = probeNowMs() - tc0;
             if (registered) { e = findLive(handle); if (!e) return false; }
             if (wasShown) {
                 UINT now = g_cbDepth > 0 ? 0u : (UINT)RDW_UPDATENOW;
-                if (IsWindow(clipHwnd))
-                    RedrawWindow(clipHwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | now);
+                double tr0 = probeNowMs();
+                if (!pureTranslate && now && IsWindow(clipHwnd))
+                    RedrawWindow(clipHwnd, nullptr, nullptr, RDW_ALLCHILDREN | now);
+                tRdwClip = probeNowMs() - tr0;
                 if (registered) { e = findLive(handle); if (!e) return false; }
-                if (canvasAlive(e->canvas) && IsWindow(canvasHwnd))
-                    RedrawWindow(canvasHwnd, &dirty, nullptr, RDW_INVALIDATE | now);
+                double tr1 = probeNowMs();
+                if (canvasAlive(e->canvas) && IsWindow(canvasHwnd)) {
+                    if (e->canvas->inLayoutBatch()) e->canvas->noteBatchChildDirty(dirty);
+                    else RedrawWindow(canvasHwnd, &dirty, nullptr, RDW_INVALIDATE | now);
+                }
+                tRdwCanvas = probeNowMs() - tr1;
                 if (registered) { e = findLive(handle); if (!e) return false; }
             }
+            double tTot = probeNowMs() - t0;
+            if (wasShown && tTot >= 4.0) {
+                CU_LOGD("perf embed layout %p: total=%.1fms swpHost=%.1fms swpClip=%.1fms rdwClip=%.1fms rdwCanvas=%.1fms pure=%d",
+                        (void*)handle, tTot, tHost, tClip, tRdwClip, tRdwCanvas, pureTranslate ? 1 : 0);
+            }
         } else {
+            if (hostChanged && e->currentlyShown && IsWindow(e->clipHwnd)) {
+                UINT now = g_cbDepth > 0 ? 0u : (UINT)RDW_UPDATENOW;
+                if (hostResized)
+                    RedrawWindow(e->clipHwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | now);
+                else if (now)
+                    RedrawWindow(e->clipHwnd, nullptr, nullptr, RDW_ALLCHILDREN | now);
+                if (registered) { e = findLive(handle); if (!e) return false; }
+            }
             e->currentlyShown = true;
             e->hasAppliedLayout = true;
         }
@@ -987,6 +1011,166 @@ bool applyWindowLayout(Embed* e, bool registered, bool force = false)
     }
     noteTop(e);   // shown or hidden, the plug-in may measure at this place before the next tick (edge-clamp detection)
     return true;
+}
+
+// Batched flush for embeds on `c` whose setBounds ran inside a Canvas input/resize dispatch:
+// moves all changed sibling clipHwnds in one DeferWindowPos transaction, repaints only non-pure-translation clips,
+// and hands the union dirty rect to `c` for one single UpdateWindow.
+void flushLayoutBatch(Canvas* c)
+{
+    if (!c || !canvasAlive(c) || !c->hwnd()) return;
+    std::vector<CuEmbed> batch;
+    for (auto& [h, e] : g_embeds) {
+        if (e && !e->closing && e->canvas == c && e->batchPending) {
+            e->batchPending = false;
+            batch.push_back(h);
+        }
+    }
+    if (batch.empty()) return;
+
+    double t0 = probeNowMs(), tHost = 0.0;
+    struct ClipOp {
+        CuEmbed handle;
+        HWND clipHwnd;
+        int cx, cy, cw, ch;
+        bool wasShown;
+        bool pureTranslate;
+        RECT dirty;
+    };
+    std::vector<ClipOp> clipOps;
+    clipOps.reserve(batch.size());
+    struct HostOnlyRedraw {
+        HWND clipHwnd;
+        bool resized;
+    };
+    std::vector<HostOnlyRedraw> hostOnlyRedrawClips;
+
+    float s = safeScale(c);
+    for (CuEmbed handle : batch) {
+        Embed* e = findLive(handle);
+        if (!e || !e->clipHwnd || !e->hostHwnd || e->canvas != c) continue;
+        if (e->parked) { applyWindowLayout(e, true); continue; }
+        placeCover(e);
+        int cx = (int)std::lround(e->viewport.x * s);
+        int cy = (int)std::lround(e->viewport.y * s);
+        int cw = (int)std::lround((e->viewport.x + e->viewport.w) * s) - cx;
+        int ch = (int)std::lround((e->viewport.y + e->viewport.h) * s) - cy;
+        int hx = -(int)std::lround(e->scrollX * s);
+        int hy = -(int)std::lround(e->scrollY * s);
+        int hw = std::max(1, (int)e->plugW);
+        int hh = std::max(1, (int)e->plugH);
+        bool wantShow = e->explicitVisible && cw > 0 && ch > 0;
+        if (!wantShow) {
+            if (e->currentlyShown || !e->hasAppliedLayout) {
+                RECT oldR{ e->lastClipX, e->lastClipY, e->lastClipX + e->lastClipW, e->lastClipY + e->lastClipH };
+                bool wasShown = e->currentlyShown;
+                HWND clipHwnd = e->clipHwnd;
+                e->currentlyShown = false;
+                ShowWindow(clipHwnd, SW_HIDE);
+                if (wasShown && canvasAlive(c)) c->noteBatchChildDirty(oldR);
+                if (!(e = findLive(handle))) continue;
+            }
+            bool hostChanged = !e->hasAppliedLayout || hw != e->lastHostW || hh != e->lastHostH;
+            e->hasAppliedLayout = true;
+            if (hostChanged) {
+                HWND hostHwnd = e->hostHwnd;
+                e->lastHostX = hx; e->lastHostY = hy; e->lastHostW = hw; e->lastHostH = hh;
+                SetWindowPos(hostHwnd, nullptr, hx, hy, hw, hh, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            continue;
+        }
+        bool hostResized = !e->hasAppliedLayout || hw != e->lastHostW || hh != e->lastHostH;
+        bool hostChanged = hostResized || hx != e->lastHostX || hy != e->lastHostY;
+        if (hostChanged) {
+            double th0 = probeNowMs();
+            HWND hostHwnd = e->hostHwnd;
+            e->lastHostX = hx; e->lastHostY = hy; e->lastHostW = hw; e->lastHostH = hh;
+            SetWindowPos(hostHwnd, nullptr, hx, hy, hw, hh,
+                         SWP_NOZORDER | SWP_NOACTIVATE | (hostResized ? SWP_NOCOPYBITS : 0u));
+            tHost += probeNowMs() - th0;
+            if (!(e = findLive(handle))) continue;
+        }
+        bool clipChanged = !e->hasAppliedLayout || !e->currentlyShown ||
+                           cx != e->lastClipX || cy != e->lastClipY || cw != e->lastClipW || ch != e->lastClipH;
+        if (clipChanged) {
+            bool wasShown = e->currentlyShown;
+            bool pureTranslate = wasShown && !hostChanged && cw == e->lastClipW && ch == e->lastClipH;
+            RECT dirty{ std::min(e->lastClipX, cx), std::min(e->lastClipY, cy),
+                        std::max(e->lastClipX + e->lastClipW, cx + cw), std::max(e->lastClipY + e->lastClipH, cy + ch) };
+            e->lastClipX = cx; e->lastClipY = cy; e->lastClipW = cw; e->lastClipH = ch;
+            e->currentlyShown = true;
+            e->hasAppliedLayout = true;
+            clipOps.push_back({ handle, e->clipHwnd, cx, cy, cw, ch, wasShown, pureTranslate, dirty });
+        } else {
+            if (hostChanged && e->currentlyShown && IsWindow(e->clipHwnd))
+                hostOnlyRedrawClips.push_back({ e->clipHwnd, hostResized });
+            e->currentlyShown = true;
+            e->hasAppliedLayout = true;
+        }
+    }
+
+    double tDwp0 = probeNowMs();
+    if (!clipOps.empty()) {
+        HDWP hdwp = clipOps.size() > 1 ? BeginDeferWindowPos((int)clipOps.size()) : nullptr;
+        if (hdwp) {
+            for (const ClipOp& op : clipOps) {
+                if (!IsWindow(op.clipHwnd)) continue;
+                UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | (op.wasShown ? 0u : SWP_SHOWWINDOW) | (op.pureTranslate ? 0u : SWP_NOCOPYBITS);
+                hdwp = DeferWindowPos(hdwp, op.clipHwnd, nullptr, op.cx, op.cy, op.cw, op.ch, flags);
+                if (!hdwp) break;
+            }
+            if (hdwp) {
+                EndDeferWindowPos(hdwp);
+            } else {
+                for (const ClipOp& op : clipOps) {
+                    if (!IsWindow(op.clipHwnd)) continue;
+                    UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | (op.wasShown ? 0u : SWP_SHOWWINDOW) | (op.pureTranslate ? 0u : SWP_NOCOPYBITS);
+                    SetWindowPos(op.clipHwnd, nullptr, op.cx, op.cy, op.cw, op.ch, flags);
+                }
+            }
+        } else {
+            const ClipOp& op = clipOps[0];
+            if (IsWindow(op.clipHwnd)) {
+                UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | (op.wasShown ? 0u : SWP_SHOWWINDOW) | (op.pureTranslate ? 0u : SWP_NOCOPYBITS);
+                SetWindowPos(op.clipHwnd, nullptr, op.cx, op.cy, op.cw, op.ch, flags);
+            }
+        }
+    }
+    double tDwp = probeNowMs() - tDwp0;
+
+    double tRdw0 = probeNowMs();
+    for (const ClipOp& op : clipOps)
+        if (op.wasShown && canvasAlive(c)) c->noteBatchChildDirty(op.dirty);
+    UINT now = g_cbDepth > 0 ? 0u : (UINT)RDW_UPDATENOW;
+    for (const ClipOp& op : clipOps) {
+        if (!op.pureTranslate && now && IsWindow(op.clipHwnd)) {
+            // Repaint clipped / resized / newly entered clips synchronously so WM_PAINT-driven plug-ins (VSTGUI)
+            // do not starve behind continuous mouse-drag input and leave stale pixels or trails; pure-translate
+            // clips keep their blitted pixels and skip this entirely. SWP_NOCOPYBITS above already invalidated
+            // these clips, so omit RDW_INVALIDATE and flush the existing update region.
+            RedrawWindow(op.clipHwnd, nullptr, nullptr, RDW_ALLCHILDREN | now);
+        }
+    }
+    for (const HostOnlyRedraw& hr : hostOnlyRedrawClips) {
+        if (!IsWindow(hr.clipHwnd)) continue;
+        if (hr.resized) {
+            RedrawWindow(hr.clipHwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | now);
+        } else if (now) {
+            // Pure host move (inner scroll): SetWindowPos blitted the overlapping region and invalidated
+            // only the newly exposed strip; flush that strip synchronously without invalidating the whole plug-in.
+            RedrawWindow(hr.clipHwnd, nullptr, nullptr, RDW_ALLCHILDREN | now);
+        }
+    }
+    double tRdw = probeNowMs() - tRdw0;
+
+    for (CuEmbed handle : batch)
+        if (Embed* e = findLive(handle)) noteTop(e);
+
+    double tTot = probeNowMs() - t0;
+    if ((!clipOps.empty() || !hostOnlyRedrawClips.empty()) && tTot >= 4.0) {
+        CU_LOGD("perf embed batch (clips=%zu hostOnly=%zu/%zu): total=%.1fms host=%.1fms dwp=%.1fms rdwClips=%.1fms",
+                clipOps.size(), hostOnlyRedrawClips.size(), batch.size(), tTot, tHost, tDwp, tRdw);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2247,6 +2431,7 @@ void start()
     if (g_busyPerRoot) CU_LOGW("embed: busy(P) is decided by the fallback for every embed (embed-busy-per-root.txt): a menu, or the plug-in's root window disabled");
     ensureWindowClasses();
     Canvas::setEmbedHooks(&onCanvasHidden, &onCanvasDpiChanged);
+    Canvas::setLayoutBatchFlush(&flushLayoutBatch);
     childview::setEmbedCloser([](void* hwnd, int reason) { closeUnderWindow(hwnd, (CuEmbedEvent)reason); });
     childview::setParkedReaper([](void* hwnd) { reapParkedUnder(static_cast<HWND>(hwnd)); });
 
@@ -2309,6 +2494,7 @@ void cleanupOwner(const std::string& owner)
 void cleanupAll()
 {
     Canvas::setEmbedHooks(nullptr, nullptr);
+    Canvas::setLayoutBatchFlush(nullptr);
     teardownMatching([](const Embed&) { return true; }, CU_EMBED_CLOSED_SHUTDOWN, /*notify=*/false, Wait::None);
     reapAllDeferred("final cleanup");
     releaseRequestsMatching([](const HeightReq&) { return true; });
@@ -3048,7 +3234,9 @@ static CuEmbed openBody(const std::string& owner, CuCanvas canvasHandle, CuInser
     ec = static_cast<IEditController*>(cb::effectEditController(effect));
     if (!ec) { restoreCubaseOnFail(); return nullptr; }
 
+    double tOpen0 = probeNowMs();
     IPlugView* view = sehCreateView(ec);
+    double tCreateView = probeNowMs() - tOpen0;
     if (!view) {
         CU_LOGW("[%s] embedOpen: createView(\"editor\") returned null", owner.c_str());
         restoreCubaseOnFail();
@@ -3175,7 +3363,9 @@ static CuEmbed openBody(const std::string& owner, CuCanvas canvasHandle, CuInser
     };
 
     e->viewAttached = e->hostHwnd != nullptr;
+    double tAttach0 = probeNowMs();
     tresult ar = e->hostHwnd ? sehAttached(view, e->hostHwnd) : kInternalError;
+    double tAttach = probeNowMs() - tAttach0;
     if (ar != kResultOk) {
         CU_LOGE("[%s] embedOpen: attached() failed (rc=%d, clip=%p host=%p)",
                 owner.c_str(), (int)ar, (void*)e->clipHwnd, (void*)e->hostHwnd);
@@ -3246,10 +3436,11 @@ static CuEmbed openBody(const std::string& owner, CuCanvas canvasHandle, CuInser
                  IsWindowVisible(e->clipHwnd) ? 1 : 0, pr.left, pr.top, pr.right - pr.left, pr.bottom - pr.top,
                  e->parkOnCard ? "card" : "canvas");
     CU_LOGI("[%s] embedOpen: handle=%p ins=%p px=%dx%d dip=%.1fx%.1f scale=%.2f canResize=%d wasOpen=%d scaleSup=%d "
-            "(getSize before attach %dx%d px%s)",
+            "(getSize before attach %dx%d px%s; perf: total=%.1fms createView=%.1fms attached=%.1fms)",
             owner.c_str(), (void*)e->handle, effect, e->plugW, e->plugH,
             info.width, info.height, scale, info.canResize, info.cubaseWindowWasOpen,
-            e->scaleSupport ? 1 : 0, (int)preW, (int)preH, parkNote);
+            e->scaleSupport ? 1 : 0, (int)preW, (int)preH, parkNote,
+            probeNowMs() - tOpen0, tCreateView, tAttach);
     return e->handle;
 }
 
@@ -3292,6 +3483,10 @@ void setBounds(CuEmbed handle, CuRect viewport, float scrollX, float scrollY)
     e->viewport = viewport;
     e->scrollX = scrollX;
     e->scrollY = scrollY;
+    if (e->canvas && e->canvas->inLayoutBatch() && !e->parked && g_cbDepth == 0) {
+        e->batchPending = true;
+        return;
+    }
     applyWindowLayout(e, /*registered=*/true);
 }
 

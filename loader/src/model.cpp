@@ -274,6 +274,7 @@ void lifeEnded(LifeDep::Kind kind, void* object, void* handle, bool destroyed)
     if (kind == LifeDep::Root) { rootEnded(object, destroyed); return; }
     CU_LOGD("model: %s %p (handle %llu) %s", kind == LifeDep::Effect ? "effect" : "channel",
             object, (unsigned long long)(uintptr_t)handle, destroyed ? "kDestroyed / ended" : "kWillDestroy / ending");
+    if (kind == LifeDep::Channel) qc::invalidateTrackCache(object);
     if (kind == LifeDep::Effect) {
         for (auto& s : g_snap.slots)
             if (s.handle == handle) s.dead = true;

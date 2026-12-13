@@ -18,6 +18,7 @@
 #include <string>
 #include "pluginterfaces/base/ipluginbase.h"
 #include "com.h"
+#include "product.h"
 
 using namespace Steinberg;
 
@@ -25,8 +26,8 @@ namespace {
 
 // {6C7E1F0A-3B8D-4F52-9E1C-CB5E0A11C0BA}
 constexpr cucu::Guid kServiceCID(0x6C7E1F0A, 0x3B8D, 0x4F52, 0x9E, 0x1C, 0xCB, 0x5E, 0x0A, 0x11, 0xC0, 0xBA);
-constexpr const char* kVendor = "Cubays";
-constexpr const char* kServiceName = "Cubays Mod Loader";
+constexpr const char* kVendor = cucu::product::kVendor;
+constexpr const char* kServiceName = cucu::product::kServiceName;
 constexpr const char* kVersion = "0.1.0";
 
 LONG g_initCount = 0;
@@ -173,7 +174,7 @@ public:
     {
         memset(info, 0, sizeof *info);
         strncpy_s(info->vendor, kVendor, _TRUNCATE);
-        strncpy_s(info->url, "https://github.com/", _TRUNCATE);
+        strncpy_s(info->url, cucu::product::kUrl, _TRUNCATE);
         strncpy_s(info->email, "", _TRUNCATE);
         // kUnicode is mandatory for non-legacy categories; non-discardable keeps us
         // loaded after the enumeration pass so hooks never point into freed code.
@@ -221,8 +222,8 @@ public:
         memcpy(info->cid, kServiceCID.t, sizeof(TUID));
         info->cardinality = 1;
         strncpy_s(info->category, "Service", _TRUNCATE);
-        wcsncpy_s((wchar_t*)info->name, 64, L"Cubays Mod Loader", _TRUNCATE);
-        wcsncpy_s((wchar_t*)info->vendor, 64, L"Cubays", _TRUNCATE);
+        wcsncpy_s((wchar_t*)info->name, 64, cucu::product::kServiceNameW, _TRUNCATE);
+        wcsncpy_s((wchar_t*)info->vendor, 64, cucu::product::kVendorW, _TRUNCATE);
         wcsncpy_s((wchar_t*)info->version, 64, L"0.1.0", _TRUNCATE);
         wcsncpy_s((wchar_t*)info->sdkVersion, 64, L"VST 3.8", _TRUNCATE);
         return kResultOk;

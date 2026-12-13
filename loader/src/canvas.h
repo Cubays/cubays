@@ -120,6 +120,9 @@ public:
     // until it calls stopHostedChecks() (zonetab.cpp keeps a zone tab's view at its zone's size). afterAttach: the
     // posted call. The next attached() starts the checks again.
     static void setHostedViewHook(void (*fn)(Canvas* c, bool afterAttach));
+    static void setLayoutBatchFlush(void (*fn)(Canvas*));
+    bool        inLayoutBatch() const { return layoutBatchDepth_ > 0; }
+    void        noteBatchChildDirty(const RECT& dirtyPx);
     // The size the host gets from getSize before it sizes the view (DIPs, both a multiple of 8: see rect_). Before
     // the canvas is handed to Cubase only.
     void setInitialSize(int w, int h);
@@ -191,6 +194,7 @@ private:
     void syncVisibility();
     void finishInitialShow();
     void flushPendingInitialShow();
+    void flushLayoutBatchNow();
 
     const CuCanvasClass& cls() const { return b_->cls; }
     std::shared_ptr<CanvasBinding> b_;
@@ -217,6 +221,27 @@ private:
     bool inPaint_ = false;         // covers only cls().paint()
     bool deferredPaint_ = false;
     bool firstPaintLogged_ = false;
+    int  layoutBatchDepth_ = 0;
+    bool batchHasDirty_ = false;
+    RECT batchDirtyRect_{};
+    int64_t attachedQpc_ = 0;
+    double lastPaintModMs_ = 0.0;
+    double lastPaintEndMs_ = 0.0;
+    struct LayoutBatchScope {
+        Canvas* c;
+        explicit LayoutBatchScope(Canvas* p) : c(p) { if (c) ++c->layoutBatchDepth_; }
+        ~LayoutBatchScope();
+        LayoutBatchScope(const LayoutBatchScope&) = delete;
+        LayoutBatchScope& operator=(const LayoutBatchScope&) = delete;
+    };
+    struct SuspendLayoutBatchScope {
+        Canvas* c;
+        int saved;
+        explicit SuspendLayoutBatchScope(Canvas* p);
+        ~SuspendLayoutBatchScope();
+        SuspendLayoutBatchScope(const SuspendLayoutBatchScope&) = delete;
+        SuspendLayoutBatchScope& operator=(const SuspendLayoutBatchScope&) = delete;
+    };
     struct Pin {
         Canvas* c;
         bool pinned;

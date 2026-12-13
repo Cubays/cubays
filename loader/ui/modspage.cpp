@@ -522,7 +522,7 @@ skinui::Page build(const std::vector<Mod>& mods)
 
     // Overview + actions
     std::string info = std::string("Cubase ") + (host()->hostVersion ? host()->hostVersion : "?") + "  ·  " +
-                       (api()->internalsReady() ? tr("内部接口正常", "internals OK") : tr("部分内部接口缺失", "some internals missing"));
+                       (api()->internalsReady() ? tr("核心接口正常", "core internals OK") : tr("部分核心接口缺失", "core internals missing"));
     p.section(tr("概览", "Overview"))
      .label(info)
      .note(tr("热重载已开启：重新编译或替换 Mod 的文件，它会自动重新加载。",

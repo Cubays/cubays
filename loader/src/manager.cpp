@@ -2,23 +2,17 @@
 #include <commdlg.h>
 #include <shellapi.h>
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstring>
-#include <fstream>
-#include <map>
-#include <set>
-#include <sstream>
 #include <string>
 #include <vector>
-#include "miniz.h"
 #include "canvas.h"
 #include "cubase.h"
 #include "hooks.h"
 #include "i18n.h"
-#include "json.h"
 #include "log.h"
 #include "manager.h"
+#include "manager_zip.h"
 #include "mods.h"
 #include "modsettings.h"
 #include "notice.h"
@@ -107,7 +101,7 @@ void paint(void*, CuCanvas c)
     k->fillRect({ 0, 0, w, kHeader }, style::color(CU_COL_PANEL_HEADER), 0);
     k->icon({ kPad, 0, 22, kHeader }, style::iconGlyph("pluginIcon"), style::color(CU_COL_ACCENT), 16);
     k->text({ kPad + 26, 0, 200, kHeader }, "Cubays Mods", CU_FONT_TITLE, style::color(CU_COL_TEXT), CU_ALIGN_LEFT);
-    std::string info = "Cubase " + hooks::host().version + (cb::ready() ? "  ·  internals OK" : "  ·  internals missing: " + cb::missing());
+    std::string info = "Cubase " + hooks::host().version + (cb::ready() ? "  ·  core internals OK" : "  ·  core internals missing: " + cb::missing());
     k->text({ kPad + 170, 0, std::max(0.f, w - 560), kHeader }, info.c_str(), CU_FONT_SMALL,
             cb::ready() ? style::color(CU_COL_TEXT_DIM) : style::color(CU_COL_WARNING), CU_ALIGN_LEFT);
 
@@ -207,21 +201,76 @@ int rowAt(const View& v, CuPoint p)
     return (r >= 0 && r < (int)v.rows.size()) ? r : -1;
 }
 
+bool modLoaded(const std::string& id)
+{
+    for (auto& m : mods()) if (m.id == id && m.module) return true;
+    return false;
+}
+
+HWND processOwnerWindow()
+{
+    DWORD selfPid = GetCurrentProcessId();
+    for (HWND w : { GetActiveWindow(), GetForegroundWindow() }) {
+        if (!w || !IsWindow(w)) continue;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(w, &pid);
+        if (pid == selfPid) return w;
+    }
+    return nullptr;
+}
+
+bool g_installing = false;
+
 void doInstall()
 {
-    wchar_t file[MAX_PATH]{};
+    if (g_installing) {
+        CU_LOGI("install: dialog already open - ignoring nested click");
+        return;
+    }
+    struct Guard { ~Guard() { g_installing = false; } } guard;
+    g_installing = true;
+
+    wchar_t file[4096]{};
     OPENFILENAMEW ofn{ sizeof ofn };
+    ofn.hwndOwner = processOwnerWindow();
     ofn.lpstrFilter = L"Cubays mod (*.zip)\0*.zip\0";
     ofn.lpstrFile = file;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    ofn.nMaxFile = (DWORD)(sizeof(file) / sizeof(file[0]));
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (!GetOpenFileNameW(&ofn)) return;
-    std::string id;
-    std::string err = installZip(file, &id);
-    if (err.empty()) {
-        g_message = "Installed " + id + ". It loads in a moment.";
-        setModEnabled(id, true);         // an explicit install means "on"; the watcher loads it
-    } else g_message = "Install failed: " + err;
+
+    InstallZipOptions opts;
+    opts.isModLoaded = &modLoaded;
+    InstallZipResult res = installZipTo(file, modsDir(), opts);
+    bool existingNeedsRestart = false;
+    if (res.error.empty()) {
+        if (const ModInfo* m = findMod(res.id))
+            existingNeedsRestart = m->module && (!m->hotReload || m->usesHooks || m->usesPatches);
+        if (res.staged) CU_LOGI("install %s: staged, applied at next start", res.id.c_str());
+        CU_LOGI("install %s: ok", narrow(file).c_str());
+        setModEnabled(res.id, true);         // an explicit install means "on"; the watcher loads it
+    } else {
+        if (res.error.find("rollback failed") != std::string::npos)
+            CU_LOGE("install %s: %s", narrow(file).c_str(), res.error.c_str());
+        else
+            CU_LOGI("install %s: %s", narrow(file).c_str(), res.error.c_str());
+    }
+
+    bool zh = strcmp(i18n::uiLanguage(), "zh") == 0;
+    InstallFeedback fb = formatInstallFeedback(res, existingNeedsRestart, zh);
+    g_message = fb.canvasMessage;
+    invalidateAll();
+    settings::syncPage();
+
+    int choice = cb::alertChoose(widen(fb.dialogText).c_str(),
+                                 widen(fb.primaryButton).c_str(),
+                                 widen(fb.secondaryButton).c_str());
+    if (choice == 2) {
+        if (fb.openLogOnSecondary)
+            ShellExecuteW(nullptr, L"open", (dataDir() + L"\\cubays.log").c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        else
+            ShellExecuteW(nullptr, L"open", modsDir().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
 }
 
 void mouse(void*, CuCanvas c, const CuMouseEvent* e)
@@ -285,188 +334,34 @@ void mouse(void*, CuCanvas c, const CuMouseEvent* e)
 
 CuCanvasClass g_cls{ nullptr, paint, resized, mouse, nullptr, nullptr, nullptr, destroyed, created, nullptr };
 
-// ---------------------------------------------------------------- zip install
-bool reservedName(std::string s)
-{
-    for (auto& ch : s) ch = (char)std::toupper((unsigned char)ch);
-    s = s.substr(0, s.find('.'));
-    static const char* r[] = { "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
-                               "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9" };
-    for (auto* x : r) if (s == x) return true;
-    return false;
-}
-
-bool validId(const std::string& id)
-{
-    if (reservedModId(id)) return false;
-    if (id.empty() || id.size() > 64 || id == "." || id == ".." || id.back() == '.') return false;
-    if (!std::isalnum((unsigned char)id[0])) return false;
-    for (char ch : id) if (!std::isalnum((unsigned char)ch) && ch != '-' && ch != '_' && ch != '.') return false;
-    return !reservedName(id);
-}
-
-bool validSegment(const std::string& s)
-{
-    if (s.empty() || s == "." || s == ".." || s.back() == '.' || s.back() == ' ') return false;
-    for (unsigned char ch : s) if (ch < 32 || ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|') return false;
-    return !reservedName(s);
-}
-
-bool removeTree(const std::wstring& dir)
-{
-    std::wstring from = dir + L'\0' + L'\0';
-    SHFILEOPSTRUCTW op{};
-    op.wFunc = FO_DELETE;
-    op.pFrom = from.c_str();
-    op.fFlags = FOF_NO_UI;
-    return SHFileOperationW(&op) == 0;
-}
-
-bool modLoaded(const std::string& id)
-{
-    for (auto& m : mods()) if (m.id == id && m.module) return true;
-    return false;
-}
-
-// staging -> live folder; old folder goes to .trash first so a failure can roll back
-bool swapIn(const std::wstring& staged, const std::wstring& live)
-{
-    std::wstring trash = modsDir() + L"\\.trash";
-    CreateDirectoryW(trash.c_str(), nullptr);
-    std::wstring old = trash + L"\\" + live.substr(live.find_last_of(L'\\') + 1) + L"-" + std::to_wstring(GetTickCount64());
-    bool hadOld = GetFileAttributesW(live.c_str()) != INVALID_FILE_ATTRIBUTES;
-    if (hadOld && !MoveFileExW(live.c_str(), old.c_str(), 0)) return false;
-    if (!MoveFileExW(staged.c_str(), live.c_str(), 0)) {
-        if (hadOld) MoveFileExW(old.c_str(), live.c_str(), 0);
-        return false;
-    }
-    if (hadOld) removeTree(old);
-    return true;
-}
-
 } // namespace
-
-bool reservedModId(const std::string& id)
-{
-    std::string s = id;
-    for (auto& ch : s) ch = (char)std::tolower((unsigned char)ch);
-    // the product id and everything under it ("<id>.ui", ...) belong to the loader
-    std::string p = product::kId;
-    return s == p || s.rfind(p + ".", 0) == 0;
-}
 
 void refresh() { invalidateAll(); settings::syncPage(); }
 
-void installFromDialog() { doInstall(); invalidateAll(); settings::syncPage(); }
+void installFromDialog() { doInstall(); }
 
 const CuCanvasClass* canvasClass() { return &g_cls; }
 
 std::string installZip(const std::wstring& zipPath, std::string* outId)
 {
-    std::ifstream f(zipPath, std::ios::binary);
-    if (!f) return "cannot open file";
-    std::string data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    mz_zip_archive z{};
-    if (!mz_zip_reader_init_mem(&z, data.data(), data.size(), 0)) return "not a zip file";
-    std::string err, top;
-    mz_uint n = mz_zip_reader_get_num_files(&z);
-
-    // one top folder named like mod.json "id"; every path segment must be safe
-    for (mz_uint i = 0; i < n && err.empty(); ++i) {
-        char name[1024];
-        mz_zip_reader_get_filename(&z, i, name, sizeof name);
-        std::string s = name;
-        std::replace(s.begin(), s.end(), '\\', '/');
-        if (s.empty() || s[0] == '/') { err = "absolute path in zip"; break; }
-        if (s.find('/') == std::string::npos) { err = "files must be inside one top folder"; break; }
-        std::string first = s.substr(0, s.find('/'));
-        if (top.empty()) top = first;
-        else if (top != first) { err = "zip has more than one top folder"; break; }
-        std::string rest = s.substr(first.size() + 1);
-        if (!rest.empty() && rest.back() == '/') rest.pop_back();
-        for (size_t p = 0; !rest.empty() && p <= rest.size();) {
-            size_t e = rest.find('/', p);
-            if (e == std::string::npos) e = rest.size();
-            if (!validSegment(rest.substr(p, e - p))) { err = "unsafe path in zip: " + s; break; }
-            p = e + 1;
-        }
+    InstallZipOptions opts;
+    opts.isModLoaded = &modLoaded;
+    InstallZipResult res = installZipTo(zipPath, modsDir(), opts);
+    if (res.error.empty()) {
+        if (res.staged) CU_LOGI("install %s: staged, applied at next start", res.id.c_str());
+        if (outId) *outId = res.id;
     }
-    if (err.empty() && top.empty()) err = "empty zip";
-    if (err.empty() && !validId(top)) err = "invalid mod id '" + top + "' (use letters, digits, - _ .)";
-    if (err.empty()) {
-        size_t len = 0;
-        void* p = mz_zip_reader_extract_file_to_heap(&z, (top + "/mod.json").c_str(), &len, 0);
-        if (!p) err = "no " + top + "/mod.json";
-        else {
-            json::Value v; std::string je;
-            if (!json::parse(std::string((char*)p, len), v, je)) err = "mod.json: " + je;
-            else if (v["id"].str() != top) err = "mod.json id '" + v["id"].str() + "' does not match folder '" + top + "'";
-            mz_free(p);
-        }
-    }
-
-    std::wstring stagingRoot = modsDir() + L"\\.staging";
-    std::wstring staged = stagingRoot + L"\\" + widen(top);
-    if (err.empty()) {
-        CreateDirectoryW(stagingRoot.c_str(), nullptr);
-        removeTree(staged);
-        if (!CreateDirectoryW(staged.c_str(), nullptr)) err = "cannot create staging folder";
-    }
-    for (mz_uint i = 0; i < n && err.empty(); ++i) {
-        mz_zip_archive_file_stat st;
-        if (!mz_zip_reader_file_stat(&z, i, &st)) { err = "corrupt entry"; break; }
-        std::string rel = st.m_filename;
-        std::replace(rel.begin(), rel.end(), '\\', '/');
-        rel = rel.substr(top.size() + 1);
-        if (rel.empty()) continue;
-        std::wstring dst = staged + L"\\" + widen(rel);
-        std::replace(dst.begin(), dst.end(), L'/', L'\\');
-        if (!dst.empty() && dst.back() == L'\\') dst.pop_back();
-        // must stay under the staging folder
-        wchar_t full[MAX_PATH * 2];
-        if (!GetFullPathNameW(dst.c_str(), MAX_PATH * 2, full, nullptr) ||
-            std::wstring(full).rfind(staged + L"\\", 0) != 0) { err = "unsafe path in zip: " + rel; break; }
-        for (size_t p = staged.size(); (p = dst.find(L'\\', p + 1)) != std::wstring::npos;)
-            CreateDirectoryW(dst.substr(0, p).c_str(), nullptr);
-        if (mz_zip_reader_is_file_a_directory(&z, i)) { CreateDirectoryW(dst.c_str(), nullptr); continue; }
-        size_t len = 0;
-        void* p = mz_zip_reader_extract_to_heap(&z, i, &len, 0);
-        if (!p) { err = "extract failed: " + rel; break; }
-        std::ofstream o(dst, std::ios::binary | std::ios::trunc);
-        o.write((const char*)p, len);
-        mz_free(p);
-        if (!o) err = "write failed: " + rel;
-    }
-    mz_zip_reader_end(&z);
-
-    if (err.empty()) {
-        std::wstring live = modsDir() + L"\\" + widen(top);
-        // Mod DLLs run from shadow copies, so the folder is free to swap; the
-        // watcher sees the new files and (re)loads the mod.
-        if (!swapIn(staged, live)) {
-            if (modLoaded(top)) CU_LOGI("install %s: staged, applied at next start", top.c_str());
-            else err = "could not replace the existing mod folder";
-        }
-    } else removeTree(staged);
-
-    if (err.empty() && outId) *outId = top;
-    CU_LOGI("install %s: %s", narrow(zipPath).c_str(), err.empty() ? "ok" : err.c_str());
-    return err;
+    CU_LOGI("install %s: %s", narrow(zipPath).c_str(), res.error.empty() ? "ok" : res.error.c_str());
+    return res.error;
 }
 
 void applyStagedInstalls()
 {
-    std::wstring stagingRoot = modsDir() + L"\\.staging";
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW((stagingRoot + L"\\*").c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return;
-    do {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
-        std::wstring id = fd.cFileName;
-        bool ok = swapIn(stagingRoot + L"\\" + id, modsDir() + L"\\" + id);
-        CU_LOGI("staged update %s: %s", narrow(id).c_str(), ok ? "applied" : "FAILED (kept staged)");
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
+    applyStagedInstallsIn(modsDir(), [](const std::string& id, bool ok, const std::string& detail) {
+        if (ok) CU_LOGI("staged update %s: applied", id.c_str());
+        else if (!detail.empty()) CU_LOGE("staged update %s: FAILED - %s", id.c_str(), detail.c_str());
+        else CU_LOGI("staged update %s: FAILED (kept staged)", id.c_str());
+    });
 }
 
 void registerTab()

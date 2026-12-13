@@ -51,6 +51,7 @@ void (*g_onCanvasHidden)(Canvas*, bool) = nullptr;
 void (*g_onCanvasDpiChanged)(Canvas*, float, float) = nullptr;
 Canvas::ChildViewHooks g_childHooks{};
 void (*g_hostedHook)(Canvas*, bool) = nullptr;
+void (*g_layoutBatchFlush)(Canvas*) = nullptr;
 bool g_suppressPrintClient = false;
 
 void initFactories()
@@ -261,6 +262,7 @@ tresult PLUGIN_API Canvas::attached(void* parent, FIDString type)
     scale_ = dpi ? dpi / 96.f : 1.f;
     RECT rc; GetClientRect(hwnd_, &rc);
     w_ = rc.right / scale_; h_ = rc.bottom / scale_;
+    { LARGE_INTEGER q{}; QueryPerformanceCounter(&q); attachedQpc_ = q.QuadPart; }
     SetTimer(hwnd_, kTimerId, 33, nullptr);
     ticks_ = 0;
     zoneCheck_ = {};
@@ -311,6 +313,7 @@ bool Canvas::attachChild(HWND parent, CuRect r)
     scale_ = dpi ? dpi / 96.f : scale_;
     RECT rc; GetClientRect(hwnd_, &rc);
     w_ = rc.right / scale_; h_ = rc.bottom / scale_;
+    { LARGE_INTEGER q{}; QueryPerformanceCounter(&q); attachedQpc_ = q.QuadPart; }
     SetTimer(hwnd_, kTimerId, 33, nullptr);
     {
         HWND top = GetAncestor(parent, GA_ROOT);
@@ -349,6 +352,7 @@ bool Canvas::attachWindow(HWND parent)
     scale_ = dpi ? dpi / 96.f : scale_;
     RECT rc; GetClientRect(hwnd_, &rc);
     w_ = rc.right / scale_; h_ = rc.bottom / scale_;
+    { LARGE_INTEGER q{}; QueryPerformanceCounter(&q); attachedQpc_ = q.QuadPart; }
     SetTimer(hwnd_, kTimerId, 33, nullptr);
     CU_LOGI("[%s] canvas attached (window): %dx%d scale %.2f", b_->owner.c_str(), (int)rc.right, (int)rc.bottom, scale_);
     if (cls().resized) callMod(b_->codeOwner(), "canvas resized", [&] { cls().resized(cls().user, (CuCanvas)this, w_, h_); });
@@ -618,6 +622,58 @@ void Canvas::setHostedViewHook(void (*fn)(Canvas*, bool))
     g_hostedHook = fn;
 }
 
+void Canvas::setLayoutBatchFlush(void (*fn)(Canvas*))
+{
+    g_layoutBatchFlush = fn;
+}
+
+void Canvas::noteBatchChildDirty(const RECT& dirtyPx)
+{
+    if (dirtyPx.right <= dirtyPx.left || dirtyPx.bottom <= dirtyPx.top) return;
+    if (!batchHasDirty_) {
+        batchDirtyRect_ = dirtyPx;
+        batchHasDirty_ = true;
+    } else {
+        UnionRect(&batchDirtyRect_, &batchDirtyRect_, &dirtyPx);
+    }
+}
+
+void Canvas::flushLayoutBatchNow()
+{
+    if (g_layoutBatchFlush && Canvas::isAlive(this) && hwnd_) g_layoutBatchFlush(this);
+    if (Canvas::isAlive(this) && batchHasDirty_) {
+        RECT dirty = batchDirtyRect_;
+        batchHasDirty_ = false;
+        batchDirtyRect_ = {};
+        if (hwnd_ && IsWindow(hwnd_)) {
+            InvalidateRect(hwnd_, &dirty, FALSE);
+            if (!drawing_ && !inPaint_) UpdateWindow(hwnd_);
+            else deferredPaint_ = true;
+        }
+    }
+}
+
+Canvas::LayoutBatchScope::~LayoutBatchScope()
+{
+    if (!c || c->layoutBatchDepth_ <= 0) return;
+    if (--c->layoutBatchDepth_ != 0) return;
+    c->flushLayoutBatchNow();
+}
+
+Canvas::SuspendLayoutBatchScope::SuspendLayoutBatchScope(Canvas* p)
+    : c(p), saved(p ? p->layoutBatchDepth_ : 0)
+{
+    if (c && saved > 0) {
+        c->layoutBatchDepth_ = 0;
+        c->flushLayoutBatchNow();
+    }
+}
+
+Canvas::SuspendLayoutBatchScope::~SuspendLayoutBatchScope()
+{
+    if (c && saved > 0 && Canvas::isAlive(c)) c->layoutBatchDepth_ += saved;
+}
+
 void Canvas::setInitialSize(int w, int h)
 {
     if (hwnd_ || frame_) return;
@@ -644,6 +700,7 @@ bool Canvas::attachPopup(HWND owner, RECT s, std::function<void()> onClose, bool
     scale_ = dpi ? dpi / 96.f : 1.f;
     RECT rc; GetClientRect(hwnd_, &rc);
     w_ = rc.right / scale_; h_ = rc.bottom / scale_;
+    { LARGE_INTEGER q{}; QueryPerformanceCounter(&q); attachedQpc_ = q.QuadPart; }
     SetTimer(hwnd_, kTimerId, 33, nullptr);
     if (cls().resized) callMod(b_->codeOwner(), "canvas resized", [&] { cls().resized(cls().user, (CuCanvas)this, w_, h_); });
     if (passive) { ShowWindow(hwnd_, SW_SHOWNOACTIVATE); return true; }
@@ -824,6 +881,7 @@ LRESULT Canvas::handle(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_ERASEBKGND: return 1;
     case WM_SIZE: {
+        LayoutBatchScope batch(this);
         w_ = LOWORD(lp) / scale_; h_ = HIWORD(lp) / scale_;
         if (hwndRt_) hwndRt_->Resize(D2D1::SizeU(LOWORD(lp), HIWORD(lp)));
         if (cls().resized) callMod(b_->codeOwner(), "canvas resized", [&] { cls().resized(cls().user, (CuCanvas)this, w_, h_); });
@@ -843,6 +901,7 @@ LRESULT Canvas::handle(UINT msg, WPARAM wp, LPARAM lp)
         }
         break;
     case WM_DPICHANGED_AFTERPARENT: {
+        LayoutBatchScope batch(this);
         float oldScale = scale_;
         UINT dpi = GetDpiForWindow(h);
         scale_ = dpi ? dpi / 96.f : 1.f;
@@ -857,6 +916,9 @@ LRESULT Canvas::handle(UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_TIMER:
         if (wp == kTimerId) {
+            // Nested modal loop (e.g. popup menu / dialog entered inside a batched message): flush and
+            // suspend batching for this timer tick so embeds and canvas never freeze while it is open.
+            SuspendLayoutBatchScope suspendBatch(this);
             flushPendingInitialShow();
             ++ticks_;
             if (auto hook = b_->hostedCheck ? b_->hostedCheck : g_hostedHook; hwnd_ && frame_ && hostedChecks_ && hook) hook(this, false);
@@ -865,13 +927,15 @@ LRESULT Canvas::handle(UINT msg, WPARAM wp, LPARAM lp)
             if (hwnd_ && cls().timer) callMod(b_->codeOwner(), "canvas timer", [&] { cls().timer(cls().user, (CuCanvas)this); });
         }
         return 0;
-    case WM_MOUSEMOVE:
+    case WM_MOUSEMOVE: {
+        LayoutBatchScope batch(this);
         if (!tracking_) {
             TRACKMOUSEEVENT t{ sizeof t, TME_LEAVE, h, 0 };
             tracking_ = TrackMouseEvent(&t) != FALSE;
         }
         mouse(CU_MOUSE_MOVE, lp, wp, 0);
         return 0;
+    }
     case WM_MOUSELEAVE: tracking_ = false; tooltip::clearForCanvas(this); mouse(CU_MOUSE_LEAVE, lp, wp, 0); return 0;
     case WM_MOUSEACTIVATE: if (passive_) return MA_NOACTIVATE; break;
     case WM_LBUTTONDOWN: tooltip::dismiss(this); if (!passive_) SetFocus(h); mouse(CU_MOUSE_DOWN, lp, wp, CU_BUTTON_LEFT); return 0;
@@ -888,6 +952,7 @@ LRESULT Canvas::handle(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_MOUSEWHEEL:
     case WM_MOUSEHWHEEL: {
+        LayoutBatchScope batch(this);
         tooltip::dismiss(this);
         POINT p{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
         ScreenToClient(h, &p);
@@ -988,7 +1053,8 @@ void Canvas::ensureTarget()
     UINT dpi = GetDpiForWindow(hwnd_);
     auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), (float)dpi, (float)dpi);
-    auto hprops = D2D1::HwndRenderTargetProperties(hwnd_, D2D1::SizeU(rc.right, rc.bottom), D2D1_PRESENT_OPTIONS_NONE);
+    // DWM composites HWND targets with VSync already; IMMEDIATE avoids blocking EndDraw() on the vblank while scrolling/dragging.
+    auto hprops = D2D1::HwndRenderTargetProperties(hwnd_, D2D1::SizeU(rc.right, rc.bottom), D2D1_PRESENT_OPTIONS_IMMEDIATELY);
     if (FAILED(g_d2d->CreateHwndRenderTarget(props, hprops, &hwndRt_))) { hwndRt_ = nullptr; return; }
     hwndRt_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     if (FAILED(hwndRt_->CreateSolidColorBrush(D2D1::ColorF(0), &hwndBrush_))) {
@@ -1019,6 +1085,9 @@ HRESULT Canvas::drawFrame()
     clipDepth_ = 0;
     t->SetTransform(D2D1::Matrix3x2F::Identity());
     t->Clear(col(style::color(CU_COL_BACKGROUND)));
+    LARGE_INTEGER fq{}, t0{}, t1{}, t2{};
+    QueryPerformanceFrequency(&fq);
+    QueryPerformanceCounter(&t0);
     inPaint_ = true;
     if (cls().paint) callMod(b_->codeOwner(), "canvas paint", [&] { cls().paint(cls().user, (CuCanvas)this); });   // a fault: its clips are popped below
     while (clipDepth_ > 0) {
@@ -1027,7 +1096,11 @@ HRESULT Canvas::drawFrame()
     }
     inPaint_ = false;
     tooltip::paintVirtualOverlay(this, t, brush_, g_dw);
+    QueryPerformanceCounter(&t1);
     HRESULT hr = t->EndDraw();
+    QueryPerformanceCounter(&t2);
+    lastPaintModMs_ = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)fq.QuadPart;
+    lastPaintEndMs_ = (double)(t2.QuadPart - t1.QuadPart) * 1000.0 / (double)fq.QuadPart;
     t->Release();
     return hr;
 }
@@ -1044,17 +1117,29 @@ void Canvas::paint()
         EndPaint(h, &ps);
         return;
     }
+    LARGE_INTEGER fq{}, p0{}, p1{}, p2{};
+    QueryPerformanceFrequency(&fq);
+    QueryPerformanceCounter(&p0);
     ensureTarget();
+    QueryPerformanceCounter(&p1);
     if (rt_) {
         drawing_ = true;
         rt_->BeginDraw();
         HRESULT hr = drawFrame();
         drawing_ = false;
+        QueryPerformanceCounter(&p2);
+        double targetMs = (double)(p1.QuadPart - p0.QuadPart) * 1000.0 / (double)fq.QuadPart;
+        double drawMs = (double)(p2.QuadPart - p1.QuadPart) * 1000.0 / (double)fq.QuadPart;
         if (!firstPaintLogged_ && hwnd_) {
             firstPaintLogged_ = true;
             RECT rc; GetClientRect(hwnd_, &rc);
-            CU_LOGI("[%s] canvas first paint %ldx%ld visible=%d hr=%08lx", b_->owner.c_str(), rc.right, rc.bottom,
-                    IsWindowVisible(hwnd_) ? 1 : 0, (unsigned long)hr);
+            double sinceAttach = attachedQpc_ ? (double)(p2.QuadPart - attachedQpc_) * 1000.0 / (double)fq.QuadPart : -1.0;
+            CU_LOGI("[%s] canvas first paint %ldx%ld visible=%d hr=%08lx (target=%.1fms mod=%.1fms endDraw=%.1fms total=%.1fms sinceAttach=%.1fms)",
+                    b_->owner.c_str(), rc.right, rc.bottom, IsWindowVisible(hwnd_) ? 1 : 0, (unsigned long)hr,
+                    targetMs, lastPaintModMs_, lastPaintEndMs_, targetMs + drawMs, sinceAttach);
+        } else if (targetMs + drawMs >= 8.0) {
+            CU_LOGD("[%s] perf canvas paint: total=%.1fms (target=%.1fms mod=%.1fms endDraw=%.1fms)",
+                    b_->owner.c_str(), targetMs + drawMs, targetMs, lastPaintModMs_, lastPaintEndMs_);
         }
         if (hr == D2DERR_RECREATE_TARGET) {
             releaseTarget();

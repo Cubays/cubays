@@ -4,7 +4,7 @@ A mod loader for Steinberg Cubase 16. One small component lives inside the Cubas
 files you drop in, and Cubase loads them at start. Mods can add tabs to the Lower, Right and Left Zones, sections to the
 Inspector, key commands, settings pages and more, all drawn in Cubase's own colours and icons.
 
-**Cubays 0.16.0**, mod API version 4. Tested with Cubase Pro 16.0.5.174.
+**Cubays 0.16.3**, mod API version 4. Tested with Cubase Pro 16.0.5.174.
 
 > Not affiliated with Steinberg. A licensed Cubase is required; Cubays never touches Cubase's licensing. Forks or mods
 > that crack, bypass or tamper with Cubase's licensing are not accepted here.
@@ -22,7 +22,7 @@ Inspector, key commands, settings pages and more, all drawn in Cubase's own colo
 
 ## Install
 
-1. Download `Cubays-Setup-0.16.0.exe` from the [Releases](https://github.com/Cubays/cubays/releases) page.
+1. Download `Cubays-Setup-0.16.3.exe` from the [Releases](https://github.com/Cubays/cubays/releases) page.
 2. Close Cubase and run it. It needs administrator rights because the component goes into
    `C:\Program Files\Common Files\Steinberg\Shared Components`. The wizard shows the licence, looks for your Cubase 16 folder (and checks the
    version) and installs; there are no other choices.
@@ -99,7 +99,7 @@ To make the setup program from `dist\`, install [Inno Setup 6](https://jrsoftwar
 powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1
 ```
 
-which writes `installer\out\Cubays-Setup-0.16.0.exe`. See `installer\cubays.iss` for the setup's switches.
+which writes `installer\out\Cubays-Setup-0.16.3.exe`. See `installer\cubays.iss` for the setup's switches.
 
 Layout: `loader\stub` (the component), `loader\src` (the core: symbol table, hooks, zones, canvas, mod host),
 `loader\ui` (the Settings > Mods page), `sdk` (the mod SDK header), `cmake\CubaysMod.cmake` (shared build rule of
@@ -116,4 +116,4 @@ Cubays is a non-profit open-source project.
 - MinHook and miniz in `third_party/`, and the VST 3 interface headers the build downloads, keep their own licences,
   listed in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) and installed with the binaries.
 
-Changes: [CHANGELOG.md](CHANGELOG.md) ([简体中文](CHANGELOG.zh-CN.md)).
+Changes: [CHANGELOG.md](CHANGELOG.md) ([简体中文](CHANGELOG.zh-CN.md)). Roadmap: [ROADMAP.md](ROADMAP.md) ([简体中文](ROADMAP.zh-CN.md)).
