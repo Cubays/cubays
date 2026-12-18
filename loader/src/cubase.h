@@ -2,6 +2,7 @@
 // Typed access to Cubase internals (resolved through symbols.cpp).
 // All calls: UI thread only.
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -43,6 +44,22 @@ void* zoneRegistry();          // IZoneComponentsProviderRegistry*
 // parent syncs every child node into the parent's tab model, and a bare node shows as an "error: zone-tab..." tab.
 // 1 marked, 2 the node is a registered entry (left alone), 0 no such node, -1 layout.
 int   zoneNodeNoTab(const char* path);
+// The PlugZoneComponentCreator Cubase made for the registered zone path `path` puts its IViewListener on every view the
+// path's provider returned (the zone wrapper around an IPlugView, else the view itself) and only its viewRemoved takes it
+// off, which unregisterProvider never runs: the creator is freed first, then the zone drops those views and calls the freed
+// listener. zoneDetachCreator takes it off the views the creator still lists (its PlugZoneObserverInfo entries) that
+// `alive(view, out)` vouches for, `out` being what the provider's createView returned for it. An entry is never touched
+// unless vouched for: it can outlive its view (~UView tells the creator nothing) and holds no reference on it. Call it
+// before unregisterProvider. layout false: no creator for the path, or its layout does not check out (RTTI per object;
+// logged); nothing was touched. skipped: not vouched for. failed: the removal faulted or the symbol is missing (logged).
+struct ZoneDetach {
+    bool layout = false;
+    int observed = 0, detached = 0, skipped = 0, failed = 0;
+};
+ZoneDetach zoneDetachCreator(const char* path, const std::function<bool(void* view, void* out)>& alive);
+// Whether `view` is an ancestor (at most maxHops parents up) of the UPlugView that hosts the canvas (its IPlugView and
+// frame): a view above an attached canvas is alive. False for a canvas that is not attached (no UPlugView to climb from).
+bool  viewAboveCanvas(void* view, void* canvasIPlugView, void* canvasFrame, int maxHops);
 // Takes the item `focusId` out of the Left Zone's tab model (project:leftzone) without telling its views: the item a
 // sync made for a bare node outlives the node, and the next tab bar build would show it as "error: zone-tab...".
 // Call before the registry change that rebuilds the tab bar. Items removed, -1 unavailable.
@@ -116,7 +133,7 @@ bool  effectEditorShown(void* effect);          // the slot's "edit" value (Cuba
 bool  effectHasEditorWindow(void* effect);      // live UWindow on desktop (visible or hidden)
 bool  effectCloseEditor(void* effect);          // closes Cubase's floating window (visible or hidden) without flash
 void  effectShowEditor(void* effect, bool show);
-std::string effectName(void* effect);
+std::string effectName(void* effect, void* slot = nullptr);
 
 // The device node (the VSTChannel) an MTrack holds, nullptr for a track that is switched off (Disable Track). A plain
 // read of the field Cubase's getDeviceNode returns (MTrack + 0xC8), no call: the track may already be gone (the model
@@ -171,6 +188,12 @@ bool  removeDependentSafe(void* idependent);
 // entries removed, or -1 when nothing was done (not verified by dependentsDetachable(), or Cubase faulted); logs the
 // count at debug level. Entries another thread queues or flushes meanwhile skew the count.
 int   cancelDeferredUpdates(void* fobject);
+// Runs the view updates Cubase has queued by deferUpdate() now (IUpdateManager::triggerDeferredUpdates(null), what its own idle
+// does): a value set from here reaches the views that bind it only then, and the layout that follows from it (the rows that open,
+// the range of a scroll view) is not there until then. UI thread, outside an update dispatch. False when it was not done: the
+// build is not trusted, or the one-time probe on a throwaway FObject (an entry queued for it is dispatched to its dependent
+// exactly once) did not pass, or Cubase faulted.
+bool  flushDeferredUpdates();
 // removeDependentSafe(), then drops the caller's reference; a dependent that may still be called is kept alive.
 template <class D> void dropDependent(D* d) { if (removeDependentSafe(d)) d->release(); }
 // Detaches `idependent` from `fobject`, an object that is alive right now (a listener that has not been told that
@@ -365,6 +388,7 @@ void* controllerAddString(void* ctrl, int tag, const char* name);  // Binding::S
 void* controllerAddInt(void* ctrl, int tag, const char* name, int min, int max);   // Binding::IntValue* (value-box, radio-group)
 void* controllerAddInt(void* ctrl, int tag, const char* name,
                        int32_t minVal, int32_t maxVal, int32_t defVal);  // Binding::IntDefValue* (value-box, wheel-box)
+void* controllerAddScroll(void* ctrl, int tag, const char* name);  // UScrollValue* (a scroll view's vertical-value: pixels from the top)
 std::string valueGetString(void* stringValue);                     // UTF-8
 bool  valueSetString(void* stringValue, const std::string& utf8);  // Binding::StringValue::setString (views + onValue follow)
 std::string valueToString(void* value);                            // via IValue::toString (UTF-8)

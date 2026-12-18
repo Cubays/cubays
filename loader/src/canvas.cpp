@@ -8,9 +8,11 @@
 #include "canvas.h"
 #include "cubase.h"
 #include "log.h"
+#include "mods.h"
 #include "product.h"
 #include "runtime.h"
 #include "style.h"
+#include "textinput.h"
 #include "tooltip.h"
 #include "watchdog.h"
 #include "pluginterfaces/base/keycodes.h"
@@ -42,6 +44,7 @@ constexpr UINT kMsgClosePopup = WM_APP + 0x31;
 constexpr UINT kMsgHostedCheck = WM_APP + 0x32;
 
 ID2D1Factory* g_d2d = nullptr;
+ID2D1StrokeStyle* g_roundStroke = nullptr;
 IDWriteFactory5* g_dw = nullptr;
 IDWriteFontCollection1* g_iconCollection = nullptr;
 std::wstring g_iconFamily;
@@ -60,6 +63,8 @@ void initFactories()
         D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &g_d2d);
         DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5), (IUnknown**)&g_dw);
         if (!g_d2d || !g_dw) { CU_LOGE("canvas: Direct2D/DirectWrite unavailable"); return; }
+        g_d2d->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND),
+                                 nullptr, 0, &g_roundStroke);
         tooltip::setFactories(g_d2d, g_dw);
         // Settings > Appearance changed: every canvas (host tab, sub-tabs, popups) repaints with the new roles.
         style::onRolesChanged([] { for (auto* c : g_all) c->invalidate(); });
@@ -155,6 +160,42 @@ int buttonsFromWParam(WPARAM wp)
            ((wp & MK_MBUTTON) ? CU_BUTTON_MIDDLE : 0);
 }
 
+void disarmAndDestroyFaultedChildren(HWND canvasHwnd, const std::string& owner, HMODULE faultImg)
+{
+    if (!canvasHwnd || !IsWindow(canvasHwnd) || !faultImg) return;
+    struct Ctx { HMODULE img; std::vector<HWND> hits; } ctx{ faultImg, {} };
+    EnumChildWindows(canvasHwnd, [](HWND ch, LPARAM lp) -> BOOL {
+        auto* c = reinterpret_cast<Ctx*>(lp);
+        LONG_PTR proc = IsWindowUnicode(ch) ? GetWindowLongPtrW(ch, GWLP_WNDPROC) : GetWindowLongPtrA(ch, GWLP_WNDPROC);
+        PVOID base = nullptr;
+        if (proc && static_cast<HMODULE>(RtlPcToFileHeader(reinterpret_cast<PVOID>(proc), &base)) == c->img)
+            c->hits.push_back(ch);
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&ctx));
+    if (ctx.hits.empty()) return;
+    HWND focused = GetFocus();
+    HWND root = GetAncestor(canvasHwnd, GA_ROOT);
+    bool moveFocus = false;
+    for (HWND ch : ctx.hits) {
+        if (!IsWindow(ch)) continue;
+        if (focused && (focused == ch || IsChild(ch, focused))) moveFocus = true;
+        bool wide = IsWindowUnicode(ch) != FALSE;
+        LONG_PTR clsProc = wide ? GetClassLongPtrW(ch, GCLP_WNDPROC) : GetClassLongPtrA(ch, GCLP_WNDPROC);
+        PVOID base = nullptr;
+        if (!clsProc || static_cast<HMODULE>(RtlPcToFileHeader(reinterpret_cast<PVOID>(clsProc), &base)) == faultImg)
+            clsProc = wide ? reinterpret_cast<LONG_PTR>(&DefWindowProcW) : reinterpret_cast<LONG_PTR>(&DefWindowProcA);
+        if (wide) SetWindowLongPtrW(ch, GWLP_WNDPROC, clsProc);
+        else SetWindowLongPtrA(ch, GWLP_WNDPROC, clsProc);
+    }
+    if (moveFocus && root && IsWindowEnabled(root) && GetForegroundWindow() == root)
+        SetFocus(canvasHwnd);
+    int destroyed = 0;
+    for (HWND ch : ctx.hits) {
+        if (IsWindow(ch) && DestroyWindow(ch)) ++destroyed;
+    }
+    CU_LOGI("[%s] faulted: disarmed and destroyed %d orphaned canvas child window(s)", owner.c_str(), destroyed);
+}
+
 } // namespace
 
 const std::string& CanvasBinding::codeOwner() const
@@ -176,6 +217,7 @@ Canvas::~Canvas()
 {
     inDtor_ = true;
     tooltip::clearForCanvas(this);
+    textinput::canvasGone(this);
     ModCall mc(&b_->owner);
     if (hwnd_) removed();
     else if (b_->removed) b_->removed(this, true);   // its window went first (WM_NCDESTROY), or removed() ran: heard again
@@ -192,6 +234,7 @@ void Canvas::unbind(const CuCanvasClass& old)
 {
     Pin pin(this);
     tooltip::clearForCanvas(this);
+    textinput::canvasUnbound(this);
     {
         HideScope hs(this);
         if (g_onCanvasHidden) g_onCanvasHidden(this, /*going=*/false);   // the canvas stays (a placeholder): hidden, not going
@@ -204,6 +247,8 @@ void Canvas::unbind(const CuCanvasClass& old)
     ModCall mc(&b_->owner);
     captureMouse(false);
     if (old.destroyed) callMod(b_->owner, "canvas destroyed", [&] { old.destroyed(old.user, (CuCanvas)this); });   // the mod's old class
+    if (HMODULE fi = faultedImage(b_->owner); fi && hwnd_)
+        disarmAndDestroyFaultedChildren(hwnd_, b_->owner, fi);
     visFn_ = nullptr;
     visUser_ = nullptr;
     lastNotifiedVisible_ = false;
@@ -504,6 +549,7 @@ void Canvas::flushPendingInitialShow()
 void Canvas::notifyHidden(bool going)
 {
     tooltip::clearForCanvas(this);
+    textinput::canvasHidden(this, going);   // its text input ends; going: the sink leaves the window first
     // Notify live descendant canvases first (while our hideDepth_/zoneLeaving_ already
     // makes their visible() return false) so their embeds & visibility callbacks see
     // canvasVisible(child) == 0 before any parent teardown or DestroyWindow runs.
@@ -640,13 +686,19 @@ void Canvas::noteBatchChildDirty(const RECT& dirtyPx)
 
 void Canvas::flushLayoutBatchNow()
 {
+    if (flushingBatch_) return;
+    Pin pin(this);
+    flushingBatch_ = true;
+    struct FlushGuard { bool& f; ~FlushGuard() { f = false; } } guard{ flushingBatch_ };
     if (g_layoutBatchFlush && Canvas::isAlive(this) && hwnd_) g_layoutBatchFlush(this);
-    if (Canvas::isAlive(this) && batchHasDirty_) {
+    if (Canvas::isAlive(this) && (batchHasDirty_ || batchInvalidated_)) {
+        bool hadRect = batchHasDirty_;
         RECT dirty = batchDirtyRect_;
         batchHasDirty_ = false;
         batchDirtyRect_ = {};
+        batchInvalidated_ = false;
         if (hwnd_ && IsWindow(hwnd_)) {
-            InvalidateRect(hwnd_, &dirty, FALSE);
+            if (hadRect) InvalidateRect(hwnd_, &dirty, FALSE);
             if (!drawing_ && !inPaint_) UpdateWindow(hwnd_);
             else deferredPaint_ = true;
         }
@@ -655,23 +707,30 @@ void Canvas::flushLayoutBatchNow()
 
 Canvas::LayoutBatchScope::~LayoutBatchScope()
 {
-    if (!c || c->layoutBatchDepth_ <= 0) return;
-    if (--c->layoutBatchDepth_ != 0) return;
-    c->flushLayoutBatchNow();
+    if (!c) return;
+    if (paintOnInv && c->batchPaintOnInvDepth_ > 0) --c->batchPaintOnInvDepth_;
+    if (c->layoutBatchDepth_ > 0 && --c->layoutBatchDepth_ == 0) {
+        if (Canvas::isAlive(c)) c->flushLayoutBatchNow();
+    }
+    if (pinned) c->release();
 }
 
 Canvas::SuspendLayoutBatchScope::SuspendLayoutBatchScope(Canvas* p)
-    : c(p), saved(p ? p->layoutBatchDepth_ : 0)
+    : c(p), saved(p ? p->layoutBatchDepth_ : 0), savedPaintOnInv(p ? p->batchPaintOnInvDepth_ : 0)
 {
     if (c && saved > 0) {
         c->layoutBatchDepth_ = 0;
+        c->batchPaintOnInvDepth_ = 0;
         c->flushLayoutBatchNow();
     }
 }
 
 Canvas::SuspendLayoutBatchScope::~SuspendLayoutBatchScope()
 {
-    if (c && saved > 0 && Canvas::isAlive(c)) c->layoutBatchDepth_ += saved;
+    if (c && saved > 0 && Canvas::isAlive(c)) {
+        c->layoutBatchDepth_ += saved;
+        c->batchPaintOnInvDepth_ += savedPaintOnInv;
+    }
 }
 
 void Canvas::setInitialSize(int w, int h)
@@ -734,7 +793,8 @@ tresult PLUGIN_API Canvas::onWheel(float distance)
 // modifiers are translated to the SDK's Windows VK / CU_MOD_* convention.
 tresult PLUGIN_API Canvas::onKeyDown(char16 key, int16 keyCode, int16 mods)
 {
-    if (!cls().key || GetFocus() == hwnd_) return kResultFalse;
+    // Its text input sink has the focus: the sink gave the key to the class already.
+    if (!cls().key || GetFocus() == hwnd_ || textinput::holdsFocus(this)) return kResultFalse;
     UINT vk = vkFromVst(keyCode);
     uint32_t ch = (!vk && key >= 32) ? (uint32_t)key : 0;
     CuKeyEvent e{ 1, vk, ch, modsFromVst(mods) };
@@ -743,7 +803,7 @@ tresult PLUGIN_API Canvas::onKeyDown(char16 key, int16 keyCode, int16 mods)
 
 tresult PLUGIN_API Canvas::onKeyUp(char16, int16 keyCode, int16 mods)
 {
-    if (!cls().key || GetFocus() == hwnd_) return kResultFalse;
+    if (!cls().key || GetFocus() == hwnd_ || textinput::holdsFocus(this)) return kResultFalse;
     CuKeyEvent e{ 0, vkFromVst(keyCode), 0, modsFromVst(mods) };
     return sendKey(e) ? kResultTrue : kResultFalse;
 }
@@ -767,6 +827,10 @@ tresult PLUGIN_API Canvas::onSize(ViewRect* r)
 
 tresult PLUGIN_API Canvas::onFocus(TBool state)
 {
+    if (!state && textinput::holdsFocus(this)) {          // the field's input ends (the class hears focus(c, 0) there)
+        textinput::canvasUnfocused(this);
+        return kResultOk;
+    }
     if (state && g_childHooks.onFocus) g_childHooks.onFocus(this);
     sendFocus(state != 0);
     return kResultOk;
@@ -911,6 +975,7 @@ LRESULT Canvas::handle(UINT msg, WPARAM wp, LPARAM lp)
         if (g_onCanvasDpiChanged) g_onCanvasDpiChanged(this, oldScale, scale_);
         if (cls().resized) callMod(b_->codeOwner(), "canvas resized", [&] { cls().resized(cls().user, (CuCanvas)this, w_, h_); });
         if (g_childHooks.onDpiChanged) g_childHooks.onDpiChanged(this, oldScale, scale_);
+        textinput::canvasDpiChanged(this);   // a field's input stays on: the sink at the caret's new pixels
         InvalidateRect(h, nullptr, FALSE);
         return 0;
     }
@@ -938,14 +1003,15 @@ LRESULT Canvas::handle(UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_MOUSELEAVE: tracking_ = false; tooltip::clearForCanvas(this); mouse(CU_MOUSE_LEAVE, lp, wp, 0); return 0;
     case WM_MOUSEACTIVATE: if (passive_) return MA_NOACTIVATE; break;
-    case WM_LBUTTONDOWN: tooltip::dismiss(this); if (!passive_) SetFocus(h); mouse(CU_MOUSE_DOWN, lp, wp, CU_BUTTON_LEFT); return 0;
-    case WM_RBUTTONDOWN: tooltip::dismiss(this); SetFocus(h); mouse(CU_MOUSE_DOWN, lp, wp, CU_BUTTON_RIGHT); return 0;
+    // While the canvas's text input holds the focus, a press leaves it on the sink: the class keeps or ends input.
+    case WM_LBUTTONDOWN: tooltip::dismiss(this); if (!passive_ && !textinput::holdsFocus(this)) SetFocus(h); mouse(CU_MOUSE_DOWN, lp, wp, CU_BUTTON_LEFT); return 0;
+    case WM_RBUTTONDOWN: tooltip::dismiss(this); if (!textinput::holdsFocus(this)) SetFocus(h); mouse(CU_MOUSE_DOWN, lp, wp, CU_BUTTON_RIGHT); return 0;
     case WM_MBUTTONDOWN: tooltip::dismiss(this); mouse(CU_MOUSE_DOWN, lp, wp, CU_BUTTON_MIDDLE); return 0;
     case WM_LBUTTONUP: mouse(CU_MOUSE_UP, lp, wp, CU_BUTTON_LEFT); return 0;
     case WM_RBUTTONUP: mouse(CU_MOUSE_UP, lp, wp, CU_BUTTON_RIGHT); return 0;
     case WM_MBUTTONUP: mouse(CU_MOUSE_UP, lp, wp, CU_BUTTON_MIDDLE); return 0;
-    case WM_LBUTTONDBLCLK: tooltip::dismiss(this); SetFocus(h); mouse(CU_MOUSE_DOUBLE, lp, wp, CU_BUTTON_LEFT); return 0;
-    case WM_RBUTTONDBLCLK: tooltip::dismiss(this); SetFocus(h); mouse(CU_MOUSE_DOWN, lp, wp, CU_BUTTON_RIGHT); return 0;
+    case WM_LBUTTONDBLCLK: tooltip::dismiss(this); if (!textinput::holdsFocus(this)) SetFocus(h); mouse(CU_MOUSE_DOUBLE, lp, wp, CU_BUTTON_LEFT); return 0;
+    case WM_RBUTTONDBLCLK: tooltip::dismiss(this); if (!textinput::holdsFocus(this)) SetFocus(h); mouse(CU_MOUSE_DOWN, lp, wp, CU_BUTTON_RIGHT); return 0;
     case WM_MBUTTONDBLCLK: tooltip::dismiss(this); mouse(CU_MOUSE_DOWN, lp, wp, CU_BUTTON_MIDDLE); return 0;
     case WM_CAPTURECHANGED:
         if ((HWND)lp != h && !releasing_) mouse(CU_MOUSE_CAPTURE_LOST, 0, 0, 0);
@@ -989,10 +1055,15 @@ LRESULT Canvas::handle(UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_GETDLGCODE: return DLGC_WANTALLKEYS | DLGC_WANTCHARS;
     case WM_SETFOCUS:
+        if (textinput::returning(this)) return 0;          // back from its own text input sink: the class never lost it
+        if (inDtor_ || removing_ || quiet_) return 0;       // going (the sink left it): no focus news for its class
         if (g_childHooks.onFocus) g_childHooks.onFocus(this);
         sendFocus(true);
         return 0;
-    case WM_KILLFOCUS: tooltip::dismiss(this); sendFocus(false); return 0;
+    case WM_KILLFOCUS:
+        tooltip::dismiss(this);
+        if (!textinput::isSinkOf(this, (HWND)wp)) sendFocus(false);   // to its text input sink: still the class's
+        return 0;
     case WM_KEYDOWN:
     case WM_KEYUP:
     case WM_SYSKEYDOWN:
@@ -1026,21 +1097,9 @@ LRESULT Canvas::handle(UINT msg, WPARAM wp, LPARAM lp)
         // Window canvas: the character of an Alt+key (a key command for Cubase, window-key forwarding above), not a menu key.
         if (window_ && wp != VK_SPACE) return 0;
         break;
-    case WM_CHAR: {
-        wchar_t u = (wchar_t)wp;
-        if (u >= 0xD800 && u <= 0xDBFF) { highSurrogate_ = u; return 0; }   // wait for the pair
-        uint32_t cp = u;
-        if (u >= 0xDC00 && u <= 0xDFFF) {
-            if (!highSurrogate_) return 0;                                 // lone low half
-            cp = 0x10000 + (((uint32_t)highSurrogate_ - 0xD800) << 10) + (u - 0xDC00);
-        }
-        highSurrogate_ = 0;
-        if (cls().key && cp >= 32) {
-            CuKeyEvent e{ 1, 0, cp, modifiers() };
-            if (sendKey(e)) return 0;
-        }
+    case WM_CHAR:
+        if (sendChar((wchar_t)wp)) return 0;
         break;
-    }
     }
     return DefWindowProcW(h, msg, wp, lp);
 }
@@ -1401,10 +1460,7 @@ void Canvas::arc(CuPoint ctr, float radius, float startDeg, float sweepDeg, CuCo
         s->EndFigure(D2D1_FIGURE_END_OPEN);
         s->Close();
         s->Release();
-        ID2D1StrokeStyle* ss = nullptr;
-        g_d2d->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND), nullptr, 0, &ss);
-        rt_->DrawGeometry(g, brush(c), width, ss);
-        if (ss) ss->Release();
+        rt_->DrawGeometry(g, brush(c), width, g_roundStroke);
     }
     g->Release();
 }
@@ -1480,7 +1536,12 @@ void Canvas::popClip()
     --clipDepth_;
 }
 
-void Canvas::invalidate() { if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE); }
+void Canvas::invalidate()
+{
+    if (!hwnd_) return;
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    if (batchPaintOnInvDepth_ > 0) batchInvalidated_ = true;
+}
 void Canvas::captureMouse(bool on)
 {
     if (!hwnd_) return;
@@ -1493,7 +1554,40 @@ void Canvas::captureMouse(bool on)
     ReleaseCapture();
     releasing_ = false;
 }
-void Canvas::focus() { if (hwnd_) SetFocus(hwnd_); }
+void Canvas::focus() { if (hwnd_ && !textinput::holdsFocus(this)) SetFocus(hwnd_); }
+
+bool Canvas::sendChar(wchar_t u)
+{
+    if (u >= 0xD800 && u <= 0xDBFF) { highSurrogate_ = u; return true; }   // wait for the pair
+    uint32_t cp = u;
+    if (u >= 0xDC00 && u <= 0xDFFF) {
+        if (!highSurrogate_) return true;                                  // lone low half
+        cp = 0x10000 + (((uint32_t)highSurrogate_ - 0xD800) << 10) + (u - 0xDC00);
+    }
+    highSurrogate_ = 0;
+    if (!cls().key || cp < 32) return false;
+    CuKeyEvent e{ 1, 0, cp, modifiers() };
+    return sendKey(e);
+}
+
+bool Canvas::textInputKey(UINT msg, WPARAM wp, LPARAM)
+{
+    if (!hwnd_ || inDtor_) return false;
+    Pin pin(this);                        // the class may drop the last host reference
+    if (msg == WM_CHAR) return sendChar((wchar_t)wp);
+    if (msg != WM_KEYDOWN && msg != WM_KEYUP) return false;
+    if (msg == WM_KEYDOWN) tooltip::dismiss(this);
+    if (!cls().key) return false;
+    CuKeyEvent e{ msg == WM_KEYDOWN, (uint32_t)wp, 0, modifiers() };
+    return sendKey(e);
+}
+
+void Canvas::textInputEnded()
+{
+    if (!hwnd_ || inDtor_ || quiet_) return;
+    Pin pin(this);
+    sendFocus(false);
+}
 void Canvas::setTooltip(const char* utf8, const CuRect* anchorDip) { tooltip::set(this, utf8, anchorDip); }
 
 } // namespace cucu

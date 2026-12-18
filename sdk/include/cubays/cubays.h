@@ -53,7 +53,8 @@ extern "C" {
    trackList / trackInfo / trackWatch from reserved3, 1264..1287; 0.8.0 the track Quick Controls, 1288..1327; 0.9.0 per-project
    data 1328..1351; 0.10.0 the track modulators and their connections, 1352..1495; 0.11.0 the track Quick Controls header, 1496..1503;
    0.14.0 the track Modulators panel, 1504..1511; 0.15.0 floatWindowSetAlwaysOnTop, 1512..1519; generation 3 is now full);
-   4 = the skin-extension and Edit History functions at 1520, reserved4 from 1608, sizeof 1864 (Cubays 0.16.0). The a-combo and
+   4 = the skin-extension and Edit History functions at 1520, reserved4 from 1608, sizeof 1864 (Cubays 0.16.0; 1.0.0 took
+   canvasTextInput from reserved4, 1608..1615, and service at 1616). The a-combo and
    zones-core builds that each put different functions at 976 and later are generation 1: a mod built for them never
    exports CubaysModApi (see the end of this header), so the core gives it a host table that ends at
    CU_HOST_COMMON_SIZE, and a mod built for this header on a generation-1 core finds CU_HOST_HAS_FN false for every
@@ -319,6 +320,13 @@ typedef struct CuParamInfo {
     int32_t  flags;            /* Steinberg::Vst::ParameterInfo::ParameterFlags */
 } CuParamInfo;
 
+/* Pass as `index` to paramInfo(insert, CU_PARAM_GENERATION, NULL) (Cubays 0.18.0):
+   returns a positive monotonic parameter-metadata generation for `insert` (bumped on
+   each coalesced restartComponent with kReloadComponent | kParamTitlesChanged |
+   kParamIDMappingChanged for that insert), or -1 if `insert` is not live or on older
+   cores (< 0.18.0). Calling it opts the mod into CU_EVENT_PARAMS_CHANGED. */
+#define CU_PARAM_GENERATION (-1)
+
 /* CuTrackInfo.flags */
 enum {
     CU_TRACK_ENABLED     = 1 << 0,     /* has a channel (Disable Track takes it away)        */
@@ -400,6 +408,17 @@ typedef enum CuEvent {
                                            was hidden. Lay out again: trackModPanel
                                            opens it anew where it can. Sent only to
                                            that mod (Cubays 0.14.0).                  */
+    CU_EVENT_PARAMS_CHANGED       = 12, /* a live insert on the active or a watched track
+                                           called restartComponent with kReloadComponent,
+                                           kParamTitlesChanged, or kParamIDMappingChanged
+                                           (coalesced ~100 ms): parameter counts, titles,
+                                           units, step counts or flags may have changed
+                                           without the insert itself being replaced. Compare
+                                           paramInfo(ins, CU_PARAM_GENERATION, NULL) to find
+                                           which inserts changed and re-query paramCount /
+                                           paramInfo on those. Sent only to mods that have
+                                           called paramInfo(..., CU_PARAM_GENERATION, NULL)
+                                           (Cubays 0.18.0). */
 } CuEvent;
 
 typedef void (*CuEventFn)(void* user, CuEvent ev);
@@ -1558,10 +1577,35 @@ typedef struct CuHost {
        UI thread only. */
     int  (*undoInProgress)(void);
 
+    /* --- Text input (Cubays 1.0.0, at 1608; guard with CU_HOST_HAS_FN; UI thread only; docs/MODS.md "Text input") --- */
+    /* A text field the mod draws on a docked canvas (a zone tab, a track Inspector section) takes typing away from
+       Cubase's key commands while it shows its caret. on = 1 begins input for `c`, or moves its caret: caretDip is the
+       caret's rect in canvas DIPs (the IME's composition window goes there, its candidate list below; NULL keeps the last
+       one). on = 0 ends it (Enter, Esc, Tab, the mod's own click elsewhere). While input is on, keys and text still
+       arrive through the canvas class's `key` callback, and no key goes on to Cubase whatever `key` returns (Ctrl+S and
+       F-keys wait until input ends, as in Cubase's own text fields); Alt+letter never reaches `key` and opens no menu.
+       The core ends input itself, and then calls the class's focus(c, 0), on a click outside the canvas, app
+       deactivation, a modal dialog, the canvas hidden or detached (tab, zone or project switch), the mod's unload or
+       reload, and core shutdown. Returns 1 while input is on for `c`, 0
+       otherwise: ended, or not begun because it is not needed (window canvases and popups get every key already) or not
+       possible now (the canvas hidden, Cubase's window not the active one, off the UI thread). */
+    int  (*canvasTextInput)(CuCanvas c, int on, const CuRect* caretDip);
+
+    /* --- Core services (Cubays 1.0.0, at 1616; guard with CU_HOST_HAS_FN: NULL before 1.0.0) --- */
+
+    /* Returns the function table of the core service `name` ("cubays.<category>") for exactly ABI version `abiVersion`,
+       or NULL: `self` is not a live table of this mod, not on the UI thread, Cubays is shutting down, the name or that
+       version is unknown, or the service is not available on this Cubase build (symbols missing, untrusted map, a
+       failed check; tried once per session). The table lives until Cubase exits and never changes once returned; it
+       starts with the 16-byte service header (CU_SERVICE_HEADER_SIZE). Guard every function with CU_SVC_HAS_FN.
+       Each service has its own header in cubays/ with a typed getter (e.g. cuGetInternalsApi in
+       cubays/service_internals.h). UI thread only. */
+    const void* (*service)(const struct CuHost* self, const char* name, uint32_t abiVersion);
+
     /* Generation 4's free slots (zeroed): a later field takes the next one (shrink the array by one) and adds its line
        to the layout check, so mods built for generation 4 still load on an older core and find that field NULL
        (CU_HOST_HAS_FN). Generation 5 only when it is used up. */
-    void* reserved4[32];
+    void* reserved4[30];
 } CuHost;
 
 /* insertKind */
@@ -1576,6 +1620,29 @@ enum { CU_INSERT_KIND_INSERT = 0, CU_INSERT_KIND_MODULATOR = 1 };
      (host)->apiVersion >= CU_HOST_FIELD_GEN(field))
 #define CU_HOST_HAS_FN(host, field) \
     (CU_HOST_HAS(host, field) && (host)->field != NULL)
+
+/* Core service tables (host->service). Every table struct starts with the same 16-byte header:
+     uint32_t abiVersion;   the ABI version served (== the one asked for)
+     uint32_t structSize;   the table's size in the running core: functions past it are absent
+     uint32_t flags;        service-defined, 0 unless its header says otherwise
+     uint32_t reserved;     0
+   then function pointers only, append-only within one abiVersion (never reordered, removed or retyped; a breaking
+   change is a new abiVersion served beside the old one). A function the running core lacks lies past structSize, one
+   not available on this Cubase build is NULL: guard every call with CU_SVC_HAS_FN(Type, table, field). */
+#define CU_SERVICE_HEADER_SIZE 16
+#define CU_SVC_HAS(Type, tbl, field) \
+    ((tbl) != NULL && (tbl)->structSize >= offsetof(Type, field) + sizeof(((const Type*)0)->field))
+#define CU_SVC_HAS_FN(Type, tbl, field) \
+    (CU_SVC_HAS(Type, tbl, field) && (tbl)->field != NULL)
+
+/* Compile-time layout pins for service headers (64-bit; nothing elsewhere). */
+#if (defined(_WIN64) || defined(__x86_64__)) && defined(__cplusplus)
+#  define CU_SERVICE_LAYOUT_CHECK(cond, msg) static_assert(cond, msg)
+#elif (defined(_WIN64) || defined(__x86_64__)) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#  define CU_SERVICE_LAYOUT_CHECK(cond, msg) _Static_assert(cond, msg)
+#else
+#  define CU_SERVICE_LAYOUT_CHECK(cond, msg)
+#endif
 
 /* CuHost layout guard (64-bit). A field never moves: built mods read it by offset. A new field goes after the last
    one below and adds its own line here, so two branches that both add a field in the same place fail to build when
@@ -1679,7 +1746,9 @@ CU_LAYOUT_CHECK(offsetof(CuHost, undoGroupBegin) == 1576, "CuHost: undoGroupBegi
 CU_LAYOUT_CHECK(offsetof(CuHost, undoGroupEnd) == 1584, "CuHost: undoGroupEnd moved");
 CU_LAYOUT_CHECK(offsetof(CuHost, undoGroupAbort) == 1592, "CuHost: undoGroupAbort moved");
 CU_LAYOUT_CHECK(offsetof(CuHost, undoInProgress) == 1600, "CuHost: undoInProgress moved");
-CU_LAYOUT_CHECK(offsetof(CuHost, reserved4) == 1608, "CuHost: a field was added without a layout line here");
+CU_LAYOUT_CHECK(offsetof(CuHost, canvasTextInput) == 1608, "CuHost: canvasTextInput moved");
+CU_LAYOUT_CHECK(offsetof(CuHost, service) == 1616, "CuHost: service moved");
+CU_LAYOUT_CHECK(offsetof(CuHost, reserved4) == 1624, "CuHost: a field was added without a layout line here");
 CU_LAYOUT_CHECK(sizeof(CuHost) == 1864, "CuHost: size changed (take new slots from reserved4; generation 5 only when it is used up)");
 #    undef CU_LAYOUT_CHECK
 #  endif

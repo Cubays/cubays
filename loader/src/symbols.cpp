@@ -6,27 +6,15 @@
 #include "json.h"
 #include "log.h"
 #include "symbols.h"
+#include "symbols_logic.h"
 
 namespace cucu::sym {
 
 namespace {
 
-enum class Kind { Func, Call, Global };
-
-struct Def {
-    uint32_t    rva = 0;
-    std::string sig;
-    int         adjust = 0;     // offset from match to insn/function
-    Kind        kind = Kind::Func;
-    int         dispAt = 3;     // Global: disp32 offset in insn
-    int         len = 7;        // Global: insn length
-};
-
-struct Map {
-    std::string build;          // file version prefix this map was made from
-    std::map<std::string, Def> symbols;
-    std::map<std::string, int32_t> offsets;
-};
+using logic::Kind;
+using logic::Def;
+using logic::Map;
 
 // ---------------------------------------------------------------------------
 // Built-in map: Cubase Pro 16.0.5 (Cubase 16.exe, file version 16.0.5.174).
@@ -87,6 +75,11 @@ Map builtin16_0_5()
     // UView vslot 71: bool removeView(this, UView* child). Detaches, clears child->parent and
     // hands the reference back to the caller (no release).
     F("UView::removeView", 0x35D2E70, "48 89 5C 24 10 57 48 83 EC 20 F7 42 28 00 00 20 00");
+    // void UView::removeViewListener(this, IViewListener*): a 9-byte thunk (view->context at +0x30, tail-jump to the listener
+    // list's remove; the return value is unused). Resolved from the call in PlugZoneComponentCreator's viewRemoved (vslot 10
+    // of its IViewListener, 0x36FE9B0), which passes the observed view and its own listener (creator + 0x28).
+    C("UView::removeViewListener", 0x35D2F60,
+      "4C 8D 46 D8 48 8B D6 4D 85 C0 49 0F 44 D4 49 8B 4E 30 E8 ? ? ? ? 4C 89 74 24 20 49 8B 06 49 8B CE FF 50 08", 18);
     // void UView::setFrame(this, const Rect* (int32 l, t, r, b in parent coordinates), bool update)
     F("UView::setFrame", 0x35D4C10, "48 89 5C 24 08 57 48 83 EC 50 44 8B 0A");
     // UView* UPlugView::create(IPlugView*, double scale): host view for a VST3 IPlugView
@@ -132,6 +125,12 @@ Map builtin16_0_5()
       "48 8D 05 ? ? ? ? 48 89 03 48 8D 05 ? ? ? ? 48 89 43 10 48 8D 05 ? ? ? ? 48 89 43 18 48 8D 7B 40");
     // (this, int32 min, int32 max) -> this; object is 0x50 bytes, value = min, flags 0x202 (value-box, option-menu, radio-group)
     F("Binding::IntValue::ctor", 0x3A97FA0, "48 89 5C 24 10 48 89 74 24 18 48 89 4C 24 08 57 48 83 EC 20 41 8B D8 8B FA");
+    // (this) -> this; object is 0x70 bytes: a Binding::IntValue (its ctor, min 0, max 0) and the position as a double at +0x60.
+    // A scroll view that names one in vertical-value keeps its range (the farthest it can scroll) and its position (pixels from the
+    // top) up to date; setInt moves the view
+    F("UScrollValue::ctor", 0x36C0700,
+      "48 89 4C 24 08 53 48 83 EC 20 48 8B D9 45 33 C0 33 D2 E8 ? ? ? ? 90 48 8D 05 ? ? ? ? 48 89 03 48 8D 05 ? ? ? ? 48 89 43 10 "
+      "48 8D 05 ? ? ? ? 48 89 43 18 C7 43 50 FF FF FF FF 33 C0 48 89 43 54");
     // (this, int32 min, int32 max, int32 def); object is 0x58 bytes (IntDefValue : IntValue : Value)
     F("Binding::IntDefValue::ctor", 0x3A97F20,
       "48 89 4C 24 08 53 55 56 57 48 83 EC 28 41 8B E9 41 8B D8 8B FA 48 8B F1 E8 ? ? ? ? 90 "
@@ -400,6 +399,10 @@ Map builtin16_0_5()
     // object (vtable 0x483BFC0 slot 3); 0 on success, 1 when the object has no FObject interface
     F("IUpdateManager::cancelUpdates", 0x3B8B020,
       "40 53 55 56 57 41 56 41 57 48 81 EC 88 00 00 00 4C 8B F1 45 33 FF");
+    // int32_t IUpdateManager::triggerDeferredUpdates(IUpdateManager*, FObject*): dispatches the updates queued by deferUpdate()
+    // now, for the object or (null) for every object: what Cubase's own idle does (vtable 0x483BFC0 slot 4); 0 on success
+    F("IUpdateManager::triggerDeferredUpdates", 0x3B8C240,
+      "40 55 53 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 E1 48 81 EC B8 00 00 00 48 8B FA");
     // VSTMixerDevice* gVstMixer (+0x960 = "VST Instruments" ASlotFolder): load in ASynthSlot::vslot 146
     G("gVstMixer", 0x5943AD0,
       "B8 FF FF FF FF 48 8D 54 24 58 48 8D 4C 24 40 E8 ? ? ? ? 90 48 8B 05 ? ? ? ? 48 8B 98 60 09 00 00 48 85 DB 74 6B",
@@ -1041,6 +1044,13 @@ Map builtin16_0_5()
         { "IValue.vslot.setInt",          6 },
         { "FString.buffer",               0x08 },
         { "FString.flags",                0x10 },    // bits 0..29 length, bit 30 = wide
+        // The font object DrawDevice::measureText / destroyFont take (their `this`): float size, uint16 style bits (the native text
+        // format's weight, style and underline), the name FString, and the native text format Cubase caches there by name, size and
+        // style (null until it is first needed, and again after any of the other three changes).
+        { "DrawFont.size",                0x00 },
+        { "DrawFont.flags",               0x04 },
+        { "DrawFont.name",                0x18 },
+        { "DrawFont.format",              0x30 },
         { "Effect.editControllerHost",    0x5B0 },
         { "VstEditController.controller", 0x28 },
         { "Effect.componentHandler",      0x480 },
@@ -1053,6 +1063,7 @@ Map builtin16_0_5()
         { "BindingValue.tag",             0x24 },
         { "StringValue.size",             0x58 },
         { "IntValue.size",                0x50 },    // Binding::IntValue (Cubase news 0x50 at 0x21A5024)
+        { "UScrollValue.size",            0x70 },    // Cubase news 0x70 for it when a controller is asked for its scroll value
         { "StringValue.text",             0x40 },    // FString
         { "IntDefValue.size",             0x58 },
         { "UIWizard.vslot.createView",    25 },
@@ -1092,6 +1103,7 @@ Map builtin16_0_5()
         { "FObject.vslot.changed",               10 },     // +0x50: void changed(int32 msg)
         { "FObject.vslot.deferUpdate",           11 },     // +0x58: void deferUpdate(int32 msg): queued only for an object with dependents
         { "UpdateManager.vslot.cancelUpdates",   3 },      // IUpdateManager vtable 0x483BFC0 slot 3 (== IUpdateManager::cancelUpdates)
+        { "UpdateManager.vslot.triggerDeferredUpdates", 4 }, // IUpdateManager vtable 0x483BFC0 slot 4 (== IUpdateManager::triggerDeferredUpdates)
         { "UpdateHandler.managerSubobj",         8 },      // IUpdateManager* = gUpdateHandler + 8 (the handler's +0x18)
         { "UpdateHandler.lockCs",                0x18 },   // the FLock's CRITICAL_SECTION = gUpdateHandler + 0x18 (handler +0x28)
         { "UpdateManager.queue",                 0x38 },   // -> block holding the deferred-update deque
@@ -1116,6 +1128,11 @@ Map builtin16_0_5()
         { "PathEntry.flags",                     0xD8 },   // int32 ZoneComponentDesc.flags; 1 = no tab (0x3844B40)
         { "PathEntry.creator",                   0xE0 },   // ICreator*, null for a bare path node
         { "PathEntry.children",                  0x110 },  // std::vector<PathEntry*>
+        { "PlugZoneComponentCreator.iCreator",     0x18 }, // the ICreator sub-object PathEntry.creator points at (0x58 bytes in all)
+        { "PlugZoneComponentCreator.viewListener", 0x28 }, // its IViewListener sub-object (vtable 0x47292F0): on every view it creates
+        { "PlugZoneComponentCreator.observers",    0x38 }, // std::vector<PlugZoneObserverInfo*> (begin / end / cap at +0x38 / +0x40 / +0x48): one entry per view
+        { "PlugZoneObserverInfo.view",             0x30 }, // the view the listener is on (the zone wrapper for an IPlugView); raw, no reference
+        { "PlugZoneObserverInfo.out",              0x38 }, // what the provider's createView returned (the IPlugView of a wrapped one); raw
         { "IValue.vslot.toString",               3 },      // +0x18: void toString(char16_t buf[128])
         { "BindingValue.vslot.getMin",           29 },     // +0xE8: int32 getMin()
         { "BindingValue.vslot.getMax",           31 },     // +0xF8: int32 getMax()
@@ -1230,7 +1247,8 @@ void mergeJson(const std::wstring& path)
     std::ostringstream ss; ss << f.rdbuf();
     json::Value v; std::string err;
     if (!json::parse(ss.str(), v, err)) { CU_LOGE("map %s: %s", narrow(path).c_str(), err.c_str()); return; }
-    if (!v["build"].str().empty()) g_map.build = v["build"].str();
+    Map over;
+    over.build = v["build"].str();
     for (auto& [name, d] : v["symbols"].o) {
         Def def;
         def.rva = (uint32_t)strtoul(d["rva"].str("0").c_str(), nullptr, 0);
@@ -1239,9 +1257,17 @@ void mergeJson(const std::wstring& path)
         def.kind = kindFrom(d["kind"].str("func"));
         def.dispAt = (int)d["dispAt"].num(3);
         def.len = (int)d["len"].num(7);
-        g_map.symbols[name] = def;
+        over.symbols[name] = def;
     }
-    for (auto& [name, d] : v["offsets"].o) g_map.offsets[name] = (int32_t)d.num(0);
+    for (auto& [name, d] : v["offsets"].o) over.offsets[name] = (int32_t)d.num(0);
+    // A map for another build keeps nothing the built-in map read from its own build (symbols_logic.h): no stale RVA
+    // counts as a moved symbol (which would untrust the whole map), no stale offset is read as trusted.
+    std::string prevBuild = g_map.build;
+    logic::MergeResult r = logic::mergeOverride(g_map, over);
+    if (r.otherBuild)
+        CU_LOGW("map override %s is for build %s, not %s: %zu symbol(s) it does not list resolve by signature only, "
+                "%zu offset(s) it does not list are unset", narrow(path).c_str(), over.build.c_str(), prevBuild.c_str(),
+                r.droppedRvas, r.droppedOffsets);
     CU_LOGI("map override %s loaded", narrow(path).c_str());
 }
 

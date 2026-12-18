@@ -8,8 +8,12 @@
 #include "cubase.h"
 #include "controller.h"
 #include "hooks.h"
+#include "i18n.h"
 #include "inspector.h"
 #include "log.h"
+#include "mods.h"
+#include "pagehost.h"
+#include "modtext_logic.h"
 #include "runtime.h"
 #include "style.h"
 #include "symbols.h"
@@ -81,7 +85,12 @@ void placeholderPaint(void* user, CuCanvas c)
     auto* b = static_cast<CanvasBinding*>(user);
     auto* k = reinterpret_cast<Canvas*>(c);
     CuRect r = k->bounds();
-    std::string msg = (b ? b->owner : std::string("mod")) + " is not loaded (disabled, reloading or failed - see Settings > Mods)";
+    const char* lang = i18n::uiLanguage();
+    bool zh = lang && !strcmp(lang, "zh");
+    const ModInfo* m = (b && !b->owner.empty()) ? findMod(b->owner) : nullptr;
+    std::string displayName = m ? m->nameFor(lang) : (b && !b->owner.empty() ? b->owner : std::string("mod"));
+    std::string err = m ? m->error : std::string();
+    std::string msg = modtext::formatZonePlaceholder(displayName, err, zh);
     k->text({ 16, 0, r.w - 32, r.h }, msg.c_str(), CU_FONT_LABEL, style::color(CU_COL_TEXT_DIM), CU_ALIGN_CENTER);
 }
 
@@ -142,7 +151,8 @@ struct Tab {
     bool detachedSinceLoad = false;         // reset supportedZones on first register after unload
     bool pendingLoadReconcile = false;      // deferred until endOwnerLoad() finishes CubaysModMain
     bool pendingNewTab = false;             // newly created during beginOwnerLoad(), not yet published
-    bool forceNative = false;               // the host tabs themselves
+    bool forceNative = false;               // the host tabs themselves, and factory tabs
+    Factory factory;                        // builds the tab's native view (registerFactoryIn); null result: the canvas
     class Provider* native = nullptr;       // in Cubase's tab bar right now
 
     void applyDesc(const ZoneDesc& d, bool rebindLive)
@@ -193,8 +203,8 @@ struct Tab {
         hasCtrl = false;
     }
 
-    // a template tab cannot live in the strip (it is a native UView, not a canvas)
-    bool embeddable() const { return !forceNative && tmpl.empty(); }
+    // a template or factory tab cannot live in the strip (it is a native UView, not a canvas)
+    bool embeddable() const { return !forceNative && tmpl.empty() && !factory; }
 };
 
 void setDescs(Tab& t, uint32_t zones, const ZoneDesc& zd)
@@ -300,6 +310,19 @@ public:
     {
         *out = nullptr;
         Tab& t = *t_;
+        if (t.factory && t.bound) {
+            // A native page from the factory, inside a live-swappable host (pagehost.h). None: the canvas below.
+            void* page = nullptr;
+            Factory make = t.factory;
+            callCore("zone tab factory", [&] { page = make(); });
+            if (void* view = page ? pagehost::wrap(pagehost::kZone, page) : nullptr) {
+                live_[view] = nullptr;
+                hosts_.insert(view);
+                *out = (FUnknown*)view;               // native UView, used as-is by Cubase
+                CU_LOGI("[%s] tab %s: native page created", t.owner.c_str(), path);
+                return kResultOk;
+            }
+        }
         if (t.hasCanvas || !t.bound || t.tmpl.empty()) {
             static const bool hooked = (Canvas::setHostedViewHook(&fitHostedView), true);
             (void)hooked;
@@ -325,11 +348,13 @@ public:
 
     tresult PLUGIN_API viewRemoved(const char*, FUnknown*, FUnknown* view) override
     {
+        hosts_.erase(view);
         auto it = live_.find(view);
         if (it != live_.end()) {
             if (it->second) ctrl::release(it->second);
             live_.erase(it);
         }
+        if (t_->factory) postToUi([] { pagehost::prune(); });   // its host, once Cubase has let go of it
         return kResultOk;
     }
 
@@ -344,6 +369,7 @@ public:
         for (auto& [view, c] : live_)
             if (c) ctrls.push_back(c);
         live_.clear();
+        hosts_.clear();
         if (!ctrls.empty()) {
             postToUi([ctrls = std::move(ctrls)] {
                 for (CuController c : ctrls) ctrl::release(c);
@@ -359,9 +385,23 @@ public:
         return reg->registerProvider(t.path.c_str(), &d, this) == kResultOk;
     }
 
+    // Whether this provider can vouch that the creator's entry for `view` (`out`: what createView returned for it) is alive: a
+    // page host we still hold, or the zone wrapper of a canvas of ours that is attached (the parent of the UPlugView that
+    // hosts the canvas). Nothing vouches for a template tab's view or a page that came unwrapped (no reference of ours): the
+    // entry can outlive such a view (~UView tells the creator nothing), so it is not touched.
+    bool vouches(void* view, void* out) const
+    {
+        if (hosts_.count(view)) return pagehost::held(pagehost::kZone, view);
+        for (Canvas* c : Canvas::all())
+            if ((void*)static_cast<IPlugView*>(c) == out && !c->isDying() && cb::viewAboveCanvas(view, out, c->frame(), 1))
+                return true;
+        return false;
+    }
+
 private:
     std::shared_ptr<Tab> t_;
     std::map<void*, CuController> live_;     // view -> controller (null for canvas views)
+    std::set<void*> hosts_;                  // the native page hosts among them (a page that came unwrapped too)
 };
 
 std::map<std::string, std::shared_ptr<Tab>> g_tabs;
@@ -417,12 +457,34 @@ int goNative(Tab& t)
     return 0;
 }
 
+// unregisterProvider frees the creator Cubase made for the path before the zone drops the views, and nothing takes the
+// creator's IViewListener off the views it listens to: the zone then calls the freed block (zone-tab.md). Take it off every
+// view the creator lists that the provider vouches for (page hosts, attached canvases; cubase.h zoneDetachCreator). Without
+// the verified layout nothing is detached, and a freed listener can still be called.
+void detachCreator(Tab& t, Provider& p)
+{
+    cb::ZoneDetach d = cb::zoneDetachCreator(t.path.c_str(), [&p](void* view, void* out) { return p.vouches(view, out); });
+    if (!d.layout)
+        CU_LOGW("[%s] tab %s: the creator's view listener was not found: nothing detached", t.owner.c_str(), t.path.c_str());
+    else if (d.skipped || d.failed)
+        CU_LOGW("[%s] tab %s: creator view listener detached from %d of %d view(s): %d not proven alive (left alone), %d failed",
+                t.owner.c_str(), t.path.c_str(), d.detached, d.observed, d.skipped, d.failed);
+    else if (d.observed)
+        CU_LOGI("[%s] tab %s: creator view listener detached from %d view(s)", t.owner.c_str(), t.path.c_str(), d.detached);
+}
+
 void leaveNative(Tab& t)
 {
     if (!t.native) return;
     Provider* p = t.native;
     t.native = nullptr;
     auto* reg = registry();
+    // The creator Cubase made for this path goes with the registration, still listening to the views it made: take its
+    // listener off them, and let go of our hold on the page hosts so none outlives the call (pagehost.h dropAll).
+    if (reg) {
+        detachCreator(t, *p);
+        if (t.factory) pagehost::dropAll(pagehost::kZone);
+    }
     if (!reg || reg->unregisterProvider(t.path.c_str()) != kResultOk) {
         // Still in the registry (which keeps a raw pointer): retiring it would leave Cubase a dangling provider for the
         // next zone build. Leak it, and keep a Channel id valid for the path check.
@@ -499,10 +561,10 @@ int rebindInPlace(Tab& t, const std::string& owner)
     return 0;
 }
 
-int add(uint32_t zones, const CuZoneTabDesc& d, const std::string& owner, bool forceNative)
+int add(uint32_t zones, const CuZoneTabDesc& d, const std::string& owner, bool forceNative, Factory factory = {})
 {
     if (!d.id || !*d.id) return -1;
-    if (!d.canvas && !d.templateName) return -2;
+    if (!d.canvas && !d.templateName && !factory) return -2;
     int zrc = 0;
     uint32_t asked = zones;
     zones = resolveZones(zones, available(), zrc);
@@ -521,6 +583,7 @@ int add(uint32_t zones, const CuZoneTabDesc& d, const std::string& owner, bool f
             CU_LOGE("[%s] tab id '%s' already registered by %s", owner.c_str(), d.id, t.owner.c_str());
             return -3;
         }
+        if (factory) t.factory = factory;
         if (t.detachedSinceLoad) {
             t.detachedSinceLoad = false;
             t.supportedZones = zones;
@@ -572,6 +635,7 @@ int add(uint32_t zones, const CuZoneTabDesc& d, const std::string& owner, bool f
     setDescs(*t, zones, zd);
     t->title = zd.hasTitle ? zd.title : std::u16string(t->id.begin(), t->id.end());
     t->forceNative = forceNative;
+    t->factory = factory;
     t->binding->owner = owner;
 
     // Defer initial publication of canvas tabs during CubaysModMain so per-zone
@@ -620,6 +684,11 @@ int registerTab(const CuZoneTabDesc& d, const std::string& owner) { return add(C
 int registerTabIn(uint32_t zones, const CuZoneTabDesc& d, const std::string& owner) { return add(zones, d, owner, false); }
 int registerNative(const CuZoneTabDesc& d, const std::string& owner) { return add(CU_ZONE_LOWER, d, owner, true); }
 int registerNativeIn(uint32_t zone, const CuZoneTabDesc& d, const std::string& owner) { return add(zone, d, owner, true); }
+int registerFactoryIn(uint32_t zone, const CuZoneTabDesc& d, Factory factory, const std::string& owner)
+{
+    if (!factory) return -2;
+    return add(zone, d, owner, true, std::move(factory));
+}
 
 void detachOwner(const std::string& owner)
 {
@@ -759,11 +828,28 @@ void unregisterTabIn(const std::string& id, uint32_t zones)
 
 void unregisterAll()
 {
-    // Process shutdown: unregister, and deliberately leak the providers - project
-    // windows may still release views after our terminate().
+    // Process shutdown: unbind every live tab (including popped-out native tabs) while mods are still
+    // alive so no canvas callback can run after CubaysModExit, then unregister and deliberately leak
+    // the providers - project windows may still release views after our terminate().
     tabhost::shutdown();
-    if (auto* reg = registry())
-        for (auto& [id, t] : g_tabs) if (t->native) reg->unregisterProvider(t->path.c_str());
+    std::vector<std::shared_ptr<Tab>> all;
+    all.reserve(g_tabs.size());
+    for (auto& [id, t] : g_tabs) all.push_back(t);
+    for (auto& t : all) {
+        bool wasBound = t->bound;
+        bool wasNative = t->native != nullptr;
+        t->unbind();
+        if (wasBound && wasNative)
+            CU_LOGI("[%s] shutdown: unbound native tab %s (%s)", t->owner.c_str(), t->id.c_str(), t->path.c_str());
+    }
+    if (auto* reg = registry()) {
+        for (auto& t : all) {
+            if (!t->native) continue;
+            detachCreator(*t, *t->native);     // the hosts stay leaked: nothing may call the freed creator
+            reg->unregisterProvider(t->path.c_str());
+            if (t->activeZone == CU_ZONE_CHANNEL) channel::g_ids.erase(t->id);
+        }
+    }
     g_tabs.clear();
 }
 

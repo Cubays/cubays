@@ -10,6 +10,7 @@ namespace cucu {
 
 void setSelfModule(HMODULE m);
 HMODULE selfModule();
+const char* coreVersion();
 
 // Called from the Service's IPluginBase::initialize / terminate (UI thread).
 void runtimeStart(Steinberg::FUnknown* hostContext);
@@ -64,19 +65,30 @@ const std::string& currentOwner();   // "" when no mod frame is active
 // the guard pages, runtime.cpp kWalkStackMin), has no frames to judge by: callMod takes it only when the fault address
 // is in the owner's own code (not a bad argument it gave Cubase, the core or Windows, nor a C++ throw, raised in
 // KERNELBASE), callCore passes it on; code around a callCore that must reset state cannot count on the false return.
+// callCoreOnly: callCore for core code no mod argument reaches (a core service's start, service.cpp), run from inside a
+// mod's host call: a fault it takes stays the core's (logged, core degraded), never put on the mod that called in (no
+// stop, no unstable mode on its account). A plain callCore inside it on the same thread is core-only too, until a
+// guard with an owner (callMod) starts fresh (guard_logic.h). What callCore passes on (a fault in Cubase or other code,
+// a lock held, no walk) it passes on the same way.
 using GuardedFn = void (*)(void*);
-bool callGuarded(const std::string* owner, const char* what, GuardedFn fn, void* ctx);
+bool callGuarded(const std::string* owner, const char* what, GuardedFn fn, void* ctx, bool coreOnly = false);
+template <class T> void guardedThunk(void* c) { (*static_cast<T*>(c))(); }
 template <class F> bool callMod(const std::string& owner, const char* what, F&& f)
 {
     using T = std::remove_reference_t<F>;
-    return callGuarded(&owner, what, [](void* c) { (*static_cast<T*>(c))(); }, const_cast<void*>(static_cast<const void*>(&f)));
+    return callGuarded(&owner, what, &guardedThunk<T>, const_cast<void*>(static_cast<const void*>(&f)));
 }
 template <class F> bool callCore(const char* what, F&& f)
 {
     using T = std::remove_reference_t<F>;
-    return callGuarded(nullptr, what, [](void* c) { (*static_cast<T*>(c))(); }, const_cast<void*>(static_cast<const void*>(&f)));
+    return callGuarded(nullptr, what, &guardedThunk<T>, const_cast<void*>(static_cast<const void*>(&f)));
 }
-const std::string& coreFault();       // the first core fault this session, "" when none (UI thread)
+template <class F> bool callCoreOnly(const char* what, F&& f)
+{
+    using T = std::remove_reference_t<F>;
+    return callGuarded(nullptr, what, &guardedThunk<T>, const_cast<void*>(static_cast<const void*>(&f)), true);
+}
+const std::string& coreFault();      // the first core fault this session, "" when none (UI thread)
 bool modStopped(HMODULE image);       // a fault filter stopped this mod image (set before the stack unwinds; any thread)
 
 // A loader lock (std::lock_guard-compatible) whose holder the fault filter can see: a fault while this thread holds

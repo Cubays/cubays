@@ -122,7 +122,30 @@ public:
     static void setHostedViewHook(void (*fn)(Canvas* c, bool afterAttach));
     static void setLayoutBatchFlush(void (*fn)(Canvas*));
     bool        inLayoutBatch() const { return layoutBatchDepth_ > 0; }
+    bool        flushingLayoutBatch() const { return flushingBatch_; }
     void        noteBatchChildDirty(const RECT& dirtyPx);
+    // Scopes child-window layout batching (safe from outside wndProc). When paintOnInvalidate is true, any
+    // invalidate() inside the scope also triggers one synchronous UpdateWindow on exit; default false keeps
+    // ordinary invalidations (knob/param drags, hover, WM_SIZE without child moves) on async coalesced WM_PAINT.
+    // No-op while flushLayoutBatchNow() is already on the stack so re-entrant callbacks cannot nest flushes.
+    struct LayoutBatchScope {
+        Canvas* c;
+        bool pinned;
+        bool paintOnInv;
+        explicit LayoutBatchScope(Canvas* p, bool paintOnInvalidate = false)
+            : c((p && !p->flushingBatch_) ? p : nullptr),
+              pinned(c && !c->inDtor_),
+              paintOnInv(c && paintOnInvalidate) {
+            if (c) {
+                if (pinned) c->addRef();
+                ++c->layoutBatchDepth_;
+                if (paintOnInv) ++c->batchPaintOnInvDepth_;
+            }
+        }
+        ~LayoutBatchScope();
+        LayoutBatchScope(const LayoutBatchScope&) = delete;
+        LayoutBatchScope& operator=(const LayoutBatchScope&) = delete;
+    };
     // The size the host gets from getSize before it sizes the view (DIPs, both a multiple of 8: see rect_). Before
     // the canvas is handed to Cubase only.
     void setInitialSize(int w, int h);
@@ -164,7 +187,12 @@ public:
 
     void invalidate();
     void captureMouse(bool on);
-    void focus();
+    void focus();                  // no-op while the canvas's text input holds the focus (textinput.h)
+    // Text input (textinput.cpp): a WM_KEYDOWN / WM_KEYUP / WM_CHAR the sink got for this canvas's field, run like the
+    // canvas's own (key callback, surrogate pairing): true when the class consumed it. textInputEnded: the core ended the
+    // field's input, the class hears focus(c, 0) (not while the canvas is dying or muted for its mod's unload).
+    bool textInputKey(UINT msg, WPARAM wp, LPARAM lp);
+    void textInputEnded();
     void setCursor(int c) { cursor_ = c; }
     void setTooltip(const char* utf8, const CuRect* anchorDip);
     CuRect bounds() const { return { 0, 0, w_, h_ }; }
@@ -188,6 +216,7 @@ private:
     void mouse(CuMouseKind k, LPARAM lp, WPARAM wp, int button, float wheelY = 0, float wheelX = 0);
     void sendFocus(bool focused);
     bool sendKey(const CuKeyEvent& e);     // true: the class consumed it
+    bool sendChar(wchar_t u);              // one WM_CHAR unit: true when the class consumed it, or a surrogate half was taken
     int modifiers() const;
     void notifyHidden(bool going = false);
     void notifyDetaching();
@@ -222,21 +251,18 @@ private:
     bool deferredPaint_ = false;
     bool firstPaintLogged_ = false;
     int  layoutBatchDepth_ = 0;
+    int  batchPaintOnInvDepth_ = 0;
+    bool flushingBatch_ = false;
     bool batchHasDirty_ = false;
+    bool batchInvalidated_ = false;
     RECT batchDirtyRect_{};
     int64_t attachedQpc_ = 0;
     double lastPaintModMs_ = 0.0;
     double lastPaintEndMs_ = 0.0;
-    struct LayoutBatchScope {
-        Canvas* c;
-        explicit LayoutBatchScope(Canvas* p) : c(p) { if (c) ++c->layoutBatchDepth_; }
-        ~LayoutBatchScope();
-        LayoutBatchScope(const LayoutBatchScope&) = delete;
-        LayoutBatchScope& operator=(const LayoutBatchScope&) = delete;
-    };
     struct SuspendLayoutBatchScope {
         Canvas* c;
         int saved;
+        int savedPaintOnInv;
         explicit SuspendLayoutBatchScope(Canvas* p);
         ~SuspendLayoutBatchScope();
         SuspendLayoutBatchScope(const SuspendLayoutBatchScope&) = delete;

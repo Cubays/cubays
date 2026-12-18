@@ -4,10 +4,12 @@
 // switch's warning glyph, shown without activation. Text follows Cubase's UI language. A Restart button runs Cubase's
 // own File > Restart Application command (its save prompt and relaunch), labelled with Cubase's text for it. After an
 // error (a mod crash or a core fault) the button first asks whether to save a copy of the project (restartNow).
+// flash(): a second, short-lived popup in the same corner for a one-off message (the update check's answer): it closes by itself.
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 #include "canvas.h"
@@ -65,6 +67,31 @@ bool g_stopped = false;                          // stop() ran: later faults are
 std::string g_earlyWhere;                        // faults before start() (runtime start steps): shown once the notice runs
 int g_earlyTimes = 0;
 
+// The flash popup (flash()): one at a time; a newer message replaces it.
+struct Toast {
+    std::string title; std::vector<std::string> lines; bool failure = false; unsigned ms = 5000; ULONGLONG queuedAt = 0;
+    bool progress = false;                       // progressStart(): a bar and a Cancel button, no time limit
+    float fraction = -1;
+    bool cancellable = true;
+    std::string cancelLabel;
+};
+Toast g_toast;
+Toast g_held;                                    // a flash() that came while a progress popup was up: shown after it
+bool g_heldPending = false;
+bool g_progActive = false;                       // g_toast is a progress popup (until progressEnd)
+std::function<void()> g_progCancel;
+CuRect g_toastBtnR{};
+bool g_toastHotBtn = false, g_toastArmedBtn = false;
+bool g_toastPending = false;                     // g_toast waits for a window to show in
+Canvas* g_toastCanvas = nullptr;                 // the popup on screen
+HWND g_toastOwner = nullptr;
+ULONGLONG g_toastShownAt = 0;
+bool g_toastHotClose = false, g_toastArmed = false;
+CuRect g_toastCloseR{};
+constexpr ULONGLONG kToastWaitMs = 60000;        // a message that found no window for this long is dropped: it would be stale
+constexpr float kToastGap = 8;                   // between the flash popup and the "Restart needed" popup under it
+constexpr float kBarGap = 8, kBarH = 6;          // the progress bar under the lines
+
 bool zh() { return !strcmp(i18n::uiLanguage(), "zh"); }
 const char* T(const char* en, const char* zhs) { return zh() ? zhs : en; }
 
@@ -85,6 +112,10 @@ std::string lineOf(const Item& it)
     }
     std::string n = nameOf(it);
     if (it.how == Change::Crashed) return n + T(" crashed", " 崩溃了");
+    if (it.how == Change::CubaseFault)
+        return T("A fault happened inside Cubase while ", "") + n + T(" had a dialog open", " 打开对话框期间，Cubase 内部出错");
+    if (it.how == Change::Uninstalled) return n + T(" was uninstalled", " 已卸载");
+    if (it.how == Change::TurnsOff) return n + T(" turns off after Cubase restarts", " 将在 Cubase 重启后关闭");
     return it.how == Change::Removed ? n + T(" was removed", " 已移除") : n + T(" was updated", " 已更新");
 }
 
@@ -104,7 +135,7 @@ std::vector<std::string> announced()
         ++shown;
     }
     bool unstable = g_unstableNote;                    // what an error means for the project, once
-    for (auto& it : g_items) unstable |= it.announced && it.how == Change::Crashed;
+    for (auto& it : g_items) unstable |= it.announced && (it.how == Change::Crashed || it.how == Change::CubaseFault);
     if (unstable)
         r.push_back(T("Cubase is now unstable: saving makes a new version of the project.",
                       "Cubase 已进入不稳定状态：保存会另存为项目的新版本。"));
@@ -116,7 +147,7 @@ std::string footer()
     const Item* one = nullptr;
     size_t n = 0;
     bool crashed = false;
-    for (auto& it : g_items) if (it.announced) { one = &it; ++n; crashed |= it.how == Change::Crashed; }
+    for (auto& it : g_items) if (it.announced) { one = &it; ++n; crashed |= it.how == Change::Crashed || it.how == Change::CubaseFault; }
     bool fault = std::any_of(g_items.begin(), g_items.end(), [](const Item& i) { return i.announced && i.how == Change::Fault; });
     if (crashed || fault) {                                       // first: the user's work is at stake
         if (!g_btnLabel.empty() && g_copyOffered) return T("Restart Cubase: you can save a copy of the project first.", "重启 Cubase：重启前可先保存项目副本。");
@@ -124,6 +155,8 @@ std::string footer()
     }
     if (n != 1) return T("Restart Cubase to apply the changes.", "重启 Cubase 后生效。");
     if (one->how == Change::Removed) return T("Restart Cubase to unload it.", "重启 Cubase 后卸载。");
+    if (one->how == Change::Uninstalled) return T("Restart Cubase to finish uninstalling it.", "重启 Cubase 后完成卸载。");
+    if (one->how == Change::TurnsOff) return T("Restart Cubase to turn it off.", "重启 Cubase 后关闭它。");
     if (one->key.rfind("mod:", 0) == 0) return T("Restart Cubase to load the new version.", "重启 Cubase 后加载新版本。");
     return T("Restart Cubase to use the new version.", "重启 Cubase 后使用新版本。");
 }
@@ -186,7 +219,8 @@ bool inRect(CuRect r, CuPoint p) { return r.w > 0 && p.x >= r.x && p.y >= r.y &&
 
 bool errorItems()
 {
-    return std::any_of(g_items.begin(), g_items.end(), [](const Item& i) { return i.how == Change::Crashed || i.how == Change::Fault; });
+    return std::any_of(g_items.begin(), g_items.end(),
+                       [](const Item& i) { return i.how == Change::Crashed || i.how == Change::Fault || i.how == Change::CubaseFault; });
 }
 
 // Whether the Restart button will ask about a copy now (askSaveCopy's first three exits are the ones that do not): a project
@@ -469,6 +503,158 @@ void follow(bool resize)
     }
 }
 
+// ------------------------------------------------------------------ flash popup
+// Same frame as the restart notice (palette header, close cross), no button, shown without activation; it closes after
+// its time, or with the cross. It sits in the corner, above the restart notice when that is up.
+void paintToast(void*, CuCanvas c)
+{
+    auto* k = reinterpret_cast<Canvas*>(c);
+    CuRect b = k->bounds();
+    g_toastCloseR = { b.w - 32, 6, 26, 24 };
+    k->fillRect(b, style::color(CU_COL_BACKGROUND), tabhost::kPaletteRad);
+    tabhost::paintPaletteHeader(k, g_toast.title.c_str(), g_toastCloseR, g_toastHotClose);
+    float y = tabhost::kPaletteHead + kPadY;
+    k->icon({ kPadX, y - 1, kIconW, kRow + 2 }, style::iconGlyph(g_toast.failure ? "warningIcon" : "pluginIcon"),
+            g_toast.failure ? style::color(CU_COL_WARNING) : style::color(CU_COL_ACCENT), 22);
+    float x = kPadX + kIconW + 8;
+    for (size_t i = 0; i < g_toast.lines.size(); ++i) {
+        k->text({ x, y, b.w - x - kPadX, kRow }, g_toast.lines[i].c_str(), CU_FONT_LABEL,
+                i == 0 ? style::color(CU_COL_TEXT) : style::color(CU_COL_TEXT_DIM), CU_ALIGN_LEFT);
+        y += kRow;
+    }
+    g_toastBtnR = {};
+    if (g_toast.progress) {                      // the bar, then Cancel
+        y += kBarGap;
+        CuRect track{ x, y, b.w - x - kPadX, kBarH };
+        k->fillRect(track, style::color(CU_COL_FIELD_DEEP), kBarH / 2);
+        if (g_toast.fraction > 0) {
+            CuRect fill = track;
+            fill.w = std::max(kBarH, track.w * std::min(1.f, g_toast.fraction));
+            k->fillRect(fill, style::color(CU_COL_ACCENT), kBarH / 2);
+        }
+        float bw = std::max(kBtnMinW, k->measure(g_toast.cancelLabel.c_str(), CU_FONT_LABEL) + 2 * kBtnPad);
+        g_toastBtnR = { b.w - kPadX - bw, y + kBarH + kBtnGap, bw, kBtnH };
+        tabhost::paintPaletteButton(k, g_toastBtnR, g_toast.cancelLabel.c_str(), g_toast.cancellable, g_toastHotBtn,
+                                    g_toastArmedBtn && g_toastHotBtn);
+    }
+    k->strokeRect(b, style::color(CU_COL_POPUP_BORDER), tabhost::kPaletteRad, 1);
+}
+
+void closeToast(const char* why = nullptr)
+{
+    if (!g_toastCanvas) return;
+    if (why) CU_LOGI("notice: flash closed (%s)", why);
+    Canvas* k = g_toastCanvas;
+    k->closePopup();                             // its close handler clears g_toastCanvas and releases
+    g_toastCanvas = nullptr;
+}
+
+// Cancel was pressed on the progress popup: once (the button goes dim), then the owner's handler runs.
+void pressCancel()
+{
+    if (!g_progActive || !g_toast.cancellable) return;
+    g_toast.cancellable = false;
+    if (g_toastCanvas) g_toastCanvas->invalidate();
+    CU_LOGI("notice: progress popup: Cancel pressed");
+    if (g_progCancel) g_progCancel();
+}
+
+void mouseToast(void*, CuCanvas c, const CuMouseEvent* e)
+{
+    auto* k = reinterpret_cast<Canvas*>(c);
+    bool in = inRect(g_toastCloseR, e->pos);
+    bool inBtn = g_toast.progress && g_toast.cancellable && inRect(g_toastBtnR, e->pos);
+    if (e->kind == CU_MOUSE_MOVE || e->kind == CU_MOUSE_LEAVE) {
+        bool hot = e->kind != CU_MOUSE_LEAVE && in;
+        bool hotB = e->kind != CU_MOUSE_LEAVE && inBtn;
+        if (hot != g_toastHotClose || hotB != g_toastHotBtn) { g_toastHotClose = hot; g_toastHotBtn = hotB; k->invalidate(); }
+        k->setCursor(0);
+    } else if (e->kind == CU_MOUSE_DOWN && e->buttons == CU_BUTTON_LEFT) {
+        g_toastArmed = in;
+        g_toastHotBtn = g_toastArmedBtn = inBtn;
+        k->invalidate();
+    } else if (e->kind == CU_MOUSE_UP && e->buttons == CU_BUTTON_LEFT) {
+        bool hit = g_toastArmed && in, hitBtn = g_toastArmedBtn && inBtn;
+        g_toastArmed = g_toastArmedBtn = false;
+        k->invalidate();
+        if (hit) postToUi([] { closeToast("closed with its cross"); });   // not from inside the popup's own callback
+        else if (hitBtn) postToUi([] { pressCancel(); });
+    }
+}
+
+void sizeForToast(Canvas* k, float& w, float& h)
+{
+    float tw = k->measure(g_toast.title.c_str(), CU_FONT_LABEL) + 60;
+    for (size_t i = 0; i < g_toast.lines.size(); ++i) {
+        if (g_toast.progress && i > 0) break;    // the detail line changes all the time: the popup keeps its width
+        tw = std::max(tw, k->measure(g_toast.lines[i].c_str(), CU_FONT_LABEL));
+    }
+    w = std::clamp(kPadX + kIconW + 8 + tw + kPadX + 4, kMinW, kMaxW);
+    h = tabhost::kPaletteHead + kPadY + std::max<size_t>(g_toast.lines.size(), 1) * kRow + kPadY;
+    if (g_toast.progress) h += kBarGap + kBarH + kBtnGap + kBtnH;
+}
+
+RECT placeToast(HWND owner, float sc, float w, float h)
+{
+    RECT r = placeRect(owner, sc, w, h);
+    if (g_canvas && g_canvas->hwnd()) {             // the restart notice keeps the corner: the flash goes above it
+        RECT rn{};
+        GetWindowRect(g_canvas->hwnd(), &rn);
+        int ph = r.bottom - r.top, gap = (int)std::lround(kToastGap * sc);
+        int bottom = rn.top - gap;
+        MONITORINFO mi{ sizeof mi };
+        int minTop = GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mi) ? mi.rcWork.top : 0;
+        r.top = std::max<int>(minTop, bottom - ph);
+        r.bottom = r.top + ph;
+    }
+    return r;
+}
+
+void showToast(HWND owner)
+{
+    auto b = std::make_shared<CanvasBinding>();
+    b->owner = "cubays";
+    b->cls.paint = paintToast;
+    b->cls.mouse = mouseToast;
+    auto* k = new Canvas(b);
+    float w, h;
+    sizeForToast(k, w, h);
+    RECT wr{};
+    GetWindowRect(owner, &wr);
+    POINT corner{ wr.right - 1, wr.bottom - 1 };
+    RECT r = placeToast(owner, Canvas::monitorScaleForPoint(corner), w, h);
+    g_toastHotClose = g_toastArmed = g_toastHotBtn = g_toastArmedBtn = false;
+    if (!k->attachPopup(owner, r, [k] { if (g_toastCanvas == k) g_toastCanvas = nullptr; k->release(); }, true)) { k->release(); return; }
+    g_toastCanvas = k;
+    g_toastOwner = GetAncestor(owner, GA_ROOT);
+    g_toastShownAt = GetTickCount64();
+    g_toastPending = false;
+    CU_LOGI("notice: flash shown (%s: %s)", g_toast.title.c_str(), g_toast.lines.empty() ? "" : g_toast.lines[0].c_str());
+}
+
+void tickToast()
+{
+    if (g_toastCanvas) {
+        if (!g_toast.progress && GetTickCount64() - g_toastShownAt >= g_toast.ms) { closeToast("time is up"); return; }
+        if (!usable(g_toastOwner)) { closeToast("its window is gone or minimized"); return; }
+        if (g_div % 8 == 0 && g_toastCanvas->hwnd()) {   // window moved, or the restart notice came or went
+            float sc = g_toastCanvas->scale() > 0.1f ? g_toastCanvas->scale() : 1.f;
+            float w, h;
+            sizeForToast(g_toastCanvas, w, h);
+            RECT r = placeToast(g_toastOwner, sc, w, h), cur{};
+            GetWindowRect(g_toastCanvas->hwnd(), &cur);
+            if (cur.left != r.left || cur.top != r.top || cur.right != r.right || cur.bottom != r.bottom) {
+                SetWindowPos(g_toastCanvas->hwnd(), nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                g_toastCanvas->invalidate();
+            }
+        }
+        return;
+    }
+    if (!g_toastPending) return;
+    if (!g_toast.progress && GetTickCount64() - g_toast.queuedAt >= kToastWaitMs) { g_toastPending = false; CU_LOGI("notice: flash dropped - no window to show it in"); return; }
+    if (HWND owner = pickOwner()) showToast(owner);
+}
+
 // ------------------------------------------------------------------ installed core
 struct FileId {
     bool ok = false;
@@ -530,6 +716,7 @@ void checkCore()
 void tick()
 {
     ++g_div;
+    tickToast();
     if (g_div % 30 == 0) checkCore();
     if (g_div % 15 == 0 && errorItems()) g_copyOffered = copyOffered();
     if (g_latchUntil && !latched()) { g_latchUntil = 0; if (g_canvas) g_canvas->invalidate(); }   // the button is back on
@@ -573,6 +760,11 @@ void start()
 void stop()
 {
     g_stopped = true;
+    g_toastPending = false;
+    g_progActive = false;
+    g_heldPending = false;
+    g_progCancel = nullptr;
+    closeToast();
     if (g_tickerId) { removeTicker(g_tickerId); g_tickerId = 0; }
     closeNow();
 }
@@ -583,9 +775,66 @@ void report(const std::string& key, const std::string& name, Change how)
     g_items.push_back({ key, name, how, false });
     g_latchUntil = 0;                            // a new change: the button is worth pressing again
     g_lastReport = GetTickCount64();
-    if (how == Change::Crashed) CU_LOGI("notice: %s, Cubase unstable: save and restart", key.c_str());
+    if (how == Change::Crashed || how == Change::CubaseFault) CU_LOGI("notice: %s, Cubase unstable: save and restart", key.c_str());
+    else if (how == Change::Uninstalled) CU_LOGI("notice: %s uninstalled, its files go at the next start", key.c_str());
+    else if (how == Change::TurnsOff) CU_LOGI("notice: %s switched off, it stops at the next start", key.c_str());
     else CU_LOGI("notice: %s %s on disk, restart Cubase to apply", key.c_str(), how == Change::Removed ? "removed" : "changed");
 }
+
+void flash(const std::string& title, const std::vector<std::string>& lines, bool failure, unsigned ms)
+{
+    if (!g_tickerId) { CU_LOGI("notice: flash not shown (the notice is not running): %s", lines.empty() ? title.c_str() : lines[0].c_str()); return; }
+    if (g_progActive) {                          // the progress popup keeps its place; this one shows when it ends
+        g_held = { title, lines, failure, ms ? ms : 5000, 0 };
+        g_heldPending = true;
+        return;
+    }
+    closeToast();                                // a newer message replaces the one on screen
+    g_toast = { title, lines, failure, ms ? ms : 5000, GetTickCount64() };
+    g_toastPending = true;
+}
+
+void progressStart(const std::string& title, const std::string& line, const std::string& detail, float fraction,
+                   std::function<void()> onCancel)
+{
+    if (!g_tickerId) { CU_LOGI("notice: progress not shown (the notice is not running): %s", line.c_str()); return; }
+    closeToast();
+    g_toast = { title, { line, detail }, false, 0, GetTickCount64() };
+    g_toast.progress = true;
+    g_toast.fraction = fraction;
+    g_toast.cancellable = true;
+    g_toast.cancelLabel = narrow(cubaseWord(L"Cancel", "取消"));
+    g_progCancel = std::move(onCancel);
+    g_progActive = true;
+    g_toastPending = true;
+    g_heldPending = false;
+}
+
+void progressUpdate(const std::string& line, const std::string& detail, float fraction)
+{
+    if (!g_progActive) return;
+    g_toast.lines = { line, detail };
+    g_toast.fraction = fraction;
+    if (g_toastCanvas) g_toastCanvas->invalidate();
+}
+
+void progressEnd()
+{
+    if (!g_progActive) return;
+    g_progActive = false;
+    g_progCancel = nullptr;
+    g_toastPending = false;
+    closeToast("progress ended");
+    g_toast.progress = false;
+    if (g_heldPending) {                         // what was said meanwhile
+        g_held.queuedAt = GetTickCount64();
+        g_toast = g_held;
+        g_toastPending = true;
+        g_heldPending = false;
+    }
+}
+
+bool progressActive() { return g_progActive; }
 
 void reportFault(const std::string& where, int times)
 {
@@ -612,7 +861,7 @@ void withdraw(const std::string& key)
     auto it = std::find_if(g_items.begin(), g_items.end(), [&](const Item& i) { return i.key == key; });
     if (it == g_items.end()) return;
     g_items.erase(it);
-    CU_LOGI("notice: %s is the running one again", key.c_str());
+    CU_LOGI("notice: %s withdrawn (no restart needed for it now)", key.c_str());
 }
 
 bool errorPending() { return errorItems(); }

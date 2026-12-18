@@ -26,6 +26,9 @@ std::wstring skinPath();                           // <Cubase>\Skins\skin.srf
 // style.json "nativeSettingsPage" (default true): the Settings Mods page is built
 // from Cubase's own widgets; false shows the canvas manager there instead.
 bool nativeSettingsPage();
+// style.json "developer": true or CUBAYS_DEV=1 in the environment: enables dev-only UI
+// (Lower Zone Mods tab, Settings > Mods Widget Samples).
+bool developerMode();
 
 // Read one file out of an SRF3 archive (Cubase skin format).
 bool srfRead(const std::wstring& srfPath, const char* entry, std::string& out);

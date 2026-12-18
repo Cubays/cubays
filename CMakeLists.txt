@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Cubays VERSION 0.16.3 LANGUAGES C CXX)
+project(Cubays VERSION 1.0.0 LANGUAGES C CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Cubays targets Cubase on Windows x64 and must be built with MSVC x64 "
@@ -23,6 +23,23 @@ add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _ITERATOR_
                         _WIN32_WINNT=0x0A00 WINVER=0x0A00 NTDDI_VERSION=0x0A00000C
                         _CRT_SECURE_NO_WARNINGS)
 add_link_options(/DEBUG /OPT:REF /OPT:ICF)
+
+# No build-machine path in a shipped binary: the debug directory names only the PDB file (the PDB itself is still written next
+# to the DLL; a debugger finds it there or on its symbol path), and __FILE__ (assert messages of the third-party C code) is cut
+# at the source and build folders. Called below for every target but the stub: its command lines stay as they are (install.ps1
+# compares its hash, a changed stub needs an elevated reinstall; it has no PDB). /PDBALTPATH takes the name spelled out because
+# the NMake generator writes the linker's %_PDB% as %%_PDB%%.
+function(cu_no_build_paths)
+  foreach(t IN LISTS ARGN)
+    foreach(d "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
+      target_compile_options(${t} PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:/d1trimfile:${d}/>)
+    endforeach()
+    get_target_property(type ${t} TYPE)
+    if(NOT type STREQUAL "STATIC_LIBRARY")
+      target_link_options(${t} PRIVATE /PDBALTPATH:$<TARGET_PDB_FILE_NAME:${t}>)
+    endif()
+  endforeach()
+endfunction()
 
 set(TP ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 
@@ -81,8 +98,20 @@ target_link_libraries(Cubays PRIVATE shell32 ole32 user32)
 target_compile_options(Cubays PRIVATE /Brepro)
 target_link_options(Cubays PRIVATE /Brepro /DEBUG:NONE)   # no PDB: its GUID is not reproducible
 
+# Generated version resources for CubaysCore.dll and ui.dll (from project VERSION; stub keeps its own 0.1.0 rc so its /Brepro hash stays stable).
+set(CU_RC_DESCRIPTION "Cubays core mod loader")
+set(CU_RC_INTERNAL_NAME "CubaysCore")
+set(CU_RC_ORIGINAL_FILENAME "CubaysCore.dll")
+configure_file(loader/res/component_version.rc.in "${CMAKE_CURRENT_BINARY_DIR}/core_version.rc" @ONLY)
+
+set(CU_RC_DESCRIPTION "Cubays Settings UI module")
+set(CU_RC_INTERNAL_NAME "ui")
+set(CU_RC_ORIGINAL_FILENAME "ui.dll")
+configure_file(loader/res/component_version.rc.in "${CMAKE_CURRENT_BINARY_DIR}/ui_version.rc" @ONLY)
+
 # --- Core: CubaysCore.dll (%APPDATA%\Cubays\runtime, loaded by the stub) ---
 add_library(CubaysCore SHARED
+  "${CMAKE_CURRENT_BINARY_DIR}/core_version.rc"
   loader/src/core_main.cpp
   loader/src/runtime.cpp
   loader/src/log.cpp
@@ -91,12 +120,18 @@ add_library(CubaysCore SHARED
   loader/src/keycmd_logic.cpp
   loader/src/hooks.cpp
   loader/src/symbols.cpp
+  loader/src/symbols_logic.cpp
+  loader/src/service.cpp
+  loader/src/service_logic.cpp
+  loader/src/service_internals.cpp
   loader/src/cubase.cpp
   loader/src/embed.cpp
   loader/src/childview.cpp
   loader/src/topbar.cpp
   loader/src/qc.cpp
   loader/src/controller.cpp
+  loader/src/coreprefs.cpp
+  loader/src/pagehost.cpp
   loader/src/zonetab.cpp
   loader/src/zone_logic.cpp
   loader/src/zonecheck.cpp
@@ -104,6 +139,10 @@ add_library(CubaysCore SHARED
   loader/src/inspector_logic.cpp
   loader/src/tabhost.cpp
   loader/src/canvas.cpp
+  loader/src/textinput.cpp
+  loader/src/textinput_logic.cpp
+  loader/src/textmemo.cpp
+  loader/src/textmemo_logic.cpp
   loader/src/tooltip.cpp
   loader/src/snapshot.cpp
   loader/src/style.cpp
@@ -111,6 +150,7 @@ add_library(CubaysCore SHARED
   loader/src/tracks_logic.cpp
   loader/src/mods.cpp
   loader/src/modsettings.cpp
+  loader/src/modtext_logic.cpp
   loader/src/settingtext.cpp
   loader/src/settings.cpp
   loader/src/i18n.cpp
@@ -119,12 +159,18 @@ add_library(CubaysCore SHARED
   loader/src/manager.cpp
   loader/src/manager_zip.cpp
   loader/src/notice.cpp
+  loader/src/safestart.cpp
   loader/src/projectdata.cpp
   loader/src/projectdata_logic.cpp
   loader/src/skinext.cpp
   loader/src/skinext_logic.cpp
   loader/src/undo.cpp
   loader/src/undo_logic.cpp
+  loader/src/http.cpp
+  loader/src/update.cpp
+  loader/src/update_logic.cpp
+  loader/src/updater.cpp
+  loader/src/changelog_logic.cpp
   ${VST3_PLUGINTERFACES_DIR}/pluginterfaces/base/funknown.cpp)
 # The core's version (this project's) and the build's git short hash go to the start-up log line (runtime.cpp only).
 set(CU_GIT_HASH "unknown")
@@ -140,19 +186,22 @@ set_source_files_properties(loader/src/runtime.cpp PROPERTIES
   COMPILE_DEFINITIONS "CU_CORE_VERSION=\"${PROJECT_VERSION}\";CU_CORE_GIT=\"${CU_GIT_HASH}\"")
 target_include_directories(CubaysCore PRIVATE loader/src loader/ui ${TP} ${VST3_PLUGINTERFACES_DIR})
 target_link_libraries(CubaysCore PRIVATE cubays_sdk minhook miniz
-  d2d1 dwrite dwmapi windowscodecs version shlwapi shell32 comdlg32 ole32 user32 bcrypt)
+  d2d1 dwrite dwmapi windowscodecs version shlwapi shell32 comdlg32 ole32 user32 bcrypt winhttp)
 
 # --- Settings UI module: runtime\ui\ui.dll, loaded like a mod (hot reload) -------
 # Everything that draws the Settings -> Mods page. Uses only the mod SDK plus the
 # loader-internal table in loader/ui/uiapi.h, so it can be rebuilt while Cubase runs.
 add_library(cubays_ui SHARED
+  "${CMAKE_CURRENT_BINARY_DIR}/ui_version.rc"
   loader/ui/main.cpp
   loader/ui/modspage.cpp
   loader/ui/skinui.cpp
+  loader/src/modtext_logic.cpp
   loader/src/zone_logic.cpp)
 target_include_directories(cubays_ui PRIVATE loader/ui)
-target_link_libraries(cubays_ui PRIVATE cubays_sdk)
+target_link_libraries(cubays_ui PRIVATE cubays_sdk user32)
 set_target_properties(cubays_ui PROPERTIES OUTPUT_NAME "ui")
+cu_no_build_paths(minhook miniz CubaysCore cubays_ui)
 
 # Offline check of the pure key-command logic (no Cubase): build/cubays-keycmd-selftest.exe
 add_executable(cubays_keycmd_selftest
@@ -242,6 +291,83 @@ add_executable(cubays_undo_selftest
 set_target_properties(cubays_undo_selftest PROPERTIES OUTPUT_NAME "cubays-undo-selftest")
 target_include_directories(cubays_undo_selftest PRIVATE loader/src)
 
+# Offline check of log levels, size-cap rotation and stale pid-log cleanup (no Cubase): build/cubays-log-selftest.exe
+add_executable(cubays_log_selftest
+  loader/src/log.cpp
+  loader/selftest/log_selftest.cpp)
+set_target_properties(cubays_log_selftest PROPERTIES OUTPUT_NAME "cubays-log-selftest")
+target_include_directories(cubays_log_selftest PRIVATE loader/src)
+target_link_libraries(cubays_log_selftest PRIVATE shell32 ole32)
+
+# Offline check of localized mod errors, zone placeholders, CJK/Latin line breaking, Unicode search and modal-poll rules:
+# build/cubays-modtext-selftest.exe
+add_executable(cubays_modtext_selftest
+  loader/src/modtext_logic.cpp
+  loader/selftest/modtext_selftest.cpp)
+set_target_properties(cubays_modtext_selftest PROPERTIES OUTPUT_NAME "cubays-modtext-selftest")
+target_include_directories(cubays_modtext_selftest PRIVATE loader/src)
+target_link_libraries(cubays_modtext_selftest PRIVATE user32)
+
+# Offline check of the text-width memo's pure part: which text is kept, the key, the bounded table (no Cubase):
+# build/cubays-textmemo-selftest.exe
+add_executable(cubays_textmemo_selftest
+  loader/src/textmemo_logic.cpp
+  loader/selftest/textmemo_selftest.cpp)
+set_target_properties(cubays_textmemo_selftest PROPERTIES OUTPUT_NAME "cubays-textmemo-selftest")
+target_include_directories(cubays_textmemo_selftest PRIVATE loader/src)
+
+# Offline check of the text-input end paths, key routing and caret placement (no Cubase): build/cubays-textinput-selftest.exe
+add_executable(cubays_textinput_selftest
+  loader/src/textinput_logic.cpp
+  loader/selftest/textinput_selftest.cpp)
+set_target_properties(cubays_textinput_selftest PROPERTIES OUTPUT_NAME "cubays-textinput-selftest")
+target_include_directories(cubays_textinput_selftest PRIVATE loader/src)
+
+# Offline check of the update check's pure part: mod.json "repo", release assets, rate limit, changelog slicing (en / zh-CN),
+# the .sha256 format and digests, the state file, the check frequency, the update settings (Fixes only, mirror addresses and
+# their order, the version choice, downgrade detection), the check's notice text and the changelog viewer's view text (no
+# network): build/cubays-update-selftest.exe
+add_executable(cubays_update_selftest
+  loader/src/update_logic.cpp
+  loader/src/changelog_logic.cpp
+  loader/src/manager_zip.cpp
+  loader/src/projectdata_logic.cpp
+  loader/src/json.cpp
+  loader/selftest/update_selftest.cpp)
+set_target_properties(cubays_update_selftest PROPERTIES OUTPUT_NAME "cubays-update-selftest")
+target_include_directories(cubays_update_selftest PRIVATE loader/src)
+target_link_libraries(cubays_update_selftest PRIVATE miniz bcrypt)
+
+# Offline check of the core's own settings file cubays.json (no Cubase): build/cubays-coreprefs-selftest.exe
+add_executable(cubays_coreprefs_selftest
+  loader/src/coreprefs.cpp
+  loader/src/json.cpp
+  loader/src/log.cpp
+  loader/selftest/coreprefs_selftest.cpp)
+set_target_properties(cubays_coreprefs_selftest PROPERTIES OUTPUT_NAME "cubays-coreprefs-selftest")
+target_include_directories(cubays_coreprefs_selftest PRIVATE loader/src)
+target_link_libraries(cubays_coreprefs_selftest PRIVATE cubays_sdk shell32 ole32)
+
+# Offline check of the SDK header cubays/internals.hpp (fake vtables, FStrings, bad pointers; no Cubase):
+# build/cubays-internals-hpp-selftest.exe
+add_executable(cubays_internals_hpp_selftest loader/selftest/internals_hpp_selftest.cpp)
+set_target_properties(cubays_internals_hpp_selftest PROPERTIES OUTPUT_NAME "cubays-internals-hpp-selftest")
+target_link_libraries(cubays_internals_hpp_selftest PRIVATE cubays_sdk)
+
+# Offline check of the core service registry (CuHost::service: unknown name, wrong version, retired host, off the UI
+# thread, shutdown, init once, a start that faults or unwinds), the service header contract (CU_SVC_HAS_FN, layouts,
+# also compiled as C11), every built-in service against its SDK header and docs/API-INDEX.md (read from the source
+# tree), and the symbol map's override isolation (no Cubase): build/cubays-service-selftest.exe
+add_executable(cubays_service_selftest
+  loader/src/service_logic.cpp
+  loader/src/symbols_logic.cpp
+  loader/selftest/service_selftest.cpp
+  loader/selftest/service_header_c.c)
+set_target_properties(cubays_service_selftest PROPERTIES OUTPUT_NAME "cubays-service-selftest" C_STANDARD 11 C_STANDARD_REQUIRED ON)
+target_include_directories(cubays_service_selftest PRIVATE loader/src)
+target_compile_definitions(cubays_service_selftest PRIVATE CUBAYS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(cubays_service_selftest PRIVATE cubays_sdk)
+
 # The selftests run with every build (a target with no output is always out of date; naming a selftest in COMMAND
 # builds it first): a failed check fails the build.
 add_custom_target(selftests ALL
@@ -256,6 +382,14 @@ add_custom_target(selftests ALL
   COMMAND cubays_manager_selftest
   COMMAND cubays_skinext_selftest
   COMMAND cubays_undo_selftest
+  COMMAND cubays_log_selftest
+  COMMAND cubays_modtext_selftest
+  COMMAND cubays_textinput_selftest
+  COMMAND cubays_textmemo_selftest
+  COMMAND cubays_update_selftest
+  COMMAND cubays_coreprefs_selftest
+  COMMAND cubays_internals_hpp_selftest
+  COMMAND cubays_service_selftest
   COMMENT "Running the selftests")
 
 # Mods are NOT built here: each mod is its own repository and builds against the SDK copy it carries
@@ -270,6 +404,8 @@ add_custom_target(dist ALL
   COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE-EXCEPTION
           ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.txt ${DIST}/runtime/licenses/
   COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:CubaysCore> ${DIST}/runtime/
+  # The changelog travels with the core: Settings > Mods > Cubays shows it (core 1.0.0).
+  COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/CHANGELOG.md ${CMAKE_CURRENT_SOURCE_DIR}/CHANGELOG.zh-CN.md ${DIST}/runtime/
   COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:cubays_ui> ${DIST}/runtime/ui/
   DEPENDS Cubays CubaysCore cubays_ui
   COMMENT "Staging dist/")

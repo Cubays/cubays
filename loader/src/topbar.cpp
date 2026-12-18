@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <windowsx.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -778,12 +779,18 @@ void PopupDep::update(FUnknown*, int32 message)
     release();
 }
 
+void dropPanelMsgHook();
+
 void detachAndReleaseTracked(TrackedPopup* p, bool closeWindow, bool deferCtrlRelease)
 {
     if (!p || p->closing) return;
     p->closing = true;
+    bool wasTrackPanel = (p->kind == PopupKind::TrackModPanel);
     auto it = std::find(g_popups.begin(), g_popups.end(), p);
     if (it != g_popups.end()) g_popups.erase(it);
+    if (wasTrackPanel && std::none_of(g_popups.begin(), g_popups.end(),
+                                      [](TrackedPopup* q) { return q && !q->closing && q->kind == PopupKind::TrackModPanel; }))
+        dropPanelMsgHook();
 
     void* win = p->win;
     void* effect = p->effect;
@@ -1269,6 +1276,78 @@ void* __fastcall hkPlugFrame(void* desc)
     return frame;
 }
 
+// Middle-button drag over a hosted TrackModPanel pans the owning canvas (e.g. Insert Rack rows and insert chain)
+// just like middle-button drag elsewhere in the row. Installed on the UI thread while at least one TrackModPanel
+// is open; wheel, left-button (knobs, buttons, card reorder) and right-button (menus) stay untouched on the panel.
+HHOOK g_panelMsgHook = nullptr;
+HWND  g_panelMbtnCanvas = nullptr;
+
+LRESULT CALLBACK panelGetMsgHook(int code, WPARAM wp, LPARAM lp)
+{
+    if (code == HC_ACTION && wp == PM_REMOVE) {
+        MSG* m = reinterpret_cast<MSG*>(lp);
+        if (m && (m->message == WM_MBUTTONDOWN || m->message == WM_MBUTTONDBLCLK || m->message == WM_MBUTTONUP) &&
+            m->hwnd && IsWindow(m->hwnd)) {
+            if (m->message == WM_MBUTTONUP) {
+                if (g_panelMbtnCanvas) {
+                    HWND target = g_panelMbtnCanvas;
+                    g_panelMbtnCanvas = nullptr;
+                    // Normally the canvas captured the mouse on down so WM_MBUTTONUP already targets it; if capture was
+                    // refused (e.g. modal confirm) or lost mid-drag, never let a stray button-up reach Cubase's panel.
+                    if (m->hwnd != target) {
+                        for (TrackedPopup* p : g_popups) {
+                            if (!p || p->closing || p->kind != PopupKind::TrackModPanel || !p->clipHwnd) continue;
+                            if (m->hwnd != p->clipHwnd && !IsChild(p->clipHwnd, m->hwnd)) continue;
+                            if (IsWindow(target)) {
+                                POINT pt{ GET_X_LPARAM(m->lParam), GET_Y_LPARAM(m->lParam) };
+                                MapWindowPoints(m->hwnd, target, &pt, 1);
+                                m->hwnd = target;
+                                m->lParam = MAKELPARAM(pt.x, pt.y);
+                            } else {
+                                m->message = WM_NULL;
+                            }
+                            break;
+                        }
+                    }
+                }
+            } else if (!g_popups.empty() && GetCapture() == nullptr) {
+                // Unconditional for every TrackModPanel regardless of owner or mod pan-readiness (swallows Cubase's own middle-drag tile scroll there).
+                for (TrackedPopup* p : g_popups) {
+                    if (!p || p->closing || p->kind != PopupKind::TrackModPanel || !p->clipHwnd || !p->canvas) continue;
+                    if (m->hwnd != p->clipHwnd && !IsChild(p->clipHwnd, m->hwnd)) continue;
+                    if (!Canvas::isAlive(p->canvas)) break;
+                    HWND canvasHwnd = p->canvas->hwnd();
+                    if (!canvasHwnd || !IsWindow(canvasHwnd)) break;
+                    POINT pt{ GET_X_LPARAM(m->lParam), GET_Y_LPARAM(m->lParam) };
+                    MapWindowPoints(m->hwnd, canvasHwnd, &pt, 1);
+                    m->hwnd = canvasHwnd;
+                    m->lParam = MAKELPARAM(pt.x, pt.y);
+                    g_panelMbtnCanvas = canvasHwnd;
+                    break;
+                }
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+void ensurePanelMsgHook()
+{
+    if (!onUiThread() || g_panelMsgHook) return;
+    g_panelMsgHook = SetWindowsHookExW(WH_GETMESSAGE, &panelGetMsgHook, nullptr, GetCurrentThreadId());
+    if (g_panelMsgHook) CU_LOGI("modulators panel: middle-button pan hook installed (WH_GETMESSAGE on the UI thread)");
+    else CU_LOGW("modulators panel: middle-button pan hook not installed (err %lu)", GetLastError());
+}
+
+void dropPanelMsgHook()
+{
+    g_panelMbtnCanvas = nullptr;
+    if (!g_panelMsgHook) return;
+    UnhookWindowsHookEx(g_panelMsgHook);
+    g_panelMsgHook = nullptr;
+    CU_LOGI("modulators panel: middle-button pan hook removed (no panel open)");
+}
+
 // Installed with the first panel; without it a panel is not opened (its GUIs would land off their cards).
 bool ensurePlugFrameHook()
 {
@@ -1365,6 +1444,7 @@ TrackedPopup* openTrackPanel(const std::string& owner, int panelId, void* panelT
     if (!cb::modulatorsPanelBindWindow(ctrl, win)) CU_LOGW("modulators panel %d: the project-close weak ref could not be set", panelId);
     if (!tracked->platformWin) CU_LOGW("modulators panel %d: its window has no Platform::Window: plug-in GUIs made later stay where Cubase puts them", panelId);
     g_popups.push_back(tracked);
+    ensurePanelMsgHook();
     return tracked;
 }
 
@@ -1575,6 +1655,7 @@ void shutdown()
     for (TrackedPopup* p : g_popups)
         if (p && p->kind == PopupKind::TrackModPanel) { p->notify = false; p->why = "Cubays shuts down"; }
     closePopupsMatching([](const TrackedPopup&) { return true; }, /*deferCtrlRelease=*/false);
+    dropPanelMsgHook();
     if (g_panelTicker) {
         removeTicker(g_panelTicker);
         g_panelTicker = 0;

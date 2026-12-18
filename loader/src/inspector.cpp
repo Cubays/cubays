@@ -350,6 +350,33 @@ int goLive(const std::shared_ptr<Section>& sp)
     return 0;
 }
 
+// The creators Cubase made for the two paths put a view listener on every body root they were given, and
+// unregisterProvider frees a creator without taking it off (zonetab.cpp detachCreator): off the roots we can vouch for. A
+// root sits above an attached canvas of the section, or nothing proves it alive: the section list may strip a root and let
+// it go, and its creator entry outlives it (no viewRemoved for native bodies).
+void detachCreators(Section& s)
+{
+    auto alive = [&s](void* view, void*) {
+        for (auto& [c, v] : g_views)
+            if (v.section == s.id && Canvas::isAlive(c) && !c->isDying() &&
+                cb::viewAboveCanvas(view, static_cast<IPlugView*>(c), c->frame(), kChainHops))
+                return true;
+        return false;
+    };
+    for (const std::string& path : { sectionPath(s), viewPath(s) }) {
+        cb::ZoneDetach d = cb::zoneDetachCreator(path.c_str(), alive);
+        if (!d.layout)
+            CU_LOGW("[%s] section %s: the creator's view listener at %s was not found: nothing detached", s.owner.c_str(),
+                    s.id.c_str(), path.c_str());
+        else if (d.skipped || d.failed)
+            CU_LOGW("[%s] section %s: creator view listener at %s detached from %d of %d view(s): %d not proven alive (left alone), "
+                    "%d failed", s.owner.c_str(), s.id.c_str(), path.c_str(), d.detached, d.observed, d.skipped, d.failed);
+        else if (d.observed)
+            CU_LOGI("[%s] section %s: creator view listener at %s detached from %d view(s)", s.owner.c_str(), s.id.c_str(),
+                    path.c_str(), d.detached);
+    }
+}
+
 // ProviderRegistry::remove deletes the entries synchronously (zonetab.cpp Provider::retire): nothing calls the provider
 // after unregisterProvider returns. The section list drops the item and its body views with it. The item first: when
 // it was the last one its bare node goes with it, and the Left Zone item a sync made for that node has to be out
@@ -360,6 +387,7 @@ void leaveLive(Section& s, bool releaseProvider = true)
     Provider* p = s.provider;
     s.provider = nullptr;
     if (auto* reg = registry()) {
+        detachCreators(s);                      // both before either unregister: the first rebuilds the zone and drops bodies
         reg->unregisterProvider(sectionPath(s).c_str());
         callCore("inspector section node", [] {
             if (cb::zoneNodeNoTab(kSectionNode) == 0) cb::dropLeftZoneItem("inspectoraudio");   // the node is gone
@@ -698,9 +726,15 @@ void endOwnerLoad(const std::string& owner, bool succeeded)
 
 void unregisterAll()
 {
-    // Process shutdown: out of the registry, providers and the Inspector's controllers deliberately leaked (views may
-    // still be released after our terminate()).
-    for (auto& [id, s] : g_sections) leaveLive(*s, false);
+    // Process shutdown: unbind every section canvas while mods are still alive, then remove from the registry;
+    // providers and the Inspector's controllers are deliberately leaked (views may still be released after terminate()).
+    std::vector<std::shared_ptr<Section>> all;
+    all.reserve(g_sections.size());
+    for (auto& [id, s] : g_sections) all.push_back(s);
+    for (auto& s : all) {
+        unbind(*s);
+        leaveLive(*s, false);
+    }
     g_sections.clear();
     g_views.clear();
     g_pending.clear();

@@ -3,7 +3,7 @@
 ; What it places:
 ;   Cubays.dll (the stub)      -> <Shared Components>\Cubays.dll   (needs admin; Cubase closed)
 ;   CubaysCore.dll, ui.dll,    -> %APPDATA%\Cubays\runtime\...
-;   licenses
+;   licenses, CHANGELOG*.md
 ;   uninstaller + license text -> %ProgramFiles%\Cubays
 ; Cubase's own program folder is never written. No registry value of Cubase or Steinberg is written; the only registry
 ; entry is the standard Windows "Apps" uninstall key that Inno Setup creates for this program.
@@ -69,6 +69,9 @@ Source: "{#DistDir}\SharedComponents\Cubays.dll"; DestDir: "{code:SharedDir}"; F
 Source: "{#DistDir}\runtime\CubaysCore.dll"; DestDir: "{code:DataDir}\runtime"; Flags: ignoreversion
 Source: "{#DistDir}\runtime\ui\ui.dll"; DestDir: "{code:DataDir}\runtime\ui"; Flags: ignoreversion
 Source: "{#DistDir}\runtime\licenses\*"; DestDir: "{code:DataDir}\runtime\licenses"; Flags: ignoreversion
+; the changelog of this version (Settings > Mods > Cubays > Changelog)
+Source: "{#DistDir}\runtime\CHANGELOG.md"; DestDir: "{code:DataDir}\runtime"; Flags: ignoreversion
+Source: "{#DistDir}\runtime\CHANGELOG.zh-CN.md"; DestDir: "{code:DataDir}\runtime"; Flags: ignoreversion
 ; the license texts next to the uninstaller
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE-EXCEPTION"; DestDir: "{app}"; Flags: ignoreversion

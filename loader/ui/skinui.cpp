@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include "../src/modtext_logic.h"
 #include "skinui.h"
 
 namespace cucu::skinui {
@@ -30,18 +31,24 @@ std::string stripIllegalXmlChars(const std::string& s)
     return out;
 }
 
+constexpr char kAsWritten = '\x01';      // leads text that must not go through Cubase's translator (see asWritten)
+
+bool isAsWritten(const std::string& s) { return !s.empty() && s[0] == kAsWritten; }
+
 // title= / tip= / units= / placeholder= text goes through Cubase's translator; non-ASCII text is written
-// as an i18n key the translator hook answers with the real UTF-16 string.
+// as an i18n key the translator hook answers with the real UTF-16 string. Text marked asWritten takes the
+// key path even when it is ASCII, so the translator hook answers it and Cubase's own table never sees it.
 std::string attr(const char* name, const std::string& raw)
 {
     if (raw.empty()) return {};
+    const bool asWritten = isAsWritten(raw);
     std::string v = stripIllegalXmlChars(raw);
     if (v.empty()) return {};
     bool translatable = !strcmp(name, "title") || !strcmp(name, "tip") || !strcmp(name, "units") ||
                         !strcmp(name, "placeholder");
     bool ascii = true;
     for (unsigned char c : v) ascii &= c < 0x80;
-    const char* key = (!ascii && translatable && g_textKey) ? g_textKey(v.c_str()) : nullptr;
+    const char* key = ((!ascii || asWritten) && translatable && g_textKey) ? g_textKey(v.c_str()) : nullptr;
     return std::string(" ") + name + "=\"" + esc(key ? std::string(key) : v) + "\"";
 }
 
@@ -49,7 +56,7 @@ std::string attr(const char* name, const std::string& raw)
 float captionUnits(const std::string& s)
 {
     float w = 0;
-    for (size_t i = 0; i < s.size();) {
+    for (size_t i = isAsWritten(s) ? 1 : 0; i < s.size();) {
         unsigned char ch = (unsigned char)s[i];
         int len = ch < 0x80 ? 1 : ch < 0xE0 ? 2 : ch < 0xF0 ? 3 : 4;
         w += len >= 3 ? 0.53f : 0.27f;     // measured in the Settings page: ~13 px CJK, ~6.5 px Latin, unit ~24 px
@@ -71,6 +78,8 @@ std::string pushSwitch(const Button& b, const char* posture)
 } // namespace
 
 void setTextKey(TextKeyFn fn) { g_textKey = fn; }
+
+std::string asWritten(const std::string& s) { return s.empty() ? s : std::string(1, kAsWritten) + s; }
 
 // Cubase parses skin fragments with expat reading the bytes as Latin-1, so raw
 // UTF-8 turns into mojibake. Character references are decoded to the real code
@@ -181,12 +190,14 @@ Page& Page::expandRow(const Header& h, bool expanded, const std::string& showWhe
     // the section's open state lives in a value (expand-section name=, as the plug-in
     // manager's "showPluginInfo") and the row starts with an expand-heading bound to it:
     // Cubase's own arrow + caption that toggles that value.
+    // Title and subtitle are a mod's name and author: shown as written, not through Cubase's translation table.
+    const std::string title = asWritten(h.title), subtitle = asWritten(h.subtitle);
     std::string x = "<section-header>\n<container>\n<flow-layout preset=\"row\"/>\n";
     if (!h.openValue.empty())
-        x += fittedText("expand-heading", h.title, 1.05f, attr("name", h.openValue), 0.75f);
+        x += fittedText("expand-heading", title, 1.05f, attr("name", h.openValue), 0.75f);
     else
-        x += fittedText("text-title-bold", h.title, 1.05f);
-    x += fittedText("text-title", h.subtitle, 1.f);
+        x += fittedText("text-title-bold", title, 1.05f);
+    x += fittedText("text-title", subtitle, 1.f);
     x += "<adaptive-spacer/>\n";
     if (!h.trailing.empty())
         x += "<locale title-display-text-just=\"right\">\n<text-title" + attr("title", h.trailing) +
@@ -198,10 +209,17 @@ Page& Page::expandRow(const Header& h, bool expanded, const std::string& showWhe
     return *this;
 }
 
-Page& Page::search(const std::string& value, const std::string& tip)
+Page& Page::search(const std::string& value, const std::string& tip, const std::string& placeholder)
 {
     // MediaBay / Key Commands search field; always-update = report every keystroke.
-    body_ += "<text-search" + attr("name", value) + attr("tip", tip) + " focus=\"always-update\"/>\n";
+    const std::string& ph = placeholder.empty() ? tip : placeholder;
+    body_ += "<text-search" + attr("name", value) + attr("tip", tip) + attr("placeholder", ph) + " focus=\"always-update\"/>\n";
+    return *this;
+}
+
+Page& Page::textDisplay(const std::string& value, const std::string& title)
+{
+    body_ += "<text-display" + attr("name", value) + attr("title", title) + "/>\n";
     return *this;
 }
 
@@ -312,7 +330,7 @@ Page& Page::buttons(const std::vector<Button>& row)
 Page& Page::heading(const std::string& text) { body_ += "<text-title-bold" + attr("title", text) + "/>\n"; return *this; }
 Page& Page::label(const std::string& text)   { body_ += "<text-title" + attr("title", text) + "/>\n"; return *this; }
 Page& Page::hint(const std::string& text)    { body_ += "<text-label" + attr("title", text) + "/>\n"; return *this; }
-Page& Page::note(const std::string& text)    { body_ += "<text-label-block" + attr("title", text) + "/>\n"; return *this; }
+Page& Page::note(const std::string& text)    { body_ += "<text-label-block" + attr("title", modtext::prepareBlockText(text)) + "/>\n"; return *this; }
 Page& Page::divider()                        { body_ += "<horiz-divider/>\n"; return *this; }
 
 Page& Page::gap(float units)
@@ -321,7 +339,7 @@ Page& Page::gap(float units)
     return *this;
 }
 
-std::string Page::xml(const std::string& name) const
+std::string Page::xml(const std::string& name, const std::string& scrollValue) const
 {
     const std::string content = name + ".content";
     std::string x = "<skin>\n";
@@ -329,9 +347,12 @@ std::string Page::xml(const std::string& name) const
     // laid out by its page's flow-layout; ours is built standalone, where the template
     // root wraps the scrollview, so the scrollview follows that root like Cubase's own
     // standalone scroll templates do (SymbolPaletteCategorySelector: attach="all").
+    // The view is made wider than the column (max-size 600 below) so the column already has the width it gets when the page
+    // is shown: the text is wrapped at that width once, not once when the view is made and again when it is shown.
     x += "<template name=\"" + esc(name) + "\" view-style=\"allowStripping\">\n"
          "<scrollview style=\"transparent|vscroll|noscreencopy|adjusttargetwidth\" scrollbar-outside-width-reduction=\"2\""
-         " scrollbar-opacity=\"1.0,0.3\" scrollbar-animation-time=\"0.25\" size=\"0,0,600,400\" attach=\"all\">\n"
+         " scrollbar-opacity=\"1.0,0.3\" scrollbar-animation-time=\"0.25\" size=\"0,0,640,400\" attach=\"all\"" +
+         (scrollValue.empty() ? std::string() : attr("vertical-value", scrollValue)) + ">\n"
          "<container pad=\"0,0,4,16\">\n"
          "<flow-layout preset=\"group-row\"><flow-item view=\"1\" sizing-prio=\"1\"/></flow-layout>\n"
          "<view name=\"" + esc(content) + "\" id=\"1\" max-size=\"600,*\"/>\n"

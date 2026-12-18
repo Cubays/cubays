@@ -18,6 +18,7 @@
 #include "hooks.h"
 #include "log.h"
 #include "symbols.h"
+#include "watchdog.h"
 
 namespace cucu::cb {
 
@@ -578,6 +579,154 @@ int zoneNodeNoTab(const char* path)
     if (creator) return 2;                                 // a registered entry: its own desc decides
     if (flags == 1) return 1;
     return sehWriteInt((char*)e + flagsOff, 1) ? 1 : -1;
+}
+
+namespace {
+constexpr const char* kCreatorRtti = ".?AVPlugZoneComponentCreator@ZoneComponents@Steinberg@@";
+constexpr const char* kObserverInfoRtti = ".?AUPlugZoneObserverInfo@PlugZoneComponentCreator@ZoneComponents@Steinberg@@";
+constexpr size_t kMaxObserved = 64;         // views one creator listens to: its tab, shown in each project window
+
+// Where obj sits inside its complete object: the offset field of the object locator behind its vtable (0 = primary base).
+bool colOffsetOf(const void* obj, uint32_t& off)
+{
+    const auto& img = hooks::host();
+    uintptr_t vt = 0, col = 0;
+    uint32_t c[6];
+    if (!hooks::safeCopy(obj, &vt, sizeof vt) || !vt || !hooks::safeCopy((const void*)(vt - 8), &col, sizeof col) ||
+        col < img.base || col >= img.base + img.size || !hooks::safeCopy((const void*)col, c, sizeof c) || c[0] != 1)
+        return false;
+    off = c[1];
+    return true;
+}
+
+struct Fault {
+    DWORD code = 0;
+    const void* at = nullptr;
+};
+
+int recordFault(EXCEPTION_POINTERS* ep, Fault* f)
+{
+    f->code = ep->ExceptionRecord->ExceptionCode;
+    f->at = ep->ExceptionRecord->ExceptionAddress;
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+bool sehRemoveListener(void(__fastcall* f)(void*, void*), void* view, void* listener, Fault* fault)
+{
+    __try { f(view, listener); return true; } __except (recordFault(GetExceptionInformation(), fault)) { return false; }
+}
+
+// UView::removeViewListener(view, listener). False, logged, without the symbol or when the call faulted.
+bool viewRemoveListener(void* view, void* listener)
+{
+    auto f = sym::fn<void(__fastcall*)(void*, void*)>("UView::removeViewListener");
+    if (!f) {
+        CU_LOGW("UView::removeViewListener is not resolved: the zone creator's view listener stays on view %p", view);
+        return false;
+    }
+    Fault fault;
+    if (sehRemoveListener(f, view, listener, &fault)) return true;
+    CU_LOGW("UView::removeViewListener(view %p, listener %p) faulted: exception %08lx at %s", view, listener, fault.code,
+            watchdog::describe(fault.at).c_str());
+    return false;
+}
+
+// The creator Cubase made for the registered zone path (the PathEntry's ICreator, which sits at iCreator inside it) and its
+// IViewListener sub-object, verified per object by RTTI and object locator, trusted offsets only. False when there is none or
+// the types are not the layout this was written for (logged).
+bool findZoneCreator(const char* path, void*& creator, void*& listener)
+{
+    int rootOff = O("ProviderRegistry.root"), nameOff = O("PathEntry.name"), creatorOff = O("PathEntry.creator"),
+        childrenOff = O("PathEntry.children"), iCreatorOff = O("PlugZoneComponentCreator.iCreator"),
+        listenerOff = O("PlugZoneComponentCreator.viewListener");
+    if (!path || !sym::trusted() || rootOff <= 0 || nameOff <= 0 || creatorOff <= 0 || childrenOff <= 0 || iCreatorOff <= 0 ||
+        listenerOff <= iCreatorOff)
+        return false;
+    void* reg = zoneRegistry();
+    if (!reg) return false;
+    void* e = (char*)reg - 0x10 + rootOff;
+    if (hooks::rttiNameOf(e) != kPathEntryRtti) return false;
+    for (std::string_view rest = path; !rest.empty();) {
+        size_t c = rest.find(':');
+        e = pathEntryChild(e, nameOff, childrenOff, rest.substr(0, c));
+        if (!e) return false;
+        rest = c == std::string_view::npos ? std::string_view{} : rest.substr(c + 1);
+    }
+    void* icreator = nullptr;
+    if (!hooks::safeCopy((char*)e + creatorOff, &icreator, sizeof icreator) || !icreator) return false;
+    void* lis = (char*)icreator + (listenerOff - iCreatorOff);
+    uint32_t atCreator = 0, atListener = 0;
+    if (hooks::rttiNameOf(icreator) != kCreatorRtti || hooks::rttiNameOf(lis) != kCreatorRtti ||
+        !colOffsetOf(icreator, atCreator) || !colOffsetOf(lis, atListener) ||
+        (int)atCreator != iCreatorOff || (int)atListener != listenerOff) {
+        CU_LOGW("zone creator %p at '%s' is %s (+0x%x), its listener slot %s (+0x%x): not the layout this was written for",
+                icreator, path, hooks::rttiNameOf(icreator).c_str(), atCreator, hooks::rttiNameOf(lis).c_str(), atListener);
+        return false;
+    }
+    creator = (char*)icreator - iCreatorOff;
+    listener = lis;
+    return true;
+}
+
+// The creator's observer entries: the view its listener is on and what createView returned for it. False when the list does
+// not look like a std::vector of PlugZoneObserverInfo (logged); nothing is read from a view.
+struct Observed {
+    void* view;
+    void* out;
+};
+
+bool zoneObserved(const char* path, void* creator, std::vector<Observed>& out)
+{
+    int obsOff = O("PlugZoneComponentCreator.observers"), viewOff = O("PlugZoneObserverInfo.view"),
+        outOff = O("PlugZoneObserverInfo.out");
+    void* v[3]{};
+    if (obsOff <= 0 || viewOff <= 0 || outOff <= 0 || !hooks::safeCopy((char*)creator + obsOff, v, sizeof v)) return false;
+    if ((char*)v[1] < (char*)v[0] || (char*)v[2] < (char*)v[1] || ((uintptr_t)v[0] & 7) ||
+        (size_t)((char*)v[1] - (char*)v[0]) / sizeof(void*) > kMaxObserved) {
+        CU_LOGW("zone creator %p at '%s': observer list %p..%p..%p is not what this was written for", creator, path, v[0],
+                v[1], v[2]);
+        return false;
+    }
+    size_t n = (size_t)((char*)v[1] - (char*)v[0]) / sizeof(void*);
+    std::vector<Observed> seen;
+    for (size_t i = 0; i < n; ++i) {
+        void* info = nullptr;
+        Observed o{};
+        if (!hooks::safeCopy((void**)v[0] + i, &info, sizeof info) || !info || hooks::rttiNameOf(info) != kObserverInfoRtti ||
+            !hooks::safeCopy((char*)info + viewOff, &o.view, sizeof o.view) ||
+            !hooks::safeCopy((char*)info + outOff, &o.out, sizeof o.out)) {
+            CU_LOGW("zone creator %p at '%s': observer entry %zu (%p) is %s, not a PlugZoneObserverInfo", creator, path, i, info,
+                    info ? hooks::rttiNameOf(info).c_str() : "null");
+            return false;
+        }
+        if (o.view) seen.push_back(o);
+    }
+    out.swap(seen);
+    return true;
+}
+} // namespace
+
+ZoneDetach zoneDetachCreator(const char* path, const std::function<bool(void* view, void* out)>& alive)
+{
+    ZoneDetach r;
+    void* creator = nullptr;
+    void* listener = nullptr;
+    std::vector<Observed> views;
+    if (!findZoneCreator(path, creator, listener) || !zoneObserved(path, creator, views)) return r;
+    r.layout = true;
+    r.observed = (int)views.size();
+    for (const Observed& o : views) {
+        if (!alive || !alive(o.view, o.out)) {
+            ++r.skipped;
+            CU_LOGW("zone creator %p at '%s': view %p (createView returned %p) is not proven alive, its listener stays", creator,
+                    path, o.view, o.out);
+        } else if (viewRemoveListener(o.view, listener)) {
+            ++r.detached;
+        } else {
+            ++r.failed;
+        }
+    }
+    return r;
 }
 
 // ---------------------------------------------------------------- project
@@ -1327,6 +1476,72 @@ bool probeCancel()
     return false;
 }
 
+using TriggerUpdatesFn = int32_t (__fastcall*)(void* manager, void* fobject);
+
+bool sehTrigger(TriggerUpdatesFn fn, void* manager, void* fobject, int32_t& rc)
+{
+    CRITICAL_SECTION* cs = handlerLock();
+    LONG keep = lockDepth(cs);
+    __try { rc = fn(manager, fobject); return true; }
+    __except (faultFilter(cs, keep)) { return false; }
+}
+
+// The live IUpdateManager (gUpdateHandler + 8) and the verified triggerDeferredUpdates, or nullptr: the manager's vtable slot 4
+// must be that very function.
+void* triggerManager(TriggerUpdatesFn& fn)
+{
+    fn = sym::fn<TriggerUpdatesFn>("IUpdateManager::triggerDeferredUpdates");
+    auto gh = reinterpret_cast<const void*>(sym::get("gUpdateHandler"));
+    int sub = O("UpdateHandler.managerSubobj"), slot = O("UpdateManager.vslot.triggerDeferredUpdates");
+    void* handler = nullptr;
+    if (!fn || !gh || sub <= 0 || slot < 0 || !readPtr(gh, &handler) || !handler) return nullptr;
+    void* mgr = (char*)handler + sub;
+    uintptr_t vp = 0, f = 0;
+    if (!hooks::safeCopy(mgr, &vp, sizeof vp) || !vp) return nullptr;
+    if (!hooks::safeCopy((const void*)(vp + 8 * (size_t)slot), &f, sizeof f) || f != (uintptr_t)fn) return nullptr;
+    return mgr;
+}
+
+// What flushDeferredUpdates() relies on, tried on a throwaway FObject: a dependent makes deferUpdate() queue one entry for the
+// object, and triggerDeferredUpdates(object) dispatches exactly that entry to the dependent (once) and returns 0. The counts are
+// read without Cubase's lock, so a try can be spoiled by another thread queueing or flushing meanwhile: it is repeated.
+bool probeTriggerOnce(void* mgr, TriggerUpdatesFn fn)
+{
+    int addSlot = O("FObject.vslot.addDependent"), deferSlot = O("FObject.vslot.deferUpdate");
+    if (addSlot <= 0 || deferSlot <= 0) return false;
+    void* obj = controllerCreate(ControllerHooks{});
+    if (!obj) return false;
+    static ProbeDep dep;
+    dep.calls = 0;
+    bool ok = false;
+    uint64_t base = 0, queued = 0, left = 0;
+    int32_t rc = -1;
+    if (deferredCount(mgr, base) && sehAddDep(obj, addSlot, &dep) &&
+        sehChanged(obj, deferSlot, 0x3F8) &&                          // same call shape as changed(msg)
+        deferredCount(mgr, queued) && queued == base + 1 && sehTrigger(fn, mgr, obj, rc))
+        ok = rc == 0 && dep.calls == 1 && deferredCount(mgr, left) && left == base;
+    removeDependent(obj, &dep);           // never leave a registration behind, whatever the result
+    controllerRelease(obj);
+    return ok;
+}
+
+bool probeTrigger(void* mgr, TriggerUpdatesFn fn)
+{
+    CRITICAL_SECTION* cs = handlerLock();
+    if (!cs) {
+        CU_LOGW("deferred updates: triggerDeferredUpdates probe: the update handler's lock %p was not found", (void*)cs);
+        return false;
+    }
+    for (int attempt = 1; attempt <= 5; ++attempt) {
+        // Same care as probeCancel: only an idle lock is probed, and a spoiled try is repeated.
+        if (cs->LockCount == -1 && cs->RecursionCount == 0 && probeTriggerOnce(mgr, fn)) return true;
+        CU_LOGW("deferred updates: triggerDeferredUpdates probe: try %d of 5 did not pass (manager %p, lock count %ld)", attempt, mgr,
+                (long)cs->LockCount);
+        Sleep(3);
+    }
+    return false;
+}
+
 bool sehReadStdString(const void* addr, char* out, size_t cap)
 {
     if (!out || cap == 0) return false;
@@ -1574,6 +1789,23 @@ int cancelDeferredUpdates(void* fobject)
     return n;
 }
 
+bool flushDeferredUpdates()
+{
+    static int s_probe = -1;              // UI thread only, like every caller
+    if (!sym::trusted()) return false;
+    TriggerUpdatesFn fn = nullptr;
+    void* mgr = triggerManager(fn);
+    if (!mgr) return false;
+    if (s_probe < 0) {
+        s_probe = probeTrigger(mgr, fn) ? 1 : 0;
+        if (s_probe) CU_LOGI("deferred updates: IUpdateManager::triggerDeferredUpdates verified (dispatched the one entry queued for the probe object)");
+        else CU_LOGW("deferred updates: IUpdateManager::triggerDeferredUpdates did not work on the live handler: queued view updates "
+                     "are left to Cubase's own idle");
+    }
+    int32_t rc = -1;
+    return s_probe == 1 && sehTrigger(fn, mgr, nullptr, rc) && rc == 0;
+}
+
 bool removeDependentSafe(void* idependent)
 {
     if (!idependent || !dependentsDetachable()) return false;
@@ -1711,6 +1943,19 @@ ZoneFit fitZoneView(void* topCanvasIPlugView, void* topCanvasFrame, ZoneViewFit*
     auto fn = sym::fn<SetFrameFn>("UView::setFrame");
     if (!fn) return ZoneFit::NotZone;
     return sehSetFrame(fn, upv, want, true) ? ZoneFit::Fitted : ZoneFit::Faulted;
+}
+
+bool viewAboveCanvas(void* view, void* canvasIPlugView, void* canvasFrame, int maxHops)
+{
+    int parentOff = O("UView.parent");
+    void* cur = view && parentOff > 0 ? findUPlugView(canvasIPlugView, canvasFrame) : nullptr;
+    for (int hop = 0; hop < maxHops && cur; ++hop) {
+        void* parent = nullptr;
+        if (!readPtr((char*)cur + parentOff, &parent)) return false;
+        if (parent == view) return true;
+        cur = parent;
+    }
+    return false;
 }
 
 bool findLowerZone(void* topCanvasIPlugView, void* topCanvasFrame, LowerZoneLayout& out)
@@ -1951,18 +2196,44 @@ std::string cidIn(const std::string& s)
     return {};
 }
 
-std::string effectName(void* e)
+std::string valueToString(void* v);
+
+namespace {
+void* effectTypeValue(void* slot);
+} // namespace
+
+std::string effectName(void* e, void* slot)
 {
     std::string node = nodeName(e);
     std::string hex = cidIn(node);
     std::string n = hex.empty() ? std::string() : factoryName(effectEditController(e), hex);
-    static std::map<std::string, bool> traced;   // one diagnostic line per node name
-    if (!traced[node]) {
-        traced[node] = true;
-        CU_LOGI("plugin name: node '%s' (%zu chars) cid=%s -> '%s'", node.c_str(), node.size(),
-                hex.empty() ? "-" : hex.c_str(), n.c_str());
+    if (n.empty() && slot) {
+        if (void* et = effectTypeValue(slot)) {
+            std::string sv = valueToString(et);
+            if (!sv.empty() && cidIn(sv).empty()) {
+                n = std::move(sv);
+                if (!hex.empty()) g_pluginNames.emplace(hex, n);
+            }
+        }
     }
-    return n.empty() ? node : n;
+    if (n.empty() && !slot && e && isTypeOfCached(e, "PDeviceNode")) {
+        int devNameOff = O("PDeviceNode.deviceName");
+        int strOff = O("StringValue.string");
+        if (devNameOff > 0 && strOff > 0) {
+            std::string dn = fstringText((char*)e + devNameOff + strOff);
+            if (!dn.empty() && cidIn(dn).empty()) n = std::move(dn);
+        }
+    }
+    if (n.empty() && (!slot || hex.empty()) && !node.empty()) return node;
+    if (n.empty() && slot && !hex.empty()) {
+        static std::map<std::string, bool> missed;
+        if (!missed[hex]) {
+            missed[hex] = true;
+            CU_LOGW("plugin name: no readable name for CID %s (node '%s'); using slot fallback",
+                    hex.c_str(), node.c_str());
+        }
+    }
+    return n;
 }
 
 // ---------------------------------------------------------------- plug-in selector
@@ -2207,6 +2478,18 @@ void* controllerAddInt(void* c, int tag, const char* name, int min, int max)
     if (!ctor || !add || !c) return nullptr;
     // Same ownership as controllerAddString; the size is Cubase's own IntValue allocation.
     void* v = ctor(::operator new(O("IntValue.size")), min, max);
+    return add(c, v, c, tag, name);
+}
+
+void* controllerAddScroll(void* c, int tag, const char* name)
+{
+    auto ctor = sym::fn<void* (__fastcall*)(void*)>("UScrollValue::ctor");
+    auto add = sym::fn<void* (__fastcall*)(void*, void*, void*, int32_t, const char*)>("UValueContainer::addParameter");
+    int sz = O("UScrollValue.size");
+    if (!ctor || !add || !c || sz <= 0) return nullptr;
+    // Same ownership as controllerAddString; Cubase's own allocation size. The range stays empty until a scroll view bound to the
+    // value has laid out: the view sets it, and a value set before that is cut to it.
+    void* v = ctor(::operator new((size_t)sz));
     return add(c, v, c, tag, name);
 }
 

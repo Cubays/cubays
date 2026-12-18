@@ -23,8 +23,15 @@ void reinject();       // the skin description was swapped: add our templates ag
 using PageCreateFn = CuView (*)(void* user);
 using PageSyncFn = void (*)(void* user);
 void setPageProvider(const std::string& owner, PageCreateFn create, PageSyncFn sync, void* user);
-void dropPageProvider(const std::string& owner);   // its module unloads
-void syncPage();                                   // the mod list changed
+// The same for one surface (pagehost.h: kSettings, kZone = the Mods zone tab); a null `create` withdraws it.
+void setPageProviderFor(const std::string& owner, int surface, PageCreateFn create, PageSyncFn sync, void* user);
+void dropPageProvider(const std::string& owner);   // its module unloads: every surface it provides
+void syncPage();                                   // the mod list changed: every surface's sync
+// A fresh page from the surface's provider (null: no provider, or it built none). UI thread.
+void* pageViewFor(int surface);
+bool hasPageProvider(int surface);
+// refreshPage for one surface.
+bool refreshPageFor(int surface);
 // The provider's page is out of date: rebuild it in place in every open Settings
 // dialog (queued, runs as its own UI task). False when no page can be swapped (no
 // dialog open, or live swap unavailable): the provider has to say "reopen Settings".

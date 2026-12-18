@@ -75,6 +75,7 @@ struct HookRange {
     std::string owner;
     bool isMod = false;
     bool keepOnExit = false;
+    bool chained = false;       // on the chain of its function (hookChained*, installCoreBatch); install() hooks are not
     void** origVar = nullptr;   // the mod's `original` variable (its detour calls through it)
     void*  tramp = nullptr;     // what MinHook stored there: the trampoline into the hooked function
 };
@@ -639,9 +640,9 @@ bool storePtrGuarded(void** var, void* value)
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
-// Mod hooks on one function form a chain in install order, innermost first: hook k sits on the detour of
-// hook k-1, so disabling hook k-1 also cuts off every later hook. At exit only keepHooksOnExit hooks may
-// keep working, wherever they sit in the chain:
+// Chained hooks on one function (mods' and core services', installCoreBatch) form a chain in install order, innermost
+// first: hook k sits on the detour of hook k-1, so disabling hook k-1 also cuts off every later hook. At exit only kept
+// hooks (a mod's keepHooksOnExit, a core service's keepOnExit) may keep working, wherever they sit in the chain:
 //   - hooks after the last kept one are disabled (restoring the outermost prologue never cuts an inner hook);
 //   - hooks before it that are not kept stay linked, but are skipped: each kept hook's `original` variable
 //     is pointed at the trampoline that enters the next kept hook below it (or the function itself), so the
@@ -654,7 +655,7 @@ size_t relinkKeptChains(std::vector<char>& linked, size_t& running)
     linked.assign(g_hookRanges.size(), 0);
     std::map<uintptr_t, std::vector<size_t>> chains;
     for (size_t i = 0; i < g_hookRanges.size(); ++i) {
-        if (g_hookRanges[i].isMod && g_hookRanges[i].origTarget) chains[g_hookRanges[i].origTarget].push_back(i);
+        if (g_hookRanges[i].chained && g_hookRanges[i].origTarget) chains[g_hookRanges[i].origTarget].push_back(i);
     }
     size_t skipped = 0;
     running = 0;
@@ -714,21 +715,22 @@ void shutdown()
         // CubaysCoreStop runs inside PSequencerApplication::~PSequencerApplication (0x1D34B6A)
         // BEFORE Cubase tears down Lego::Context (0x1D34BE6), PBaiosManager (0x1D34BF4) and
         // AudioEngine::MultithreadingSetupManager (0x1D34C01, audio/prefetch threads).
-        // Disable all core hooks and every mod hook whose manifest did not opt into
-        // "keepHooksOnExit": true. Keep opt-in mod hooks enabled so mods that maintain
-        // modified data-structure invariants (e.g. Currentern's chunked StepSelection keys)
-        // stay safe until OS exit, and never call MH_Uninitialize() so trampolines stay
+        // Disable every hook that is not kept: core hooks, core service hooks installed without keepOnExit, and
+        // every mod hook whose manifest did not opt into "keepHooksOnExit": true. Keep the kept ones enabled so
+        // code that maintains modified data-structure invariants (e.g. Currentern's chunked StepSelection keys)
+        // stays safe until OS exit, and never call MH_Uninitialize() so trampolines stay
         // mapped while Cubase's remaining threads finish tearing down.
         // A non-kept hook below a kept one on the same function is not disabled (that would unlink the kept
         // hook with it): relinkKeptChains() makes the kept hooks skip it instead.
         std::vector<char> linked;
         size_t modRunning = 0;
         size_t modSkipped = relinkKeptChains(linked, modRunning);
-        size_t coreDisabled = 0, modDisabled = 0, modKept = 0;
+        size_t coreDisabled = 0, modDisabled = 0, modKept = 0, coreKept = 0;
         for (size_t i = 0; i < g_hookRanges.size(); ++i) {
             const auto& h = g_hookRanges[i];
-            if (h.isMod && h.keepOnExit) {
-                ++modKept;
+            if (h.keepOnExit) {
+                if (h.isMod) ++modKept;
+                else ++coreKept;
                 continue;
             }
             if (linked[i]) continue;
@@ -738,8 +740,8 @@ void shutdown()
             }
         }
         if (coreDisabled + modDisabled > 0) MH_ApplyQueued();
-        CU_LOGI("hooks: disabled %zu hook(s) (%zu core, %zu mod); kept %zu opt-in mod hook(s); skipped %zu non-kept hook(s) below kept ones; left running %zu non-kept hook(s) below kept ones (chain not relinkable); trampolines left mapped",
-                coreDisabled + modDisabled, coreDisabled, modDisabled, modKept, modSkipped, modRunning);
+        CU_LOGI("hooks: disabled %zu hook(s) (%zu core, %zu mod); kept %zu opt-in mod hook(s) and %zu core service hook(s); skipped %zu non-kept hook(s) below kept ones; left running %zu non-kept hook(s) below kept ones (chain not relinkable); trampolines left mapped",
+                coreDisabled + modDisabled, coreDisabled, modDisabled, modKept, coreKept, modSkipped, modRunning);
     }
 }
 
@@ -908,7 +910,8 @@ std::string rttiNameOf(const void* obj)
 namespace {
 
 bool installLocked(uintptr_t target, uintptr_t origTarget, void* detour, void** orig,
-                   const char* what, const char* owner, bool isMod, bool keepOnExit, size_t* outRangeIdx)
+                   const char* what, const char* owner, bool isMod, bool keepOnExit, size_t* outRangeIdx,
+                   bool chained = true)
 {
     if (g_down) { CU_LOGE("hook %s refused: core is shut down", what); return false; }
     if (!target) { CU_LOGE("hook %s: no target", what); return false; }
@@ -925,7 +928,7 @@ bool installLocked(uintptr_t target, uintptr_t origTarget, void* detour, void** 
     if (s != MH_OK) { CU_LOGE("hook %s: MH_CreateHook %s", what, MH_StatusToString(s)); return false; }
     if (outRangeIdx) *outRangeIdx = g_hookRanges.size();
     g_hookRanges.push_back({ hBegin, hEnd, target, origTarget, what ? what : "", owner ? owner : "", isMod, keepOnExit,
-                             orig, orig ? *orig : nullptr });
+                             chained, orig, orig ? *orig : nullptr });
     CU_LOGI("hook %s @ rva %llx", what, (unsigned long long)(target - g_img.base));
     return true;
 }
@@ -935,7 +938,7 @@ bool installLocked(uintptr_t target, uintptr_t origTarget, void* detour, void** 
 bool install(uintptr_t target, void* detour, void** orig, const char* what)
 {
     std::lock_guard<LoaderMutex> lk(g_patchMx);
-    if (!installLocked(target, target, detour, orig, what, nullptr, false, false, nullptr)) return false;
+    if (!installLocked(target, target, detour, orig, what, nullptr, false, false, nullptr, false)) return false;
     g_coreHooks.push_back({ target, false });
     return true;
 }
@@ -1005,11 +1008,11 @@ bool hookChained(uintptr_t target, void* detour, void** orig,
 
 // Several chained hooks, enabled together. MH_ApplyQueued acts on every hook that is queued at that moment, so the queueing and the apply
 // must both stay inside g_patchMx (with the watchdog paused): a hook queued by another caller outside the lock would be enabled by this apply.
-bool hookChainedBatch(const HookSpec* specs, size_t count, const char* owner, bool keepOnExit)
+namespace {
+
+// The batch body of hookChainedBatch / installCoreBatch (caller holds g_patchMx with the watchdog paused).
+bool chainedBatchLocked(const HookSpec* specs, size_t count, const char* owner, bool isMod, bool keepOnExit)
 {
-    if (!specs || count == 0) return false;
-    watchdog::PauseGuard pause;
-    std::lock_guard<LoaderMutex> lk(g_patchMx);
     std::vector<uintptr_t> at(count, 0);
     size_t made = 0;
     bool ok = true;
@@ -1019,7 +1022,7 @@ bool hookChainedBatch(const HookSpec* specs, size_t count, const char* owner, bo
         auto it = g_outermost.find(sp.target);
         if (it != g_outermost.end()) a = it->second;
         size_t rangeIdx = 0;
-        if (!installLocked(a, sp.target, sp.detour, sp.orig, sp.what, owner, true, keepOnExit, &rangeIdx)) { ok = false; break; }
+        if (!installLocked(a, sp.target, sp.detour, sp.orig, sp.what, owner, isMod, keepOnExit, &rangeIdx)) { ok = false; break; }
         at[made] = a;
         if (MH_QueueEnableHook((void*)a) != MH_OK) { ++made; ok = false; break; }
     }
@@ -1047,6 +1050,28 @@ bool hookChainedBatch(const HookSpec* specs, size_t count, const char* owner, bo
     }
     for (size_t k = 0; k < count; ++k) g_outermost[specs[k].target] = (uintptr_t)specs[k].detour;
     return true;
+}
+
+} // namespace
+
+bool hookChainedBatch(const HookSpec* specs, size_t count, const char* owner, bool keepOnExit)
+{
+    if (!specs || count == 0) return false;
+    watchdog::PauseGuard pause;
+    std::lock_guard<LoaderMutex> lk(g_patchMx);
+    return chainedBatchLocked(specs, count, owner, true, keepOnExit);
+}
+
+bool installCoreBatch(const HookSpec* specs, size_t count, const char* serviceName, bool keepOnExit)
+{
+    if (!specs || count == 0) return false;
+    watchdog::PauseGuard pause;
+    std::lock_guard<LoaderMutex> lk(g_patchMx);
+    std::string owner = std::string("service:") + (serviceName ? serviceName : "?");
+    bool ok = chainedBatchLocked(specs, count, owner.c_str(), false, keepOnExit);
+    CU_LOGI("hooks: %s %zu hook(s) for %s%s", ok ? "installed and enabled" : "rolled back", count, owner.c_str(),
+            ok && keepOnExit ? " (kept at exit)" : "");
+    return ok;
 }
 
 void clearKeepOnExit(const std::string& owner)

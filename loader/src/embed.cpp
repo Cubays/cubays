@@ -111,6 +111,9 @@ struct Embed {
     bool    inHostResize = false;
     bool    suppressResizeEvent = false;
     bool    inResizeView = false;
+    bool    inResizeNotify = false;    // inside resizeView's CU_EMBED_RESIZED + LayoutBatchScope notify
+    bool    resizeNotifyAgain = false; // plug-in called resizeView again while inResizeNotify was set
+    bool    resizeNotifyPosted = false;// a deferred CU_EMBED_RESIZED is already queued for this handle
     bool    reaskPending = false;      // the plug-in sized itself against the monitor's bottom edge: ask again once the zone made room
     ULONGLONG reaskAtMs = 0;
     int     reaskTries = 0;
@@ -1422,7 +1425,13 @@ private:
     {
         bool ok = false;
         __try { ok = self->guardedResizeView(view, newSize, r); }
-        __finally { if (!ok) if (Embed* e = self->owner_) e->inResizeView = false; }
+        __finally {
+            if (!ok) if (Embed* e = self->owner_) {
+                e->inResizeView = false;
+                e->inResizeNotify = false;
+                e->resizeNotifyAgain = false;
+            }
+        }
     }
     bool guardedResizeView(IPlugView* view, ViewRect* newSize, tresult* r)
     {
@@ -1580,12 +1589,85 @@ private:
         e->inResizeView = false;
 
         if (events && !e->holdResized) {   // held: the mod is told once the reopen's view is shown
+            if (e->inResizeNotify) {
+                // Plug-in called resizeView again from inside the mod callback or batch repaint: let the outer
+                // resizeView finish its current flush and pick up the final size cleanly on a follow-up pass.
+                e->resizeNotifyAgain = true;
+                return kResultOk;
+            }
             CuEmbed handle = e->handle;
             CuEmbedEventFn fn = e->onEvent;
             void* user = e->user;
             std::string modOwner = e->owner;
-            CuEmbedInfo info = makeInfo(*e);
-            callModEvent(modOwner, fn, user, handle, CU_EMBED_RESIZED, &info);
+            double tr0 = probeNowMs();
+            int32_t finalW = e->plugW, finalH = e->plugH;
+            for (int pass = 0; pass < 2; ++pass) {
+                Embed* cur = findLive(handle);
+                if (!cur) break;
+                cur->inResizeNotify = true;
+                cur->resizeNotifyAgain = false;
+                CuEmbedInfo info = makeInfo(*cur);
+                finalW = cur->plugW;
+                finalH = cur->plugH;
+                Canvas* batchCanvas = canvasAlive(cur->canvas) ? cur->canvas : nullptr;
+                // Batch clip / panel moves and paint the canvas itself synchronously (UpdateWindow only sends WM_PAINT
+                // to the WS_CLIPCHILDREN canvas, never into plug-in children) so the card / row border follows the
+                // plug-in in the same frame instead of starving behind continuous corner-grip mouse moves.
+                {
+                    Canvas::LayoutBatchScope batch(batchCanvas, /*paintOnInvalidate=*/true);
+                    callModEvent(modOwner, fn, user, handle, CU_EMBED_RESIZED, &info);
+                }
+                Embed* e2 = findLive(handle);
+                if (!e2) break;
+                if (!e2->resizeNotifyAgain) {
+                    e2->inResizeNotify = false;
+                    break;
+                }
+                if (pass == 1) {
+                    e2->inResizeNotify = false;
+                    e2->resizeNotifyAgain = false;
+                    CU_LOGD("embed: resizeView %p re-entered more than once during notify; posting deferred CU_EMBED_RESIZED",
+                            (void*)handle);
+                    if (!e2->resizeNotifyPosted) {
+                        e2->resizeNotifyPosted = true;
+                        postToUi([handle] {
+                            Embed* live = findLive(handle);
+                            if (!live) return;
+                            live->resizeNotifyPosted = false;
+                            if (live->holdResized || !live->onEvent || live->inOpening ||
+                                live->inHostResize || live->suppressResizeEvent)
+                                return;
+                            if (live->inResizeNotify) {
+                                live->resizeNotifyAgain = true;
+                                return;
+                            }
+                            live->inResizeNotify = true;
+                            live->resizeNotifyAgain = false;
+                            CuEmbedEventFn fn = live->onEvent;
+                            void* user = live->user;
+                            std::string modOwner = live->owner;
+                            CuEmbedInfo fresh = makeInfo(*live);
+                            Canvas* bc = canvasAlive(live->canvas) ? live->canvas : nullptr;
+                            {
+                                Canvas::LayoutBatchScope batch(bc, /*paintOnInvalidate=*/true);
+                                callModEvent(modOwner, fn, user, handle, CU_EMBED_RESIZED, &fresh);
+                            }
+                            if (Embed* after = findLive(handle)) {
+                                after->inResizeNotify = false;
+                                if (after->resizeNotifyAgain) {
+                                    after->resizeNotifyAgain = false;
+                                    if (canvasAlive(after->canvas)) after->canvas->invalidate();
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+            double trMs = probeNowMs() - tr0;
+            if (trMs >= 4.0) {
+                CU_LOGD("perf embed resizeView %p -> %dx%d px: mod+flush=%.1fms",
+                        (void*)handle, (int)finalW, (int)finalH, trMs);
+            }
             if (Embed* e2 = findLive(handle); e2 && atEdge && !e2->canResize && !e2->inReask && !e2->remeasureDueMs) {
                 e2->reaskPending = true;
                 e2->reaskTries = 0;
@@ -3483,7 +3565,7 @@ void setBounds(CuEmbed handle, CuRect viewport, float scrollX, float scrollY)
     e->viewport = viewport;
     e->scrollX = scrollX;
     e->scrollY = scrollY;
-    if (e->canvas && e->canvas->inLayoutBatch() && !e->parked && g_cbDepth == 0) {
+    if (e->canvas && e->canvas->inLayoutBatch() && !e->parked) {
         e->batchPending = true;
         return;
     }

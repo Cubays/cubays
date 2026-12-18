@@ -15,9 +15,10 @@ struct ModInfo;
 
 namespace cucu::keycmd {
 
-void start();                                    // runtimeStart, after discoverMods
+void start();                                    // runtimeStart, after discoverMods (also the UI thread's message hook,
+                                                 // which the text-input service shares: textinput.h)
 void lateStart();                                // lateStart: shadow restore once the file is loaded, then capture
-void stop();                                     // runtimeStop: handler removed, callbacks dropped (no capture:
+void stop();                                     // runtimeStop: text input ended, handler removed, callbacks dropped (no capture:
                                                  // Cubase saved its file already and tears its state down next)
 void declare(const ModInfo& m);                  // (re)read manifest: registers commands not yet known (late path)
 void ownerLoading(const std::string& modId);     // before CubaysModMain

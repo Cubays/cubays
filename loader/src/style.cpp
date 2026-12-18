@@ -195,6 +195,7 @@ std::map<std::string, uint32_t> g_glyphs;
 std::wstring g_cubaseDirOverride;
 std::wstring g_cubaseDir;
 bool g_nativePage = true;
+bool g_devMode = false;
 std::wstring g_srfPath;     // skin.srf read once per load()
 std::string  g_srfData;
 
@@ -438,6 +439,7 @@ void load()
     g_fontXml.clear();
     g_fontScale = 1.0f;
     g_nativePage = true;
+    g_devMode = false;
 
     if (!g_cubaseDirOverride.empty()) {
         g_cubaseDir = g_cubaseDirOverride;
@@ -484,6 +486,9 @@ void load()
                 if (parseColor(v["colors"][kRoleNames[i]].str(), c)) { g_override[i] = c; g_hasOverride[i] = true; }
             }
             g_nativePage = v["nativeSettingsPage"].boolean(true);
+            g_devMode = v["developer"].boolean(false);
+            if (const std::string ll = v["logLevel"].str(); !ll.empty())
+                logApplyConfigLevel(ll.c_str());
             double scale = v["fontScale"].num(1.0);
             if (scale > 0.5 && scale < 3.0) g_fontScale = (float)scale;
         } else CU_LOGW("style.json: %s", err.c_str());
@@ -545,5 +550,12 @@ const Font& font(CuFontRole r)
 std::wstring iconFontPath() { return g_cubaseDir + L"\\Fonts\\Steinberg Icons.ttf"; }
 std::wstring iconFontFamily() { return L"Steinberg Icons"; }
 bool nativeSettingsPage() { return g_nativePage; }
+bool developerMode()
+{
+    if (g_devMode) return true;
+    wchar_t buf[8]{};
+    DWORD n = GetEnvironmentVariableW(L"CUBAYS_DEV", buf, _countof(buf));
+    return n == 1 && buf[0] == L'1';
+}
 
 } // namespace cucu::style

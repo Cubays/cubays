@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "canvas.h"
+#include "coreprefs.h"
 #include "cubase.h"
 #include "hooks.h"
 #include "i18n.h"
@@ -16,10 +17,13 @@
 #include "mods.h"
 #include "modsettings.h"
 #include "notice.h"
+#include "pagehost.h"
 #include "product.h"
 #include "runtime.h"
+#include "safestart.h"
 #include "settings.h"
 #include "style.h"
+#include "update_logic.h"
 #include "zonetab.h"
 
 #pragma comment(lib, "comdlg32.lib")
@@ -69,8 +73,18 @@ bool restartNeeded()
 std::string statusOf(const ModInfo& m, CuColor& col)
 {
     if (!m.compatible) { col = style::color(CU_COL_WARNING); return "not made for this Cubase version"; }
+    if (m.faultStop == FaultStop::NestedUnstable || m.faultStop == FaultStop::NestedNoUnstable) {
+        col = style::color(CU_COL_WARNING);
+        return "stopped after Cubase fault in dialog (not this mod's fault): " + m.error;
+    }
+    if (m.faultStop == FaultStop::CoreFault) {
+        col = style::color(CU_COL_WARNING);
+        return "stopped after Cubays core fault (not this mod's fault): " + m.error;
+    }
     if (!m.error.empty()) { col = style::color(CU_COL_WARNING); return m.error; }
+    if (!m.crashed.empty()) { col = style::color(CU_COL_WARNING); return "off since Cubase ended while it ran (" + m.crashed + ")"; }
     if (!m.enabled) { col = style::color(CU_COL_TEXT_DIM); return "disabled"; }
+    if (safestart::safeMode() != safestart::Safe::No) { col = style::color(CU_COL_TEXT_DIM); return "not started (safe mode)"; }
     col = style::color(CU_COL_ACCENT);
     if (m.dllPath.empty()) return "active (skin)";
     if (!m.module) { col = style::color(CU_COL_TEXT_DIM); return "not loaded"; }
@@ -101,7 +115,8 @@ void paint(void*, CuCanvas c)
     k->fillRect({ 0, 0, w, kHeader }, style::color(CU_COL_PANEL_HEADER), 0);
     k->icon({ kPad, 0, 22, kHeader }, style::iconGlyph("pluginIcon"), style::color(CU_COL_ACCENT), 16);
     k->text({ kPad + 26, 0, 200, kHeader }, "Cubays Mods", CU_FONT_TITLE, style::color(CU_COL_TEXT), CU_ALIGN_LEFT);
-    std::string info = "Cubase " + hooks::host().version + (cb::ready() ? "  ·  core internals OK" : "  ·  core internals missing: " + cb::missing());
+    std::string info = "Cubays " + std::string(coreVersion()) + "  ·  Cubase " + hooks::host().version +
+                       (cb::ready() ? "  ·  core internals OK" : "  ·  core internals missing: " + cb::missing());
     k->text({ kPad + 170, 0, std::max(0.f, w - 560), kHeader }, info.c_str(), CU_FONT_SMALL,
             cb::ready() ? style::color(CU_COL_TEXT_DIM) : style::color(CU_COL_WARNING), CU_ALIGN_LEFT);
 
@@ -159,7 +174,7 @@ void paint(void*, CuCanvas c)
             v.buttons.push_back({ gb, BTN_GEAR + i, m.id });
             textEnd = gb.x - 8;
         }
-        std::string title = m.name + "  " + m.version;
+        std::string title = m.nameFor(i18n::uiLanguage()) + "  " + m.version;
         k->text({ kPad + 34, y + 4, std::max(0.f, std::min(w * 0.45f, textEnd - kPad - 34)), 20 }, title.c_str(),
                 CU_FONT_LABEL, style::color(CU_COL_TEXT), CU_ALIGN_LEFT);
         const std::string& desc = m.descriptionFor(i18n::uiLanguage());
@@ -176,8 +191,9 @@ void paint(void*, CuCanvas c)
     k->popClip();
 
     // footer
-    bool restart = restartNeeded();
+    bool restart = restartNeeded() || safestart::safeMode() != safestart::Safe::No;
     std::string foot = !g_message.empty() ? g_message
+                     : safestart::safeMode() != safestart::Safe::No ? "Cubays safe mode: no mod runs this session. Restart Cubase normally to run them."
                      : restart ? "Some changes need a Cubase restart (see status)."
                                : "Hot reload is on: rebuild or replace a mod's files and it reloads by itself.";
     k->fillRect({ 0, v.h - kFooter, w, kFooter }, style::color(CU_COL_PANEL), 0);
@@ -219,16 +235,85 @@ HWND processOwnerWindow()
     return nullptr;
 }
 
-bool g_installing = false;
+std::atomic<bool> g_busy{ false };   // an install dialog, an uninstall or a staging step is running (one at a time, never nested; the
+                                     // staging runs on the update worker)
+
+bool chineseUi() { return strcmp(i18n::uiLanguage(), "zh") == 0; }
+
+// "Install .zip": a mod is executable code, so Cubase's own question comes before anything is written, naming what the zip's
+// mod.json says (installs by the update check and mod folders copied in by hand never come here). Cancel is the first button
+// (Enter cancels); only the confirm button goes ahead, Esc, the X and a box that cannot be shown all cancel. Without Cubase's
+// box (symbols not trusted) a plain OK/Cancel box asks instead, Cancel preselected.
+bool confirmTrust(const TrustInfo& info)
+{
+    TrustPrompt q = formatTrustPrompt(info, chineseUi());
+    int a = cb::alertChoose(widen(q.text).c_str(), widen(q.cancelButton).c_str(), widen(q.confirmButton).c_str());
+    bool yes;
+    if (a == -1) {
+        yes = trustFallbackAccepted(MessageBoxW(processOwnerWindow(), widen(q.text).c_str(), L"Cubays", trustFallbackBoxStyle()));
+    } else {
+        yes = a == 2;
+    }
+    CU_LOGI("install %s: trust question - %s", info.id.c_str(), yes ? "confirmed" : "cancelled (nothing written)");
+    return yes;
+}
+
+// The zip's mod id is already installed: Cubase's own question naming both versions, before any file is touched.
+// A downgrade puts Cancel first (Enter cancels); only the confirm button goes ahead, Esc, the X and a box that
+// cannot be shown all cancel. Without Cubase's box (symbols not trusted) a plain OK/Cancel box asks instead.
+bool confirmOverwrite(const OverwriteInfo& info)
+{
+    OverwritePrompt q = formatOverwritePrompt(info, chineseUi());
+    const std::string& first = q.cancelFirst ? q.cancelButton : q.confirmButton;
+    const std::string& second = q.cancelFirst ? q.confirmButton : q.cancelButton;
+    int a = cb::alertChoose(widen(q.text).c_str(), widen(first).c_str(), widen(second).c_str());
+    bool yes;
+    if (a == -1) {
+        yes = overwriteFallbackAccepted(
+            MessageBoxW(processOwnerWindow(), widen(q.text).c_str(), L"Cubays", overwriteFallbackBoxStyle(q)));
+    } else {
+        yes = a == (q.cancelFirst ? 2 : 1);
+    }
+    CU_LOGI("install %s: already installed (%s, incoming %s) - %s", info.id.c_str(),
+            info.installedVersion.empty() ? "version unknown" : info.installedVersion.c_str(),
+            info.incomingVersion.empty() ? "no version" : info.incomingVersion.c_str(),
+            yes ? "replace confirmed" : "cancelled (installed mod left untouched)");
+    return yes;
+}
+
+// The core cannot run a zip whose mod.json "minCubays" is above it: the text for the install's error, empty when it can.
+std::string coreTooOld(const std::string& need)
+{
+    if (update::coreSatisfies(need, coreVersion())) return {};
+    return "needs Cubays " + need + " or newer (this is " + coreVersion() + ")";
+}
+
+// What follows a zip install that went through: whether the mod needs a restart (the old one is loaded and cannot reload), and
+// whether it stays switched off. The mod is switched on unless the user had switched it off.
+void afterInstall(const InstallZipResult& res, const std::string& source, bool& existingNeedsRestart, bool& keptDisabled)
+{
+    if (const ModInfo* m = findMod(res.id))
+        existingNeedsRestart = m->module && (!m->hotReload || m->usesHooks || m->usesPatches);
+    // Replacing a mod the user switched off keeps it off, whether or not the loader registered it (mods.json
+    // "disabled" decides). A mod that is off after a crash is not a choice: installing an update over it is an
+    // explicit action, so it is switched on again and the crash note cleared.
+    // An uninstalled mod (hooks keep it running until the restart) is on "disabled" too, but installing it again is not a
+    // choice to keep it off: the install cancels the uninstall, setModEnabled below takes it off both lists.
+    const bool wasUninstalled = modUninstallPending(res.id);
+    if (wasUninstalled) CU_LOGI("install %s: it was uninstalled and waiting for the restart - the uninstall is cancelled, it stays", res.id.c_str());
+    keptDisabled = installKeepsDisabled(res.replaced, modUserDisabled(res.id), wasUninstalled);
+    if (res.staged) CU_LOGI("install %s: staged, applied at next start", res.id.c_str());
+    CU_LOGI("install %s: ok%s", source.c_str(), keptDisabled ? " (stays disabled)" : "");
+    if (!keptDisabled) setModEnabled(res.id, true);   // a new install means "on"; the watcher loads it
+}
 
 void doInstall()
 {
-    if (g_installing) {
-        CU_LOGI("install: dialog already open - ignoring nested click");
+    if (g_busy.exchange(true)) {
+        CU_LOGI("install: an install, an uninstall or an update step is already running - ignoring the click");
         return;
     }
-    struct Guard { ~Guard() { g_installing = false; } } guard;
-    g_installing = true;
+    struct Guard { ~Guard() { g_busy = false; } } guard;
 
     wchar_t file[4096]{};
     OPENFILENAMEW ofn{ sizeof ofn };
@@ -241,14 +326,24 @@ void doInstall()
 
     InstallZipOptions opts;
     opts.isModLoaded = &modLoaded;
+    bool trustDeclined = false;
+    opts.confirmTrust = [&](const TrustInfo& info) {
+        bool yes = confirmTrust(info);
+        trustDeclined = !yes;
+        return yes;
+    };
+    opts.confirmOverwrite = &confirmOverwrite;
+    opts.checkMinCubays = &coreTooOld;
     InstallZipResult res = installZipTo(file, modsDir(), opts);
-    bool existingNeedsRestart = false;
+    if (res.cancelled) {
+        g_message = trustDeclined ? "Install of " + res.id + " cancelled - nothing was installed."
+                                  : "Install of " + res.id + " cancelled - the installed mod is unchanged.";
+        invalidateAll();
+        return;
+    }
+    bool existingNeedsRestart = false, keptDisabled = false;
     if (res.error.empty()) {
-        if (const ModInfo* m = findMod(res.id))
-            existingNeedsRestart = m->module && (!m->hotReload || m->usesHooks || m->usesPatches);
-        if (res.staged) CU_LOGI("install %s: staged, applied at next start", res.id.c_str());
-        CU_LOGI("install %s: ok", narrow(file).c_str());
-        setModEnabled(res.id, true);         // an explicit install means "on"; the watcher loads it
+        afterInstall(res, narrow(file), existingNeedsRestart, keptDisabled);
     } else {
         if (res.error.find("rollback failed") != std::string::npos)
             CU_LOGE("install %s: %s", narrow(file).c_str(), res.error.c_str());
@@ -256,8 +351,7 @@ void doInstall()
             CU_LOGI("install %s: %s", narrow(file).c_str(), res.error.c_str());
     }
 
-    bool zh = strcmp(i18n::uiLanguage(), "zh") == 0;
-    InstallFeedback fb = formatInstallFeedback(res, existingNeedsRestart, zh);
+    InstallFeedback fb = formatInstallFeedback(res, existingNeedsRestart, chineseUi(), keptDisabled);
     g_message = fb.canvasMessage;
     invalidateAll();
     settings::syncPage();
@@ -266,10 +360,12 @@ void doInstall()
                                  widen(fb.primaryButton).c_str(),
                                  widen(fb.secondaryButton).c_str());
     if (choice == 2) {
-        if (fb.openLogOnSecondary)
-            ShellExecuteW(nullptr, L"open", (dataDir() + L"\\cubays.log").c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        else
+        if (fb.openLogOnSecondary) {
+            logFlush();
+            ShellExecuteW(nullptr, L"open", logPath().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        } else {
             ShellExecuteW(nullptr, L"open", modsDir().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
     }
 }
 
@@ -314,7 +410,7 @@ void mouse(void*, CuCanvas c, const CuMouseEvent* e)
             return;
         }
         if (bt.id == BTN_FOLDER) ShellExecuteW(nullptr, L"open", modsDir().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        if (bt.id == BTN_LOG) ShellExecuteW(nullptr, L"open", (dataDir() + L"\\cubays.log").c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        if (bt.id == BTN_LOG) { logFlush(); ShellExecuteW(nullptr, L"open", logPath().c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
         if (bt.id == BTN_INSTALL) postToUi([] { doInstall(); invalidateAll(); });
         invalidateAll();
         return;
@@ -346,14 +442,87 @@ std::string installZip(const std::wstring& zipPath, std::string* outId)
 {
     InstallZipOptions opts;
     opts.isModLoaded = &modLoaded;
+    opts.checkMinCubays = &coreTooOld;
     InstallZipResult res = installZipTo(zipPath, modsDir(), opts);
     if (res.error.empty()) {
         if (res.staged) CU_LOGI("install %s: staged, applied at next start", res.id.c_str());
         if (outId) *outId = res.id;
+        // Installed over an uninstall that waits for the restart: the mod stays (else the start would delete its folder and the new files).
+        if (modUninstallPending(res.id)) {
+            CU_LOGI("install %s: it was uninstalled and waiting for the restart - the uninstall is cancelled, it stays", res.id.c_str());
+            setModEnabled(res.id, true);
+        }
     }
     CU_LOGI("install %s: %s", narrow(zipPath).c_str(), res.error.empty() ? "ok" : res.error.c_str());
     return res.error;
 }
+
+UpdateResult installUpdateZip(const std::wstring& zipPath, const std::string& expectId)
+{
+    UpdateResult out;
+    BusyScope scope;
+    if (!scope.held()) {
+        out.error = "an install or uninstall is running";
+        return out;
+    }
+    InstallZipOptions opts;
+    opts.isModLoaded = &modLoaded;
+    opts.expectId = expectId;
+    opts.checkMinCubays = &coreTooOld;       // no confirmOverwrite: the user asked for this update with the Install button
+    InstallZipResult res = installZipTo(zipPath, modsDir(), opts);
+    if (!res.error.empty()) {
+        out.error = res.error;
+        if (res.error.find("rollback failed") != std::string::npos) CU_LOGE("update %s: %s", expectId.c_str(), res.error.c_str());
+        else CU_LOGI("update %s: %s", expectId.c_str(), res.error.c_str());
+        return out;
+    }
+    bool existingNeedsRestart = false;
+    afterInstall(res, "update " + res.id, existingNeedsRestart, out.keptDisabled);
+    out.id = res.id;
+    out.name = res.name;
+    out.nameZh = res.nameZh;
+    out.version = res.version;
+    out.previousVersion = res.previousVersion;
+    out.restart = res.staged || existingNeedsRestart;
+    refresh();
+    return out;
+}
+
+UpdateResult stageUpdateZip(const std::wstring& zipPath, const std::string& expectId, const std::atomic<bool>* cancel)
+{
+    UpdateResult out;
+    BusyScope scope;
+    if (!scope.held()) {
+        out.error = "an install or uninstall is running";
+        return out;
+    }
+    InstallZipOptions opts;                  // no isModLoaded: staging never touches the live folder, and this may run off the UI thread
+    opts.expectId = expectId;
+    opts.checkMinCubays = &coreTooOld;
+    opts.stageOnly = true;
+    opts.cancel = cancel;
+    InstallZipResult res = installZipTo(zipPath, modsDir(), opts);
+    if (res.cancelled) {
+        CU_LOGI("update %s: staging cancelled - nothing staged, the installed mod is untouched", expectId.c_str());
+        out.cancelled = true;
+        return out;
+    }
+    if (!res.error.empty()) {
+        CU_LOGI("update %s: not staged: %s", expectId.c_str(), res.error.c_str());
+        out.error = res.error;
+        return out;
+    }
+    out.id = res.id;
+    out.name = res.name;
+    out.nameZh = res.nameZh;
+    out.version = res.version;
+    out.previousVersion = res.previousVersion;
+    out.restart = true;
+    CU_LOGI("update %s: %s staged, applied at the next start", res.id.c_str(), res.version.c_str());
+    return out;
+}
+
+bool dropStaged(const std::string& modId) { return dropStagedUpdate(modsDir(), modId); }
 
 void applyStagedInstalls()
 {
@@ -364,15 +533,48 @@ void applyStagedInstalls()
     });
 }
 
+constexpr const char* kTabId = "CubaysModsID";
+
+// Lower Zone only in this version: the Right Zone place is planned with its own layout (a stored "right" means Lower).
+uint32_t tabZone()
+{
+    uint32_t z = coreprefs::modsTabZone();
+    return z ? CU_ZONE_LOWER : 0;
+}
+
 void registerTab()
 {
+    uint32_t z = tabZone();
+    if (!z) { CU_LOGI("Mods tab hidden (Settings > Mods > Cubays)"); return; }
     CuZoneTabDesc d{};
-    d.id = "CubaysModsID";
+    d.id = kTabId;
     d.title = L"Mods";
-    d.icon = "pluginIcon";
     d.priority = 1100;
-    d.canvas = &g_cls;
-    zone::registerTab(d, "cubays");
+    d.canvas = &g_cls;             // without the UI module, or style.json "nativeSettingsPage": false
+    // Its own Cubase tab showing the same native page as Settings > Mods (its own controller, so its own search).
+    zone::registerFactoryIn(z, d, [] { return style::nativeSettingsPage() ? settings::pageViewFor(pagehost::kZone) : nullptr; },
+                            "cubays");
 }
+
+uint32_t modsTabZone() { return tabZone(); }
+
+bool setModsTabZone(uint32_t z)
+{
+    if (z != 0 && z != CU_ZONE_LOWER) return false;
+    if (!coreprefs::setModsTabZone(z)) return false;
+    applyModsTabZone();
+    return true;
+}
+
+void applyModsTabZone()
+{
+    zone::unregisterTab(kTabId);
+    registerTab();
+}
+
+bool busy() { return g_busy; }
+
+BusyScope::BusyScope() : held_(!g_busy.exchange(true)) {}
+BusyScope::~BusyScope() { if (held_) g_busy = false; }
 
 } // namespace cucu::manager

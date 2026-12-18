@@ -17,6 +17,7 @@
 #include "canvas.h"
 #include "childview.h"
 #include "controller.h"
+#include "coreprefs.h"
 #include "cubase.h"
 #include "embed.h"
 #include "hooks.h"
@@ -25,18 +26,23 @@
 #include "keycmd.h"
 #include "log.h"
 #include "manager.h"
+#include "manager_zip.h"
 #include "model.h"
 #include "mods.h"
 #include "modsettings.h"
 #include "notice.h"
 #include "projectdata.h"
 #include "runtime.h"
+#include "safestart.h"
+#include "service.h"
 #include "settings.h"
 #include "settingtext.h"
 #include "skinext.h"
 #include "style.h"
 #include "symbols.h"
+#include "textinput.h"
 #include "undo.h"
+#include "updater.h"
 #include "qc.h"
 #include "topbar.h"
 #include "uiapi.h"
@@ -528,10 +534,7 @@ bool commitSetting(const std::string& id, const std::string& key, const std::str
     } else {
         prev = stored ? normalizedText(d, prev) : d.def;
     }
-    if (prev != next && fromUser) {
-        CU_LOGI("[%s] setting '%s' = %s (user)", id.c_str(), key.c_str(), next.c_str());
-        modsettings::notify(id, key);
-    }
+    if (prev != next && fromUser) modsettings::notify(id, key);     // the value itself stays out of the log
     if ((prev != next && !fromUser) || resync) postToUi([] { settings::syncPage(); });
     return true;
 }
@@ -868,11 +871,12 @@ int uiModAt(int i, CuModEntry* o)
 {
     ModInfo* m = userModAt(i);
     if (!m || !o) return 0;
+    const char* lang = i18n::uiLanguage();
     o->id = m->id.c_str();
-    o->name = m->name.c_str();
+    o->name = m->nameFor(lang).c_str();
     o->version = m->version.c_str();
     o->author = m->author.c_str();
-    o->description = m->descriptionFor(i18n::uiLanguage()).c_str();   // chosen now: the UI language is known by the time a page lists mods
+    o->description = m->descriptionFor(lang).c_str();   // chosen now: the UI language is known by the time a page lists mods
     o->error = m->error.c_str();
     o->enabled = m->enabled;
     o->compatible = m->compatible;
@@ -915,7 +919,7 @@ void uiReloadMod(const char* id)
 
 void uiInstall() { postToUi([] { manager::installFromDialog(); }); }
 void uiOpenFolder() { ShellExecuteW(nullptr, L"open", modsDir().c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
-void uiOpenLog() { ShellExecuteW(nullptr, L"open", (dataDir() + L"\\cubays.log").c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
+void uiOpenLog() { logFlush(); ShellExecuteW(nullptr, L"open", logPath().c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
 int  uiInternals() { return cb::ready() ? 1 : 0; }
 void uiSetSettingsPage(const CuHost* self, CuView (*create)(void*), void (*sync)(void*), void* user)
 {
@@ -983,13 +987,14 @@ int uiRestartPending(const char* modId)
 
 int uiModFaulted(const char* modId)
 {
-    ModInfo* m = modId ? userMod(modId) : nullptr;
-    return m && m->faulted;
+    return modId && userMod(modId) ? modFaulted(modId) : 0;
 }
 
 const char* uiCoreFault() { return coreFault().c_str(); }
 
 int  uiValueAddInt(CuController c, int tag, const char* name, int min, int max) { return ctrl::addInt(c, tag, name, min, max); }
+int  uiValueAddScroll(CuController c, int tag, const char* name) { return ctrl::addScroll(c, tag, name); }
+int  uiFlushViewUpdates() { return cb::flushDeferredUpdates() ? 1 : 0; }
 int  uiValueGetInt(CuController c, int tag) { return ctrl::getInt(c, tag); }
 void uiValueSetInt(CuController c, int tag, int v) { ctrl::setInt(c, tag, v); }
 void uiValueSetText(CuController c, int tag, const char* utf8) { ctrl::setString(c, tag, utf8 ? utf8 : ""); }
@@ -1036,6 +1041,284 @@ void uiSetSettingsFocus(const CuHost* self, void (*focus)(void*, const char*), v
     settings::setPageFocus(idOf(self), focus, user);
 }
 
+int uiSafeMode() { return (int)safestart::safeMode(); }
+
+const char* uiModCrashed(const char* modId)
+{
+    ModInfo* m = modId ? userMod(modId) : nullptr;
+    return m ? m->crashed.c_str() : "";
+}
+
+const char* uiCoreVersion() { return coreVersion(); }
+int uiDeveloperMode() { return style::developerMode() ? 1 : 0; }
+
+void uiSetPageProviderFor(const CuHost* self, int surface, CuView (*create)(void*), void (*sync)(void*), void* user)
+{
+    settings::setPageProviderFor(idOf(self), surface, create, sync, user);
+}
+int uiRefreshPageFor(int surface) { return settings::refreshPageFor(surface) ? 1 : 0; }
+uint32_t uiModsTabZone() { return manager::modsTabZone(); }
+void uiSetModsTabZone(uint32_t zone)
+{
+    // Queued: the tab may be the very page whose control asked (its view goes with the tab).
+    postToUi([zone] {
+        if (!manager::setModsTabZone(zone)) CU_LOGW("Mods tab: place 0x%x not taken", zone);
+        manager::refresh();
+    });
+}
+// The uninstall runs as an owner-less core task: the caller is the ui.dll (a widget callback or a ui::post task, both inside callMod),
+// and uninstallMod frees the mod's entry and module, which must never happen inside a mod call. The project data (the user chose to
+// delete it) goes inside that task, once the uninstall cannot be refused any more. The core shows what the user has to know: a clear
+// that did not complete (nothing is uninstalled then), a folder in use, and an uninstall that could not start.
+void runUninstall(const std::string& id, int flags)
+{
+    ModInfo* m = userMod(id);
+    if (!m) return;
+    const bool zh = !strcmp(i18n::uiLanguage(), "zh");
+    const std::string name = m->nameFor(i18n::uiLanguage());
+    auto say = [&](const std::string& text) {
+        std::wstring ok = widen(zh ? "确定" : "OK"), log = widen(zh ? "打开日志" : "Open Log");
+        if (cb::alertChoose(widen(text).c_str(), ok.c_str(), log.c_str()) == 2) uiOpenLog();
+    };
+    int clearResult = 0;
+    std::function<bool()> before;
+    if (flags & CU_UNINSTALL_CLEAR_DATA)
+        before = [&] {
+            clearResult = projectdata::clear(id, true, "");
+            return clearResult >= 0;
+        };
+    Uninstall r = uninstallMod(id, (flags & CU_UNINSTALL_DELETE_SETTINGS) != 0, before);
+    CU_LOGI("uninstall %s: result %d (data %s, settings %s)", id.c_str(), (int)r, (flags & CU_UNINSTALL_CLEAR_DATA) ? "deleted" : "kept",
+            (flags & CU_UNINSTALL_DELETE_SETTINGS) ? "deleted" : "kept");
+    switch (r) {
+    case Uninstall::InUse:
+        say("\"" + name + (zh ? "\"没能完全删除：有文件正在使用。它现在已关闭，文件夹会在下次启动时删除。"
+                              : "\" could not be removed completely: a file is in use. It is off now and its folder is deleted at the next start."));
+        break;
+    case Uninstall::Busy:
+        say("\"" + name + (zh ? "\"现在不能卸载：另一个安装或卸载正在进行。没有任何改动，请稍后再试。"
+                              : "\" cannot be uninstalled right now: an install or another uninstall is running. Nothing was changed. Try again in a moment."));
+        break;
+    case Uninstall::Stopped: {
+        const char* why = clearResult == projectdata::kBusy
+            ? (zh ? "Cubase 正在保存项目，没有清除任何数据。请等保存完成后再试。"
+                  : "Cubase is saving the project, so nothing was cleared. Try again when the save is done.")
+            : (zh ? "有些数据没能删除（文件被占用或只读）。详情见 Cubays 日志。"
+                  : "Some of the data could not be deleted (a file is in use or read-only). The Cubays log has the details.");
+        say("\"" + name + (zh ? "\"的数据：" : "\" data: ") + why + (zh ? "没有卸载这个 Mod。" : " The mod was not uninstalled."));
+        break;
+    }
+    default: break;
+    }
+    manager::refresh();
+}
+
+int uiUninstallMod(const char* modId, int flags)
+{
+    if (!modId || !userMod(modId)) return CU_UNINSTALL_UNKNOWN;
+    postToUi([id = std::string(modId), flags] { runUninstall(id, flags); });
+    return CU_UNINSTALL_QUEUED;
+}
+int uiModUninstallPending(const char* modId)
+{
+    ModInfo* m = modId ? userMod(modId) : nullptr;
+    return m && m->uninstallPending ? 1 : 0;
+}
+int uiModSettingsStored(const char* modId) { return modId && userMod(modId) && settingsFileExists(modId) ? 1 : 0; }
+
+// ---- update check and changelog viewer (1.0.0)
+int uiUpdateStatus(CuUpdateStatus* o)
+{
+    if (!o) return 0;
+    static std::string error;
+    updater::Status s = updater::status();
+    error = s.error;
+    *o = {};
+    o->checking = s.checking;
+    o->working = s.working;
+    o->checked = s.checked;
+    o->reached = s.reached;
+    o->available = s.available;
+    o->failed = s.failed;
+    o->checkedAt = s.checkedAt;
+    o->retryAt = s.retryAt;
+    o->error = error.c_str();
+    return 1;
+}
+int uiUpdateItem(const char* modId, CuUpdateItem* o)
+{
+    if (!o) return 0;
+    static std::string version, error;
+    updater::Item it = updater::itemFor(modId ? modId : "");
+    version = it.version;
+    error = it.error;
+    *o = {};
+    switch (it.state) {
+    case updater::State::UpToDate: o->state = CU_UPDATE_UP_TO_DATE; break;
+    case updater::State::Available: o->state = CU_UPDATE_AVAILABLE; break;
+    case updater::State::Working: o->state = CU_UPDATE_WORKING; break;
+    case updater::State::Installed: o->state = CU_UPDATE_INSTALLED; break;
+    case updater::State::SetupStarted: o->state = CU_UPDATE_SETUP_STARTED; break;
+    case updater::State::Staged: o->state = CU_UPDATE_STAGED; break;
+    default: o->state = CU_UPDATE_NONE; break;
+    }
+    o->canInstall = it.canInstall;
+    o->restart = it.restart;
+    o->version = version.c_str();
+    o->error = error.c_str();
+    return 1;
+}
+// Queued: the page that asked is a widget of the ui.dll, and an install replaces mod files.
+void uiCheckForUpdates() { postToUi([] { updater::checkNow(); }); }
+void uiInstallUpdate(const char* modId) { postToUi([id = std::string(modId ? modId : "")] { updater::installUpdate(id); }); }
+const char* uiChangelog(const char* modId)
+{
+    static std::string text;
+    text = updater::changelogFor(modId ? modId : "");
+    return text.c_str();
+}
+int uiAutoUpdateCheck() { return coreprefs::updateMode() != update::Mode::Off ? 1 : 0; }
+void uiSetAutoUpdateCheck(int on)
+{
+    postToUi([on] {
+        if (!on) coreprefs::setUpdateMode(update::Mode::Off);
+        else if (coreprefs::updateMode() == update::Mode::Off) coreprefs::setUpdateMode(update::Mode::Notify);
+        manager::refresh();
+    });
+}
+// ---- update settings, version choice, download mirrors (1.0.0)
+int uiUpdateMode()
+{
+    switch (coreprefs::updateMode()) {
+    case update::Mode::Off: return CU_UPDATE_MODE_OFF;
+    case update::Mode::Install: return CU_UPDATE_MODE_INSTALL;
+    default: return CU_UPDATE_MODE_NOTIFY;
+    }
+}
+void uiSetUpdateMode(int mode)
+{
+    postToUi([mode] {
+        coreprefs::setUpdateMode(mode == CU_UPDATE_MODE_OFF ? update::Mode::Off : mode == CU_UPDATE_MODE_INSTALL ? update::Mode::Install : update::Mode::Notify);
+        manager::refresh();
+    });
+}
+int uiUpdateTarget() { return coreprefs::updateTarget() == update::AutoTarget::FixesOnly ? CU_UPDATE_TARGET_FIXES : CU_UPDATE_TARGET_LATEST; }
+void uiSetUpdateTarget(int target)
+{
+    postToUi([target] {
+        coreprefs::setUpdateTarget(target == CU_UPDATE_TARGET_FIXES ? update::AutoTarget::FixesOnly : update::AutoTarget::Latest);
+        manager::refresh();
+    });
+}
+int uiUpdateFrequency()
+{
+    switch (coreprefs::updateFrequency()) {
+    case update::Frequency::EveryStart: return CU_UPDATE_EVERY_START;
+    case update::Frequency::Weekly: return CU_UPDATE_WEEKLY;
+    default: return CU_UPDATE_DAILY;
+    }
+}
+void uiSetUpdateFrequency(int frequency)
+{
+    postToUi([frequency] {
+        coreprefs::setUpdateFrequency(frequency == CU_UPDATE_EVERY_START ? update::Frequency::EveryStart
+                                      : frequency == CU_UPDATE_WEEKLY ? update::Frequency::Weekly : update::Frequency::Daily);
+        manager::refresh();
+    });
+}
+const char* uiDownloadMirrors()
+{
+    static std::string text;
+    text = coreprefs::downloadMirrors();
+    return text.c_str();
+}
+// Written at once, not queued: the field shows what was typed, and a page sync before a queued write would put the old text back.
+void uiSetDownloadMirrors(const char* text) { coreprefs::setDownloadMirrors(text ? text : ""); }
+int uiVersionList(const char* modId, CuVersionList* o)
+{
+    if (!o) return 0;
+    static std::string error;
+    updater::VersionList v = updater::versionsFor(modId ? modId : "");
+    error = v.error;
+    *o = {};
+    switch (v.state) {
+    case updater::ListState::Loading: o->state = CU_VERSIONS_LOADING; break;
+    case updater::ListState::Ready: o->state = CU_VERSIONS_READY; break;
+    case updater::ListState::Failed: o->state = CU_VERSIONS_FAILED; break;
+    case updater::ListState::Unavailable: o->state = CU_VERSIONS_UNAVAILABLE; break;
+    default: o->state = CU_VERSIONS_NONE; break;
+    }
+    o->count = (int)v.rows.size();
+    o->error = error.c_str();
+    return 1;
+}
+int uiVersionAt(const char* modId, int index, CuVersionChoice* o)
+{
+    if (!o) return 0;
+    static std::string version, minCubays;
+    updater::VersionList v = updater::versionsFor(modId ? modId : "");
+    if (index < 0 || index >= (int)v.rows.size()) return 0;
+    const updater::VersionRow& r = v.rows[(size_t)index];
+    version = r.version;
+    minCubays = r.minCubays;
+    *o = {};
+    o->version = version.c_str();
+    o->relation = r.relation;
+    o->why = r.why == update::Why::Ok ? CU_VERSION_OK : r.why == update::Why::NeedsNewerCore ? CU_VERSION_NEEDS_NEWER_CORE : CU_VERSION_NO_PACKAGE;
+    o->minCubays = minCubays.c_str();
+    return 1;
+}
+void uiLoadVersions(const char* modId) { postToUi([id = std::string(modId ? modId : "")] { updater::loadVersions(id); }); }
+void uiHideVersions(const char* modId) { postToUi([id = std::string(modId ? modId : "")] { updater::hideVersions(id); }); }
+void uiInstallVersion(const char* modId, const char* version)
+{
+    postToUi([id = std::string(modId ? modId : ""), v = std::string(version ? version : "")] { updater::installVersion(id, v); });
+}
+int uiModAutoUpdate(const char* modId) { return modId && coreprefs::modAutoUpdate(modId) ? 1 : 0; }
+void uiSetModAutoUpdate(const char* modId, int on)
+{
+    if (!modId || !*modId) return;
+    postToUi([id = std::string(modId), on] {
+        coreprefs::setModAutoUpdate(id, on != 0);
+        manager::refresh();
+    });
+}
+
+// ---- a mod's introduction page (1.0.0)
+// Whether `docs\index.html` is in the mod's folder and inside it (manager_zip.h modIntroPage): the page offers Introduction for it.
+int uiModIntro(const char* modId)
+{
+    ModInfo* m = modId ? userMod(modId) : nullptr;
+    return m && !manager::modIntroPage(m->dir).empty() ? 1 : 0;
+}
+// Opens that file, and nothing else, with the system's handler for .html (the default browser). Found again here, not taken from the
+// page: the file may have gone or been replaced since. 1 = handed to the system, 0 = not there or not inside the mod folder (nothing
+// started), -1 = the system could not start it. CUBAYS_INTRO_NO_OPEN=1 logs the path and starts nothing (for tests on a machine
+// whose screen must stay as it is).
+int uiOpenModIntro(const char* modId)
+{
+    ModInfo* m = modId ? userMod(modId) : nullptr;
+    std::string why = "no such mod";
+    std::wstring page = m ? manager::modIntroPage(m->dir, &why) : std::wstring();
+    if (page.empty()) {
+        CU_LOGW("introduction of %s: not opened (%s)", modId ? modId : "?", why.c_str());
+        return 0;
+    }
+    wchar_t flag[4]{};
+    DWORD n = GetEnvironmentVariableW(L"CUBAYS_INTRO_NO_OPEN", flag, 4);
+    if (n == 1 && flag[0] == L'1') {
+        CU_LOGI("introduction of %s: would open %s (CUBAYS_INTRO_NO_OPEN=1: nothing started)", modId, narrow(page).c_str());
+        return 1;
+    }
+    CU_LOGI("introduction of %s: opening %s", modId, narrow(page).c_str());
+    auto r = (INT_PTR)ShellExecuteW(nullptr, L"open", page.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (r <= 32) {
+        CU_LOGW("introduction of %s: the system could not open it (%d)", modId, (int)r);
+        return -1;
+    }
+    return 1;
+}
+
 const CuUiApi g_uiApi = {
     CU_UI_API_VERSION, sizeof(CuUiApi),
     uiModCount, uiModAt, uiSetModEnabled, uiReloadMod, uiInstall, uiOpenFolder, uiOpenLog, uiInternals,
@@ -1050,6 +1333,19 @@ const CuUiApi g_uiApi = {
     uiValueSetText,
     uiModProjectData, uiClearModProjectData, uiCubaseAsk,
     uiSetSettingsFocus,
+    uiSafeMode,
+    uiModCrashed,
+    uiCoreVersion,
+    uiDeveloperMode,
+    uiSetPageProviderFor, uiRefreshPageFor,
+    uiModsTabZone, uiSetModsTabZone,
+    uiUninstallMod, uiModUninstallPending, uiModSettingsStored,
+    uiUpdateStatus, uiUpdateItem, uiCheckForUpdates, uiInstallUpdate, uiChangelog, uiAutoUpdateCheck, uiSetAutoUpdateCheck,
+    uiUpdateMode, uiSetUpdateMode, uiUpdateTarget, uiSetUpdateTarget, uiUpdateFrequency, uiSetUpdateFrequency,
+    uiDownloadMirrors, uiSetDownloadMirrors, uiVersionList, uiVersionAt, uiLoadVersions, uiHideVersions, uiInstallVersion,
+    uiModAutoUpdate, uiSetModAutoUpdate,
+    uiValueAddScroll, uiFlushViewUpdates,
+    uiModIntro, uiOpenModIntro,
 };
 
 const void* apiLoaderApi(const CuHost* self, uint32_t version)
@@ -1408,6 +1704,9 @@ const CuHost* makeHostTable(ModInfo& mod)
     h.undoGroupEnd = undoOk ? undo::groupEnd : nullptr;
     h.undoGroupAbort = undoOk ? undo::groupAbort : nullptr;
     h.undoInProgress = undoOk ? undo::inProgress : nullptr;
+    h.canvasTextInput = textinput::api;                 // Cubays 1.0.0, at 1608 (textinput.h)
+    // Core services (service.h): one slot for every category.
+    h.service = service::query;
     memset(h.reserved4, 0, sizeof h.reserved4);         // generation 4's free slots read NULL (CU_HOST_HAS_FN)
     if (gen < CUBAYS_API_VERSION)                      // a function pointer past what the mod's generation shares must not be there
         memset(reinterpret_cast<char*>(&h) + h.structSize, 0, sizeof(CuHost) - h.structSize);
@@ -1422,6 +1721,7 @@ static_assert(CU_HOST_FIELD_GEN(floatWindowSetAlwaysOnTop) == 3, "floatWindowSet
 static_assert(offsetof(CuHost, floatWindowSetAlwaysOnTop) + sizeof(((CuHost*)nullptr)->floatWindowSetAlwaysOnTop) == CU_HOST_GEN3_SIZE, "floatWindowSetAlwaysOnTop ends generation 3");
 static_assert(offsetof(CuHost, reserved4) + sizeof(((CuHost*)nullptr)->reserved4) == sizeof(CuHost), "reserved4 ends the table");
 static_assert(CU_HOST_FIELD_GEN(skinTemplateExtend) == 4 && CU_HOST_FIELD_GEN(undoInProgress) == 4, "skin extension / Edit History fields: generation 4");
+static_assert(CU_HOST_FIELD_GEN(service) == 4, "service: generation 4 (a core before 1.0.0 leaves it zeroed in reserved4)");
 static_assert(CU_HOST_COMMON_SIZE_GEN(3) == 1520 && CU_HOST_COMMON_SIZE_GEN(4) == sizeof(CuHost), "generation 3 / 4 shared sizes");
 
 // Who calls with `self` (Edit History, undo.cpp): 1 a live table (its mod's id and DLL), 0 a retired one (an unloaded

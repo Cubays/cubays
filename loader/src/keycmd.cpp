@@ -18,6 +18,7 @@
 #include "mods.h"
 #include "runtime.h"
 #include "symbols.h"
+#include "textinput.h"
 
 namespace cucu::keycmd {
 
@@ -248,6 +249,7 @@ LRESULT CALLBACK getMsgProc(int code, WPARAM wp, LPARAM lp)
     if (code == HC_ACTION && wp == PM_REMOVE && lp) {
         const MSG* m = reinterpret_cast<const MSG*>(lp);
         observe(g_keys, m->message, m->wParam, m->lParam);
+        textinput::observe(*m);          // a press outside a canvas whose text field takes the keys ends its input
     }
     return CallNextHookEx(nullptr, code, wp, lp);
 }
@@ -404,6 +406,11 @@ void tick();
 
 void start()
 {
+    // A thread of this process: hMod NULL, as SetWindowsHookEx documents (with the core's module the call failed with
+    // 126 on a test instance). Installed whether key commands can run or not: the text-input service (textinput.h)
+    // sees clicks through it too.
+    g_msgHook = SetWindowsHookExW(WH_GETMESSAGE, getMsgProc, nullptr, GetCurrentThreadId());
+    if (!g_msgHook) CU_LOGW("key commands: message hook failed (%lu) - auto-repeat is not filtered, text input misses outside clicks", GetLastError());
     if (!cb::ready()) { CU_LOGI("key commands: inactive (safe mode)"); return; }
     if (!verifyManager()) return;
     bool final = false;
@@ -413,10 +420,6 @@ void start()
     readListed();
     loadShadow();
     if (!guarded([] { cb::vcall<void>(icm(), L.vsAddHandler, (void*)&g_handler); })) { CU_LOGE("key commands: addHandler faulted"); return; }
-    // A thread of this process: hMod NULL, as SetWindowsHookEx documents (with the core's module the call failed with
-    // 126 on a test instance).
-    g_msgHook = SetWindowsHookExW(WH_GETMESSAGE, getMsgProc, nullptr, GetCurrentThreadId());
-    if (!g_msgHook) CU_LOGW("key commands: message hook failed (%lu) - auto-repeat is not filtered", GetLastError());
     g_active = true;
     bool known = false;
     bool applied = poolApplied(known);
@@ -437,12 +440,13 @@ void lateStart() { g_lateStartSeen = true; }   // the ticker does the work once 
 
 void stop()
 {
+    textinput::stop();                   // a field still taking the keys ends (its mod is told) while the mods still run
+    if (g_msgHook) { UnhookWindowsHookEx(g_msgHook); g_msgHook = nullptr; }
     if (!g_active) return;
     g_active = false;
     if (g_ticker) { removeTicker(g_ticker); g_ticker = 0; }
     // No last capture here: Cubase saved Key Commands.xml before services stop and tears its state down after it.
     if (!guarded([] { cb::vcall<void>(icm(), L.vsRemoveHandler, (void*)&g_handler); })) CU_LOGE("key commands: removeHandler faulted");
-    if (g_msgHook) { UnhookWindowsHookEx(g_msgHook); g_msgHook = nullptr; }
     for (auto& [n, e] : g_cmds) { e.fn = nullptr; e.user = nullptr; e.module = nullptr; }
 }
 
@@ -477,6 +481,7 @@ void ownerLoading(const std::string& modId) { g_unloading.erase(modId); }
 
 void ownerUnloading(const std::string& modId)
 {
+    textinput::ownerUnloading(modId);    // its field's input ends while it can still hear focus(c, 0)
     g_unloading.insert(modId);
     for (auto& [n, e] : g_cmds)
         if (e.modId == modId) { e.fn = nullptr; e.user = nullptr; e.module = nullptr; }

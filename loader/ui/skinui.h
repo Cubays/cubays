@@ -17,6 +17,11 @@ std::string esc(const std::string& s);          // text for an XML attribute
 using TextKeyFn = const char* (*)(const char* utf8);
 void setTextKey(TextKeyFn fn);
 
+// Text a mod supplied (its name, author): Cubase translates a title= / tip= that equals one of its own phrases
+// ("Custom" -> "自定义"), so such text is marked to be shown as written. Pass the result where a title / tip /
+// caption is taken; "" stays "". Without a text key (no translator hook) it is the text itself.
+std::string asWritten(const std::string& s);
+
 struct Button {
     std::string value;   // controller value bound by name=
     std::string title;   // caption; "" = icon only
@@ -50,7 +55,8 @@ public:
     };
     Page& expandRow(const Header& h, bool expanded = false, const std::string& showWhen = {});
 
-    Page& search(const std::string& value, const std::string& tip = {});   // text-search, live
+    Page& search(const std::string& value, const std::string& tip = {}, const std::string& placeholder = {});   // text-search, live
+    Page& textDisplay(const std::string& value, const std::string& title = {});                                  // text-display bound to a text value
     Page& beginShow(const std::string& value);       // the next block only while `value` is on (exposure)
     Page& endShow();
     Page& toggle(const std::string& value, const std::string& title, const std::string& tip = {});
@@ -81,8 +87,9 @@ public:
     Page& gap(float units = 0.5f);
 
     // "<skin>" fragment with two templates: `name` (the scrolling page) and
-    // `name + ".content"` (the section column).
-    std::string xml(const std::string& name) const;
+    // `name + ".content"` (the section column). `scrollValue` names an int value of the page's controller that the page's scroll
+    // view keeps at its vertical scroll position (pixels) as it is scrolled; empty = not bound.
+    std::string xml(const std::string& name, const std::string& scrollValue = {}) const;
 
 private:
     void openSection(const char* element, const std::string& headerXml, const char* expanded, const std::string& showWhen,

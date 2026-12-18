@@ -73,6 +73,21 @@ void clearKeepOnExit(const std::string& owner);
 // one cannot be created or the enable fails, every hook of the batch is removed again and false is returned. `target`s must differ.
 struct HookSpec { uintptr_t target; void* detour; void** orig; const char* what; };
 bool hookChainedBatch(const HookSpec* specs, size_t count, const char* owner, bool keepOnExit);
+// The same for a core service (service.h; usually from its init, whenever that runs: before or after lateStart's
+// enableAll): the hooks join each function's chain like a mod's (a mod may hook the same function before or after),
+// are created and enabled in one freeze, all or nothing, owned by "service:<serviceName>". keepOnExit: they stay
+// enabled through Cubase's teardown (shutdown) and the chain is relinked around non-kept hooks below them; code
+// patches are still reverted at exit, so a kept detour must be safe on stock bytes. Never removed while Cubase runs:
+// with no listener left a service detour only passes through.
+// Contract for the service's detours:
+// - A kept detour calls down only through the exact variable its spec's `orig` points to (read at each call, never a
+//   copy taken earlier): at exit the relink rewrites that variable to skip the non-kept hooks below it, and a copy
+//   would jump into a detour that is gone.
+// - A target must not be a function the core hooks with install() (not chained: MH_CreateHook answers "already
+//   created" and the whole batch is rolled back). Those are the `hooks::install(` calls: grep loader/src (today 15,
+//   in embed, i18n, projectdata, runtime, settings, skinext, topbar, zonetab). Move such a function's core hook to a
+//   chain (hookChained) before hooking it here.
+bool installCoreBatch(const HookSpec* specs, size_t count, const char* serviceName, bool keepOnExit);
 
 // Verified code patching: replaces `size` bytes (1..64) at `target` with `replacement`
 // iff the current bytes equal `expected`. Refuses overlaps with active patches or

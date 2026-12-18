@@ -1,6 +1,8 @@
 #include <windows.h>
+#include <intrin.h>
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -18,8 +20,11 @@
 #include "hooks.h"
 #include "log.h"
 #include "model.h"
+#include "mods.h"
+#include "product.h"
 #include "qc.h"
 #include "runtime.h"
+#include "symbols.h"
 #include "topbar.h"
 #include "tracks_logic.h"
 #include "undo.h"
@@ -131,6 +136,66 @@ std::atomic<bool> g_channelDead{ false };
 std::atomic<void*> g_activeChannel{ nullptr };
 std::atomic<bool> g_running{ false };
 std::atomic<bool> g_refreshQueued{ false };
+std::atomic<bool> g_paramsChanged{ false };
+std::atomic<ULONGLONG> g_lastParamsEventMs{ 0 };
+constexpr ULONGLONG kParamsCoalesceMs = 100;
+int g_compHandlerOff = 0;   // cached from sym::offset("Effect.componentHandler") in start()
+constexpr size_t kParamSlotCount = 256;
+std::atomic<void*> g_pendingParamSlots[kParamSlotCount]{};
+std::atomic<bool> g_pendingParamOverflow{ false };
+std::set<CuInsert> g_coalescedParamInserts;
+std::map<CuInsert, int> g_paramGen;
+std::set<std::string> g_paramOwners;
+using RestartComponentFn = int32_t(__fastcall*)(void* handler, int32_t flags);
+RestartComponentFn g_origRestart = nullptr;
+bool g_restartHooked = false;
+constexpr int32_t kRestartParamMetaMask = (1 << 0) | (1 << 4) | (1 << 11);   // kReloadComponent | kParamTitlesChanged | kParamIDMappingChanged
+
+void scheduleRefresh();
+
+bool recordParamEffect(void* eff)
+{
+    // Wait-/lock-free and allocation-free so hkRestartComponent stays safe if a plug-in calls it off the UI thread.
+    size_t emptyIdx = kParamSlotCount;
+    for (size_t i = 0; i < kParamSlotCount; ++i) {
+        void* cur = g_pendingParamSlots[i].load(std::memory_order_acquire);
+        if (cur == eff) return false;
+        if (!cur && emptyIdx == kParamSlotCount) emptyIdx = i;
+    }
+    for (size_t i = emptyIdx; i < kParamSlotCount; ++i) {
+        void* expected = nullptr;
+        if (g_pendingParamSlots[i].compare_exchange_strong(expected, eff, std::memory_order_acq_rel, std::memory_order_acquire))
+            return true;
+        if (expected == eff) return false;
+    }
+    g_pendingParamOverflow.store(true, std::memory_order_release);
+    return true;
+}
+
+void clearPendingParamEffects()
+{
+    g_pendingParamOverflow.store(false, std::memory_order_release);
+    for (auto& slot : g_pendingParamSlots) slot.store(nullptr, std::memory_order_release);
+}
+
+__declspec(noinline) int32_t __fastcall hkRestartComponent(void* handler, int32_t flags)
+{
+    int32_t r = g_origRestart(handler, flags);
+    if (g_running.load(std::memory_order_acquire) && (flags & kRestartParamMetaMask) && handler && g_compHandlerOff > 0) {
+        void* eff = static_cast<char*>(handler) - g_compHandlerOff;
+        if (recordParamEffect(eff)) {
+            g_paramsChanged.store(true, std::memory_order_release);
+            // Only post to the UI thread when already on it (avoids mutex/allocation in postToUi off the UI thread;
+            // the 30 Hz UI ticker drains g_pendingParamSlots within <= 33 ms).
+            if (onUiThread()) {
+                ULONGLONG now = GetTickCount64();
+                ULONGLONG last = g_lastParamsEventMs.load(std::memory_order_acquire);
+                if (last == 0 || now - last >= kParamsCoalesceMs) scheduleRefresh();
+            }
+        }
+    }
+    return r;
+}
 bool g_inRefresh = false;
 bool g_topbarPrimed = false;
 bool g_topbarMutationPending = false;
@@ -283,6 +348,11 @@ void lifeEnded(LifeDep::Kind kind, void* object, void* handle, bool destroyed)
                 if (s.handle == handle) s.dead = true;
     }
     if (destroyed) {
+        if (kind == LifeDep::Effect) {
+            CuInsert ins = static_cast<CuInsert>(handle);
+            g_paramGen.erase(ins);
+            g_coalescedParamInserts.erase(ins);
+        }
         LiveMap& live = kind == LifeDep::Effect ? g_liveEffects : g_liveChannels;
         if (auto it = live.find(object); it != live.end() && it->second.handle == handle) {
             detach(it->second.dep);
@@ -376,7 +446,12 @@ void retireDying()
             if (d->isDying() && now - d->dyingSince() >= kDyingGraceMs) {
                 CU_LOGW("model: %p (handle %llu) still there %llu ms after kWillDestroy: it survived, retired",
                         it->first, (unsigned long long)(uintptr_t)it->second.handle, (unsigned long long)(now - d->dyingSince()));
-                if (live == &g_liveEffects) endEditsOfSurvivor(it->first);
+                if (live == &g_liveEffects) {
+                    endEditsOfSurvivor(it->first);
+                    CuInsert ins = static_cast<CuInsert>(it->second.handle);
+                    g_paramGen.erase(ins);
+                    g_coalescedParamInserts.erase(ins);
+                }
                 detach(d);
                 it = live->erase(it);
                 markDirty();
@@ -562,7 +637,7 @@ void captureChannel(Snapshot& s, const Snapshot& prev, bool prevDead, bool assig
         st.device = dev;
         st.index = cb::slotIndex(slot);
         if (st.device) {
-            st.name = cb::effectName(st.device);
+            st.name = cb::effectName(st.device, slot);
             st.editCtrl = cb::effectEditController(st.device);
             st.handle = handleForDevice(st.device, st.editCtrl, st.name, assignHandles, st.watched, prev);
         }
@@ -1033,6 +1108,7 @@ bool settleEnding(const std::vector<std::pair<const Snapshot*, const Snapshot*>>
 }
 
 void broadcastOptIn(const std::set<std::string>& owners, CuEvent ev);
+bool isEnding(CuInsert i);
 
 // The committed part of refresh(): advance the snapshot, then announce what changed.
 void commitAndAnnounce()
@@ -1081,12 +1157,90 @@ void commitAndAnnounce()
     pruneQcLearns("the track no longer has that channel live: not active nor watched, switched off or deleted");
     pruneModLearn();
     bool qcChanged = !ch.project && pollTrackQc();
+    bool fireParamsChanged = false;
     if (ch.project) {
+        clearPendingParamEffects();
+        g_paramsChanged.store(false, std::memory_order_release);
+        g_coalescedParamInserts.clear();
+        g_paramGen.clear();
         childview::onProjectChanged();   // editor windows first: they go with their project, then the embeds of the rest
         topbar::onProjectChanged();
         qc::onProjectChanged();
         embed::onProjectChanged();
         broadcast(CU_EVENT_PROJECT_CHANGED);
+    } else {
+        auto snaps = committedSnaps();
+        if (!g_paramGen.empty() && (ch.track || ch.inserts || tc.inserts)) {
+            for (auto it = g_paramGen.begin(); it != g_paramGen.end();) {
+                CuInsert ins = it->first;
+                bool alive = false;
+                for (const auto& [dev, l] : g_liveEffects)
+                    if (l.handle == ins) { alive = true; break; }
+                if (!alive) {
+                    for (const Snapshot* sn : snaps) {
+                        for (const auto& s : sn->slots)
+                            if (s.handle == ins && !s.dead) { alive = true; break; }
+                        if (alive) break;
+                    }
+                }
+                if (alive) {
+                    ++it;
+                } else {
+                    g_coalescedParamInserts.erase(ins);
+                    it = g_paramGen.erase(it);
+                }
+            }
+        }
+        std::vector<void*> pending;
+        bool overflow = false;
+        if (g_paramsChanged.exchange(false, std::memory_order_acq_rel)) {
+            overflow = g_pendingParamOverflow.exchange(false, std::memory_order_acq_rel);
+            for (auto& slot : g_pendingParamSlots) {
+                if (void* eff = slot.exchange(nullptr, std::memory_order_acq_rel))
+                    pending.push_back(eff);
+            }
+        }
+        if (overflow) {
+            for (const Snapshot* sn : snaps)
+                for (const auto& s : sn->slots)
+                    if (s.handle && s.device && !s.dead && !isEnding(s.handle))
+                        g_coalescedParamInserts.insert(s.handle);
+        }
+        for (void* eff : pending) {
+            if (auto eit = g_liveEffects.find(eff); eit != g_liveEffects.end() && eit->second.dep->isDying())
+                continue;
+            for (const Snapshot* sn : snaps) {
+                for (const auto& s : sn->slots) {
+                    if (s.device == eff && s.handle && !s.dead && !isEnding(s.handle)) {
+                        g_coalescedParamInserts.insert(s.handle);
+                        break;
+                    }
+                }
+            }
+        }
+        for (auto it = g_coalescedParamInserts.begin(); it != g_coalescedParamInserts.end();) {
+            bool live = false;
+            for (const Snapshot* sn : snaps) {
+                for (const auto& s : sn->slots) {
+                    if (s.handle == *it && s.device && !s.dead && !isEnding(s.handle)) { live = true; break; }
+                }
+                if (live) break;
+            }
+            it = live ? std::next(it) : g_coalescedParamInserts.erase(it);
+        }
+        if (!g_coalescedParamInserts.empty()) {
+            ULONGLONG now = GetTickCount64();
+            ULONGLONG last = g_lastParamsEventMs.load(std::memory_order_acquire);
+            if (last == 0 || now - last >= kParamsCoalesceMs) {
+                for (CuInsert ins : g_coalescedParamInserts) {
+                    int& g = g_paramGen[ins];
+                    g = (g <= 1 || g == INT_MAX) ? 2 : g + 1;
+                }
+                g_coalescedParamInserts.clear();
+                g_lastParamsEventMs.store(now, std::memory_order_release);
+                fireParamsChanged = !g_paramOwners.empty();
+            }
+        }
     }
     // Without watched tracks this is the order and choice of events as before them: the active track's event, else its
     // inserts', else its top bar's. A watched track's inserts or top bar also announce after a track event.
@@ -1104,6 +1258,7 @@ void commitAndAnnounce()
     } else if ((ch.topbar && !ch.track) || tc.topbar) {
         broadcast(CU_EVENT_INSERT_TOPBAR_CHANGED);
     }
+    if (fireParamsChanged) broadcastOptIn(g_paramOwners, CU_EVENT_PARAMS_CHANGED);
     if (qcChanged) broadcastOptIn(g_qcOwners, CU_EVENT_TRACK_QC_CHANGED);
     embed::tick();
 }
@@ -1139,7 +1294,8 @@ void refresh()
             topbar::pruneLiveInserts(liveDevs);
             qc::pruneLiveInserts(liveDevs);
         }
-        if (ch.project || ch.track || ch.inserts || ch.topbar || g_dirty.load(std::memory_order_acquire))
+        if (ch.project || ch.track || ch.inserts || ch.topbar || g_dirty.load(std::memory_order_acquire) ||
+            g_paramsChanged.load(std::memory_order_acquire))
             markDirty();
         return;
     }
@@ -1589,6 +1745,15 @@ void start()
     if (!g_modulators) CU_LOGW("model: track modulators unavailable on this build (modulator API off)");
     g_selAdded = cb::addSelectionListener(&g_sel);
     if (!g_selAdded) CU_LOGW("model: selection listener not installed, polling only");
+    if (!g_restartHooked && sym::trusted()) {
+        g_compHandlerOff = sym::off("Effect.componentHandler");
+        if (uintptr_t a = g_compHandlerOff > 0 ? sym::get("VstCtrlInternalEffect::restartComponent") : 0) {
+            g_restartHooked = hooks::hookChained(a, (void*)&hkRestartComponent, (void**)&g_origRestart,
+                                                 "VstCtrlInternalEffect::restartComponent", product::kId, true);
+            if (!g_restartHooked)
+                CU_LOGW("model: restartComponent hook unavailable (parameter list updates will poll only)");
+        }
+    }
     g_ticker = addTicker([] { refresh(); }, "model poll");   // ~30 Hz revalidation
 }
 
@@ -1598,6 +1763,12 @@ void stop()
     endAllEdits();
     broadcast(CU_EVENT_SHUTDOWN);
     g_running.store(false, std::memory_order_release);
+    g_paramsChanged.store(false, std::memory_order_release);
+    g_lastParamsEventMs.store(0, std::memory_order_release);
+    clearPendingParamEffects();
+    g_coalescedParamInserts.clear();
+    g_paramGen.clear();
+    g_paramOwners.clear();
     if (g_ticker) { removeTicker(g_ticker); g_ticker = 0; }
     if (g_selAdded) { cb::removeSelectionListener(&g_sel); g_selAdded = false; }
     endAllQcLearns("shutdown");
@@ -2747,8 +2918,32 @@ int trackQcHeader(const std::string& owner, CuTrack t, const char* name, int32_t
 
 int paramCount(CuInsert i) { auto* c = ec(i); return c ? c->getParameterCount() : 0; }
 
+namespace {
+std::string paramCallerOwner(void* retAddr)
+{
+    if (!onUiThread()) return {};
+    if (!currentOwner().empty()) return currentOwner();
+    HMODULE m = nullptr;
+    if (retAddr && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                      static_cast<LPCWSTR>(retAddr), &m) && m) {
+        for (const auto& mod : mods())
+            if (mod.module == m) return mod.id;
+    }
+    return {};
+}
+} // namespace
+
 int paramInfo(CuInsert i, int index, CuParamInfo* out)
 {
+    if (index == CU_PARAM_GENERATION && !out) {
+        if (!onUiOrLog()) return -1;
+        std::string owner = paramCallerOwner(_ReturnAddress());
+        if (!owner.empty()) g_paramOwners.insert(owner);
+        auto* s = find(i);
+        if (!s || !s->device) return -1;
+        auto it = g_paramGen.find(i);
+        return it != g_paramGen.end() ? it->second : 1;
+    }
     auto* c = ec(i);
     if (!c || !out) return -1;
     ParameterInfo pi{};
@@ -2834,6 +3029,7 @@ void unsubscribeOwner(const std::string& owner)
 {
     g_subs.erase(std::remove_if(g_subs.begin(), g_subs.end(), [&](const Sub& s) { return s.owner == owner; }), g_subs.end());
     g_topbarOwners.erase(owner);
+    g_paramOwners.erase(owner);
     // Its track Quick Controls learn ends (Cubase's learn goes off unless another mod's is on the same track).
     g_qcOwners.erase(owner);
     for (uintptr_t id : g_qcLearns.dropOwner(owner)) qcLearnOff(id, "mod unloaded");
@@ -2864,9 +3060,15 @@ void unsubscribe(int token)
     g_subs.erase(std::remove_if(g_subs.begin(), g_subs.end(), [&](const Sub& s) { return s.token == token; }), g_subs.end());
     if (!removedOwner.empty()) {
         bool stillSub = std::any_of(g_subs.begin(), g_subs.end(), [&](const Sub& s) { return s.owner == removedOwner; });
-        if (!stillSub) g_topbarOwners.erase(removedOwner);
+        if (!stillSub) {
+            g_topbarOwners.erase(removedOwner);
+            g_paramOwners.erase(removedOwner);
+        }
     }
-    if (g_subs.empty()) g_topbarOwners.clear();
+    if (g_subs.empty()) {
+        g_topbarOwners.clear();
+        g_paramOwners.clear();
+    }
     if (!topbarPollingWanted()) {
         g_topbarPrimed = false;
         g_topbarMutationPending = false;

@@ -120,6 +120,15 @@ int addInt(CuController c, int tag, const char* name, int32_t minVal, int32_t ma
     return 0;
 }
 
+int addScroll(CuController c, int tag, const char* name)
+{
+    if (!c || !name) return -1;
+    void* v = cb::controllerAddScroll(c->native, tag, name);
+    if (!v) return -2;
+    c->values[tag] = v;
+    return 0;
+}
+
 std::string getString(CuController c, int tag)
 {
     if (!c) return {};

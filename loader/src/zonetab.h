@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -22,6 +23,11 @@ int  registerTabIn(uint32_t zones, const CuZoneTabDesc& desc, const std::string&
 // Always in Cubase's tab bar (the Cubays host tabs themselves).
 int  registerNative(const CuZoneTabDesc& desc, const std::string& ownerMod);
 int  registerNativeIn(uint32_t zone, const CuZoneTabDesc& desc, const std::string& ownerMod);
+// Always in Cubase's tab bar, its view built by `factory` (a native UView, e.g. the UI module's Mods page) inside a
+// live-swappable host (pagehost.h, surface kZone). When the factory returns null the tab shows `desc.canvas` (if any).
+// Never in a Cubays sub-tab strip; never moved by a mod zone preference.
+using Factory = std::function<void*()>;
+int  registerFactoryIn(uint32_t zone, const CuZoneTabDesc& desc, Factory factory, const std::string& ownerMod);
 // zoneTabRegisterIn: zones this build does not have are left out; only such zones: -6 (zone_logic.h resolveZones).
 // An id that is a track Inspector section's (inspector::sectionIdTaken): -7.
 void unregisterTab(const std::string& id);

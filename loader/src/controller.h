@@ -14,6 +14,7 @@ int    addValue(CuController c, int tag, const char* name);
 int    addString(CuController c, int tag, const char* name);   // text value (text-search / text-entry)
 int    addInt(CuController c, int tag, const char* name, int min, int max);   // ranged integer (value-box, radio-group)
 int    addInt(CuController c, int tag, const char* name, int32_t minVal, int32_t maxVal, int32_t defVal);
+int    addScroll(CuController c, int tag, const char* name);   // a scroll view's position (scroll-view vertical-value)
 std::string getString(CuController c, int tag);                // UTF-8
 void   setString(CuController c, int tag, const std::string& utf8);
 int    getInt(CuController c, int tag);

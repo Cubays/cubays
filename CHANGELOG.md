@@ -2,6 +2,104 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 
 # Changelog
 
+## 1.0.0 - 2026-12-18
+
+### Added
+- Add Check for updates to Settings > Mods: it looks on GitHub for a newer version of Cubays and of every mod that names its repository, and shows the answer on the page
+- Check for updates by itself about 20 seconds after Cubase starts, never in safe mode, and show the answer for a few seconds at the lower right; Settings > Mods > Cubays sets it to Off, Notify only (the default) or Install, and how often it runs (every start, daily or weekly)
+- Add an Install mode for automatic updates: a new mod version is downloaded in the background, checked and put in place at the next Cubase start, before any mod loads; Cubays itself is only ever notified; a Fixes only target takes patch releases inside the installed major.minor and only notifies about newer minor or major versions; while it runs, a popup at the lower right says "Installing update for" the mod, shows the progress and has a Cancel button that stops it and leaves the installed version untouched; an update cut short while unpacking (Cubase closed, a crash) is discarded at the next start and never replaces the working mod
+- Add an Auto update switch to each mod on Settings > Mods, on by default: a mod with it off is only notified about new versions, and installing an older version of a mod turns it off so the next automatic install does not undo it
+- Add Choose version to each mod and to Cubays on Settings > Mods: it lists the repository's releases and installs the one you pick, an older one included after a confirmation that warns that settings saved by the newer version may not be understood; versions that need a newer Cubays are shown disabled
+- Add Download mirrors to Settings > Mods > Cubays: URL prefixes (none by default) that downloads try in order before GitHub itself, while release data and checksums come from GitHub first; the setting says a mirror is trusted for what it serves when GitHub is unreachable; release data a mirror served is used for that check only and never kept, and download addresses are accepted only on GitHub's own hosts
+- Add Install Update for a mod or Cubays that has a newer version: it downloads the release, checks it against its published sha256 and installs it; a mod you switched off stays off, and Cubays starts its setup, which asks you to close Cubase
+- Add Changelog for each mod and for Cubays on Settings > Mods: what changed in each version, in Cubase's language, with the versions of an available update on top marked as not installed
+- Refuse a mod zip whose `mod.json` `minCubays` is newer than the running Cubays, and say which versions are involved
+- Let mods ask the core for a service by name and version (`host->service`, one header per service in `cubays/`), so new Cubase functions for mods no longer need a slot in `CuHost`
+- Add the first service, `cubays.internals` (`cubays/service_internals.h`): tells a mod whether the symbol map is verified for the running Cubase build and why not, checks whether an address is Cubase code and how many slots a Cubase vtable has, and copies memory without crashing on a bad pointer
+- Let mods type into text fields they draw in docked panels without Cubase key commands firing (`canvasTextInput`): letters and Space go to the field, which keeps every key like Cubase's own text fields (Ctrl+S, F-keys and Alt+letter do nothing while it has input), and every shortcut works again as soon as the field is left, a click lands elsewhere, Cubase is deactivated, a dialog or menu opens, the panel is hidden or the mod reloads
+- Add Introduction to a mod's row on Settings > Mods and the Mods tab when the mod bundles an intro page (`docs/index.html`): it opens that page from the installed mod's folder in your web browser, offline and always matching the installed version; a mod without one shows nothing
+- Ask before Install .zip on Settings > Mods or the Mods tab installs a mod: a mod is executable code that runs inside Cubase with your rights, so the question names the mod, its version and author from its `mod.json` and says to install mods only from sources you trust; Cancel is the default and installs nothing, and updates installed by the update check are not asked
+
+### Fixed
+- Keep a symbol map written for another Cubase build (`maps\<version>.json`) from mixing in the built-in map's addresses and offsets: what it does not list is found by signature only or stays off, instead of turning Cubays off for that whole build
+- Stop Cubase crashing when you click the Mods tab in the Lower Zone after hiding it while it was open and showing it again in Settings > Mods > Cubays
+- Stop the Mods tab and Settings > Mods from taking about a second to build every time they are opened with the Chinese interface: the lines of a changelog are now made only when its switch is turned on (the page keeps its scroll position whenever it is rebuilt while you read it, and a mod that was open stays open and is no longer cut short at the bottom), and Cubays keeps the widths Cubase measured for Chinese text, so the first open takes about 0.13 seconds and every open after it under 0.02
+
+## 0.20.0 - 2026-12-15
+
+### Changed
+- Show the Mods tab as its own Lower Zone tab beside MixConsole, with the same page as Settings > Mods and its own search
+- Say "turns off after Cubase restarts" in the restart notice when a mod that hooks into Cubase is switched off
+
+### Added
+- Add a Cubays section to Settings > Mods to show the Mods tab in the Lower Zone or hide it
+- Add an Uninstall button to each mod on Settings > Mods that also offers to delete the mod's project data and its settings; a mod that hooks into Cubase keeps running and is removed at the next start
+
+## 0.18.3 - 2026-12-14
+
+### Fixed
+- Show each mod's name and author in Settings > Mods exactly as the mod wrote them, instead of Cubase translating a name that matches one of its own phrases (the mod "Custom" no longer reads "自定义" in a Chinese Cubase)
+
+## 0.18.2 - 2026-12-14
+
+### Fixed
+- Show the Mods tab in the Lower Zone again
+
+## 0.18.1 - 2026-12-14
+
+### Changed
+- Hide development helpers (the Lower Zone Mods tab, Widget Samples in Settings > Mods, and startup scene colour dumps) in normal sessions
+- Cap `cubays.log` at 10 MB with in-session rotation, write Info and higher entries by default, clean up stale per-process logs on startup, and open the active instance's log from the Log button
+
+### Added
+- Show the Cubays version in Settings > Mods and embed Windows version info in `CubaysCore.dll` and `ui.dll`
+- Support localized `{"en", "zh"}` mod `name` entries in `mod.json`, falling back to English
+
+### Fixed
+- Unbind popped-out mod tabs, Inspector sections, and mod controllers cleanly during shutdown so Cubase does not call into exited mods while closing
+- Translate mod load and fault error messages and Lower Zone unloaded-tab placeholders into Chinese when Cubase is in Chinese, showing the mod's display name instead of its ID in placeholders
+- Wrap mixed CJK and Latin text cleanly in Settings > Mods notes instead of breaking awkwardly at boundaries
+- Match full-width spaces and Unicode or full-width letter case in the Settings > Mods search box, show a visible placeholder inside the field, and update the displayed mod count as you filter
+
+## 0.18.0 - 2026-12-14
+
+### Added
+- Notify mods when a plug-in announces parameter list or title changes (`CU_EVENT_PARAMS_CHANGED`), so parameter views stay current without reselecting the track
+
+### Fixed
+- Fall back to Cubase's own slot display name when a plug-in's factory name is unavailable instead of showing a 32-character hex ID, and stop logging a diagnostic line for every plug-in node
+- Reuse a single Direct2D round-cap stroke style across knob arc draws to reduce per-frame allocation overhead
+
+## 0.17.1 - 2026-12-14
+
+### Changed
+- Ask before installing a `.zip` over an installed mod, naming both versions, and warn clearly when the incoming version is older; Cancel leaves the installed mod untouched
+- Keep a mod switched off after you install an update over it, and say so in the result (plus the restart note when the new version needs one)
+- Turn diagnostics logging off by default
+
+### Fixed
+- Keep the Settings > Mods page available when a Cubase update changes an internal only used for diagnostics, instead of disabling the whole page
+- Stop writing what you type in the Mods search field, and the values you set in mod settings, to the log
+- Refuse a mod `.zip` that contains two `mod.json` files
+
+## 0.17.0 - 2026-12-14
+
+### Changed
+- Stop a mod for the session with a non-blaming status when a Cubays core fault interrupts its callback
+- Keep an unreadable `mods.json` untouched on disk (preserving in-memory crash entries for the session) and move an unparseable `mods.json` aside to `mods.json.corrupt` instead of overwriting settings
+
+### Added
+- Show a crash guard prompt on the next start after Cubase closes unexpectedly: names the mod that was running (if any) and lets you start without that mod (moving it to `mods.json` `"crashed"` until re-enabled in Settings > Mods), start without mods for the session, or start normally; defaults to starting without mods after two unattributed crashes in a row
+- Add Cubays safe mode (`CUBAYS_SAFE=1`, the Start Menu shortcut `Cubase (Cubays safe mode)` created on install, or choosing "Start without mods" in the guard prompt; holding `Shift+C` at start is also wired in, not yet hand-tested) so user mods stay unloaded for the session, with the active reason shown in Settings > Mods and the Lower Zone Mods tab
+- Catch faults inside Cubase dispatched by a mod's nested dialog loop: close the unwound dialog boxes and re-enable affected windows cleanly, stop the mod for the session without blaming it, put Cubase into unstable mode, and offer the save-a-copy Restart notice
+- Catch calls or tail jumps through a null or invalid function pointer from a mod callback and attribute the fault to the calling mod
+
+## 0.16.4 - 2026-12-13
+
+### Fixed
+- Keep the card and row frame borders in sync with an embedded plug-in GUI while resizing it from its own corner grip, including when the Modulators divider is fixed or in the Lower Zone
+- Forward middle-button drag over a hosted Modulators panel to the owning canvas so middle-button panning works across the panel as well
+
 ## 0.16.3 - 2026-12-13
 
 ### Fixed

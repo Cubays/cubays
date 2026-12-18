@@ -2,6 +2,7 @@
 #include <shlobj.h>
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -13,22 +14,28 @@
 #include "cubase.h"
 #include "embed.h"
 #include "hooks.h"
+#include "i18n.h"
 #include "json.h"
 #include "keycmd.h"
 #include "keycmd_logic.h"
 #include "log.h"
+#include "manager.h"
+#include "manager_zip.h"
 #include "model.h"
 #include "mods.h"
 #include "modsettings.h"
 #include "notice.h"
 #include "product.h"
 #include "runtime.h"
+#include "safestart.h"
+#include "service.h"
 #include "settings.h"
 #include "skinext.h"
 #include "qc.h"
 #include "topbar.h"
 #include "inspector.h"
 #include "undo.h"
+#include "update_logic.h"
 #include "zone_logic.h"
 #include "zonetab.h"
 
@@ -36,8 +43,6 @@ namespace cucu {
 
 const CuHost* makeHostTable(ModInfo& mod);          // api.cpp
 void retireHostTable(const std::string& id);        // api.cpp
-
-namespace manager { void refresh(); bool reservedModId(const std::string& id); }
 
 namespace {
 
@@ -90,24 +95,63 @@ std::string jsonEsc(const std::string& s)
     return o;
 }
 
+struct CrashEntry { std::string date, reason; };
+
+// Rework R10: in-memory crashed entries added during this session (safestart::start), kept even if mods.json
+// could not be saved or was unreadable, so the crashed mod still stays off this session until switched on again.
+std::map<std::string, CrashEntry> g_sessionCrashed;
+
 struct ModsPrefs {
     std::set<std::string> disabled;
+    std::map<std::string, CrashEntry> crashed;
     std::map<std::string, uint32_t> zones;
+    std::map<std::string, bool> uninstall;      // id -> delete its settings file too (sweepUninstalls)
 };
 
-ModsPrefs loadPrefs()
+std::string localDate()
+{
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    char buf[32];
+    snprintf(buf, sizeof buf, "%04u-%02u-%02u %02u:%02u", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+    return buf;
+}
+
+ModsPrefs loadPrefs(bool* unreadable = nullptr)
 {
     ModsPrefs r;
+    std::wstring path = dataDir() + L"\\mods.json";
     std::string txt;
-    if (!readFile(dataDir() + L"\\mods.json", txt)) return r;
+    if (!readFile(path, txt)) {
+        DWORD attrs = GetFileAttributesW(path.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES) {
+            CU_LOGW("mods.json: exists but could not be read - keeping file untouched");
+            if (unreadable) *unreadable = true;
+        }
+        for (auto& [id, c] : g_sessionCrashed) r.crashed[id] = c;
+        return r;
+    }
     json::Value v; std::string err;
-    if (!json::parse(txt, v, err)) { CU_LOGW("mods.json: %s", err.c_str()); return r; }
+    if (!json::parse(txt, v, err)) {
+        CU_LOGW("mods.json: %s - moving corrupt file aside to mods.json.corrupt", err.c_str());
+        MoveFileExW(path.c_str(), (path + L".corrupt").c_str(), MOVEFILE_REPLACE_EXISTING);
+        for (auto& [id, c] : g_sessionCrashed) r.crashed[id] = c;
+        return r;
+    }
     for (auto& x : v["disabled"].a) r.disabled.insert(x.str());
+    for (auto& x : v["crashed"].a)
+        if (!x["id"].str().empty()) r.crashed[x["id"].str()] = { x["date"].str(), x["reason"].str() };
+    for (auto& [id, c] : g_sessionCrashed)
+        if (!r.crashed.count(id)) r.crashed[id] = c;
     if (v["zones"].kind == json::Value::Obj) {
         for (auto& [k, x] : v["zones"].o) {
             uint32_t z = parseZoneName(x.str());
             if (z) r.zones[k] = z;
         }
+    }
+    for (auto& x : v["uninstall"].a) {
+        if (x.kind == json::Value::Str && !x.s.empty()) r.uninstall[x.s] = false;
+        else if (!x["id"].str().empty()) r.uninstall[x["id"].str()] = x["deleteSettings"].boolean(false);
     }
     return r;
 }
@@ -126,6 +170,14 @@ void savePrefs(const ModsPrefs& p)
         size_t i = 0;
         for (auto& id : p.disabled) f << (i++ ? ", " : "") << "\"" << jsonEsc(id) << "\"";
         f << "]";
+        if (!p.crashed.empty()) {
+            f << ",\n  \"crashed\": [";
+            size_t k = 0;
+            for (auto& [id, c] : p.crashed)
+                f << (k++ ? ",\n    " : "\n    ") << "{ \"id\": \"" << jsonEsc(id) << "\", \"date\": \"" << jsonEsc(c.date)
+                  << "\", \"reason\": \"" << jsonEsc(c.reason) << "\" }";
+            f << "\n  ]";
+        }
         if (!p.zones.empty()) {
             f << ",\n  \"zones\": {\n";
             size_t j = 0;
@@ -134,6 +186,14 @@ void savePrefs(const ModsPrefs& p)
                   << (++j < p.zones.size() ? ",\n" : "\n");
             }
             f << "  }";
+        }
+        if (!p.uninstall.empty()) {
+            f << ",\n  \"uninstall\": [";
+            size_t k = 0;
+            for (auto& [id, del] : p.uninstall)
+                f << (k++ ? ",\n    " : "\n    ") << "{ \"id\": \"" << jsonEsc(id) << "\", \"deleteSettings\": "
+                  << (del ? "true" : "false") << " }";
+            f << "\n  ]";
         }
         f << "\n}\n";
         f.close();                      // flushes; a short or failed write never replaces mods.json
@@ -246,7 +306,7 @@ void collectSkin(ModInfo& m, const json::Value& list)
 }
 
 // Reads a mod folder's manifest into m (keeps runtime state such as module).
-bool readManifest(const std::wstring& dir, const std::wstring& folder, ModInfo& m, const std::set<std::string>& disabled)
+bool readManifest(const std::wstring& dir, const std::wstring& folder, ModInfo& m, const ModsPrefs& prefs)
 {
     std::string txt, err;
     if (!readFile(dir + L"\\mod.json", txt)) return false;
@@ -263,8 +323,15 @@ bool readManifest(const std::wstring& dir, const std::wstring& folder, ModInfo& 
     }
     m.id = id;
     m.dir = dir;
-    m.name = v["name"].str(m.id);
+    m.name.clear();
+    m.nameZh.clear();
+    json::textPair(v["name"], m.name, m.nameZh);
+    m.name = modsettings::sanitizeText(m.name, 256);
+    m.nameZh = modsettings::sanitizeText(m.nameZh, 256);
+    if (m.name.empty()) m.name = !m.nameZh.empty() ? m.nameZh : m.id;
     m.version = v["version"].str("0.0.0");
+    m.repo = update::manifestRepo(v);
+    m.minCubays = update::manifestMinCubays(v);
     m.author = v["author"].str();
     m.description.clear();
     m.descriptionZh.clear();
@@ -280,7 +347,10 @@ bool readManifest(const std::wstring& dir, const std::wstring& folder, ModInfo& 
     m.manifestZones = 0;
     for (auto& z : v["zones"].a) m.manifestZones |= parseZoneName(z.str());
     m.defaultZone = parseZoneName(v["defaultZone"].str());
-    m.enabled = !disabled.count(m.id);
+    auto crash = prefs.crashed.find(m.id);
+    m.crashed = crash == prefs.crashed.end() ? std::string() : crash->second.date.empty() ? "?" : crash->second.date;
+    m.uninstallPending = prefs.uninstall.count(m.id) > 0;
+    m.enabled = !prefs.disabled.count(m.id) && m.crashed.empty() && !m.uninstallPending;
     m.compatible = versionMatches(m.cubaseVersions, g_hostVersion);
     collectSkin(m, v["skin"]);
     m.commands.clear();
@@ -360,6 +430,7 @@ void disconnect(ModInfo& m)
     childview::cleanupOwner(m.id);
     childview::endOwnerUnload(m.id);
     undo::detachOwner(m);           // its Edit History groups committed, its entries tombstones (freeFn only if not faulted)
+    service::modDisconnect(m.id, m.faulted);   // every started core service drops what the mod registered
     retireHostTable(m.id);
     purgeQueued(m.module);
 }
@@ -392,7 +463,26 @@ void markRestart(ModInfo& m, notice::Change how)
     m.restartNeeded = true;
     CU_LOGI("watcher: %s %s on disk, applies after a Cubase restart", m.id.c_str(),
             how == notice::Change::Removed ? "removed" : "changed");
-    notice::report("mod:" + m.id, m.name, how);
+    notice::report("mod:" + m.id, m.nameFor(i18n::uiLanguage()), how);
+}
+
+std::wstring settingsFile(const std::string& id) { return dataDir() + L"\\settings\\" + widen(id) + L".json"; }
+
+void deleteSettingsFile(const std::string& id)
+{
+    std::wstring p = settingsFile(id);
+    if (GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+    if (DeleteFileW(p.c_str())) CU_LOGI("uninstall %s: settings file deleted", id.c_str());
+    else CU_LOGW("uninstall %s: settings file could not be deleted (%lu)", id.c_str(), GetLastError());
+}
+
+// Off every mods.json list (the mod is gone).
+void forgetPrefs(ModsPrefs& p, const std::string& id)
+{
+    p.disabled.erase(id);
+    p.crashed.erase(id);
+    p.zones.erase(id);
+    p.uninstall.erase(id);
 }
 
 } // namespace
@@ -428,9 +518,10 @@ std::vector<ModInfo>& discoverMods(const std::string& hostVersion)
     do {
         if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
         ModInfo m;
-        if (!readManifest(root + L"\\" + fd.cFileName, fd.cFileName, m, prefs.disabled)) continue;
+        if (!readManifest(root + L"\\" + fd.cFileName, fd.cFileName, m, prefs)) continue;
         CU_LOGI("mod %s %s (%s)%s%s", m.id.c_str(), m.version.c_str(), m.name.c_str(),
-                m.enabled ? "" : " [disabled]", m.compatible ? "" : " [incompatible host version]");
+                !m.crashed.empty() ? " [off after a crash]" : m.enabled ? "" : " [disabled]",
+                m.compatible ? "" : " [incompatible host version]");
         g_mods.push_back(std::move(m));
     } while (FindNextFileW(h, &fd));
     FindClose(h);
@@ -458,6 +549,7 @@ bool loadMod(ModInfo& m)
     m.error.clear();
     keycmd::declare(m);                // its commands exist in Cubase whether it runs or not (no-op when known)
     if (!m.enabled || !m.compatible) return false;
+    if (!m.builtin && safestart::safeMode() != safestart::Safe::No) return false;   // safe mode: no mod this session
     mergeSkin(m);
     if (m.dllPath.empty() || m.module) return true;
 
@@ -484,6 +576,7 @@ bool loadMod(ModInfo& m)
     }
     m.shadowPath = shadow;
     m.faulted = false;                 // a fresh copy
+    m.faultStop = FaultStop::None;
     auto main = (CuModMainFn)GetProcAddress(m.module, CU_MOD_MAIN_NAME);
     if (!main) {
         m.error = "no " CU_MOD_MAIN_NAME " export";
@@ -591,6 +684,7 @@ bool unloadMod(ModInfo& m, std::string* why)
     childview::disarmOwnerImage(m.id, m.module);   // a frame left waiting for a dialog (W2b) keeps no window running its code
     childview::endOwnerUnload(m.id);
     undo::detachOwner(m);               // its Edit History groups committed, then freeFn for each live entry before FreeLibrary
+    service::modDisconnect(m.id, m.faulted);   // every started core service drops what the mod registered, before FreeLibrary
     retireHostTable(m.id);              // its threads can no longer queue work
     purgeQueued(m.module);              // drop work it already queued
     if (!patchesClean) {
@@ -611,6 +705,10 @@ bool reloadMod(const std::string& id, std::string* why)
 {
     ModInfo* m = findMod(id);
     if (!m) { if (why) *why = "unknown mod"; return false; }
+    if (!m->builtin && safestart::safeMode() != safestart::Safe::No) {
+        if (why) *why = "Cubays is in safe mode: restart Cubase normally to run mods";
+        return false;
+    }
     if (m->module && !m->hotReload) { if (why) *why = "mod opted out of hot reload"; return false; }
     if (!unloadMod(*m, why)) return false;
     // re-read manifest (version, dll name, skin) before loading again
@@ -619,9 +717,10 @@ bool reloadMod(const std::string& id, std::string* why)
     if (m->builtin) {
         if (builtinUi(fresh)) { fresh.generation = m->generation; *m = std::move(fresh); }
     } else {
-        ModsPrefs prefs = loadPrefs();
-        g_zonePrefs = prefs.zones;
-        if (readManifest(m->dir, folder, fresh, prefs.disabled)) {
+        bool unreadable = false;
+        ModsPrefs prefs = loadPrefs(&unreadable);
+        if (!unreadable) g_zonePrefs = prefs.zones;
+        if (readManifest(m->dir, folder, fresh, prefs)) {
             fresh.generation = m->generation;
             fresh.lastSupportedZones = m->lastSupportedZones;
             *m = std::move(fresh);
@@ -633,21 +732,171 @@ bool reloadMod(const std::string& id, std::string* why)
     return ok;
 }
 
+bool modUninstallPending(const std::string& id)
+{
+    bool unreadable = false;
+    ModsPrefs prefs = loadPrefs(&unreadable);
+    if (!unreadable) return prefs.uninstall.count(id) != 0;
+    ModInfo* m = findMod(id);
+    return m && m->uninstallPending;
+}
+
+bool modUserDisabled(const std::string& id)
+{
+    bool unreadable = false;
+    ModsPrefs prefs = loadPrefs(&unreadable);
+    if (!unreadable) return prefs.disabled.count(id) != 0;
+    ModInfo* m = findMod(id);                       // mods.json cannot be read: what is running is all there is to go on
+    return m && !m->enabled && m->crashed.empty();
+}
+
 void setModEnabled(const std::string& id, bool on)
 {
-    ModsPrefs prefs = loadPrefs();
-    if (on) prefs.disabled.erase(id); else prefs.disabled.insert(id);
-    savePrefs(prefs);
-    g_zonePrefs = prefs.zones;
+    if (on) g_sessionCrashed.erase(id);
+    bool unreadable = false;
+    ModsPrefs prefs = loadPrefs(&unreadable);
+    // Switching an uninstalled mod on again keeps it: it is taken off "uninstall" too.
+    if (on) { prefs.disabled.erase(id); prefs.crashed.erase(id); prefs.uninstall.erase(id); } else prefs.disabled.insert(id);
+    if (!unreadable) {
+        savePrefs(prefs);
+        g_zonePrefs = prefs.zones;
+    }
     ModInfo* m = findMod(id);
     if (!m) return;
     m->enabled = on;
-    if (on) loadMod(*m);
-    else {
+    if (on) m->crashed.clear();
+    if (on) {
+        if (m->uninstallPending) CU_LOGI("uninstall %s: cancelled (switched on again)", id.c_str());
+        m->uninstallPending = false;
+        notice::withdraw("uninstall:" + id);
+        notice::withdraw("off:" + id);
+        loadMod(*m);
+    } else {
         std::string why;
         if (unloadMod(*m, &why)) { zone::removeOwner(m->id); inspector::removeOwner(m->id); }   // disabled: the tab leaves its zone too
-        else m->error = why;
+        else {
+            m->error = why;
+            // Hooks or patches stay in Cubase: it runs until the next start, and the notice says so.
+            if (m->module && (m->usesHooks || m->usesPatches))
+                notice::report("off:" + id, m->nameFor(i18n::uiLanguage()), notice::Change::TurnsOff);
+        }
     }
+}
+
+bool settingsFileExists(const std::string& id)
+{
+    return GetFileAttributesW(settingsFile(id).c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+Uninstall uninstallMod(const std::string& id, bool deleteSettings, const std::function<bool()>& beforeUnload)
+{
+    ModInfo* m = findMod(id);
+    if (!m || m->builtin) return Uninstall::Unknown;
+    manager::BusyScope busy;
+    if (!busy.held() || inModCall()) {
+        CU_LOGI("uninstall %s: not now (%s)", id.c_str(), busy.held() ? "a mod callback is running" : "an install or uninstall is running");
+        return Uninstall::Busy;
+    }
+    // From here nothing can refuse the uninstall (the unload below fails only inside a mod callback, excluded above), so what the
+    // caller wants done first (clearing project data) never ends in a refusal.
+    if (beforeUnload && !beforeUnload()) {
+        CU_LOGI("uninstall %s: stopped before the unload - nothing changed", id.c_str());
+        return Uninstall::Stopped;
+    }
+    m = findMod(id);                    // beforeUnload ran mod events: look the entry up again
+    if (!m) return Uninstall::Unknown;
+    const std::string name = m->nameFor(i18n::uiLanguage());
+    bool keepsRunning = m->module && (m->usesHooks || m->usesPatches);
+    Uninstall result = Uninstall::Pending;
+    if (!keepsRunning) {
+        std::string why;
+        if (!unloadMod(*m, &why)) {
+            keepsRunning = m->module && (m->usesHooks || m->usesPatches);   // patches its exit left behind
+            if (!keepsRunning) {
+                CU_LOGW("uninstall %s: not unloaded (%s) - nothing changed", id.c_str(), why.c_str());
+                return Uninstall::Busy;
+            }
+            m->error = why;
+        } else {
+            zone::removeOwner(id);
+            inspector::removeOwner(id);
+        }
+    }
+    bool unreadable = false;
+    ModsPrefs prefs = loadPrefs(&unreadable);
+    if (!keepsRunning) {
+        manager::RemoveOutcome r = manager::removeModFolder(modsDir(), id);
+        if (r.result == manager::RemoveResult::Removed) {
+            if (r.leftover) CU_LOGW("uninstall %s: %s", id.c_str(), r.error.c_str());
+            CU_LOGI("uninstall %s: removed%s%s", id.c_str(), r.stagedDropped ? " (with its staged update)" : "",
+                    deleteSettings ? ", settings deleted" : ", settings kept");
+            if (deleteSettings) deleteSettingsFile(id);
+            g_sessionCrashed.erase(id);
+            forgetPrefs(prefs, id);
+            if (!unreadable) { savePrefs(prefs); g_zonePrefs = prefs.zones; }
+            else g_zonePrefs.erase(id);
+            g_mods.erase(std::remove_if(g_mods.begin(), g_mods.end(), [&](const ModInfo& x) { return x.id == id; }), g_mods.end());
+            g_pending.erase(id);
+            g_rejected.erase(id);
+            publishManifests();
+            notice::withdraw("off:" + id);
+            notice::withdraw("mod:" + id);
+            postToUi([] { manager::refresh(); });
+            return Uninstall::Removed;
+        }
+        CU_LOGW("uninstall %s: %s - it is off now, its folder goes at the next start", id.c_str(), r.error.c_str());
+        if (deleteSettings) deleteSettingsFile(id);      // it is not running: nothing writes it again
+        result = Uninstall::InUse;
+    } else {
+        CU_LOGI("uninstall %s: it has hooks or patches in Cubase - it runs until the next start, its folder goes then", id.c_str());
+        if (!manager::dropStagedUpdate(modsDir(), id)) CU_LOGW("uninstall %s: its staged update could not be deleted", id.c_str());
+    }
+    prefs.disabled.insert(id);
+    prefs.uninstall[id] = deleteSettings;
+    if (!unreadable) savePrefs(prefs);
+    else CU_LOGW("uninstall %s: mods.json could not be read - the uninstall is not saved for the next start", id.c_str());
+    m->enabled = false;
+    m->uninstallPending = true;
+    notice::withdraw("off:" + id);
+    notice::report("uninstall:" + id, name, notice::Change::Uninstalled);
+    postToUi([] { manager::refresh(); });
+    return result;
+}
+
+void sweepUninstalls()
+{
+    bool unreadable = false;
+    ModsPrefs prefs = loadPrefs(&unreadable);
+    if (unreadable || prefs.uninstall.empty()) return;
+    bool changed = false;
+    for (auto it = prefs.uninstall.begin(); it != prefs.uninstall.end();) {
+        std::string id = it->first;
+        bool del = it->second;
+        manager::RemoveOutcome r = manager::removeModFolder(modsDir(), id);
+        if (r.result != manager::RemoveResult::Removed) {
+            CU_LOGE("uninstall %s: %s - kept on the list for the next start", id.c_str(), r.error.c_str());
+            ++it;
+            continue;
+        }
+        if (r.leftover) CU_LOGW("uninstall %s: %s", id.c_str(), r.error.c_str());
+        CU_LOGI("uninstall %s: folder removed at start%s", id.c_str(), del ? ", settings deleted" : "");
+        if (del) deleteSettingsFile(id);
+        ++it;
+        forgetPrefs(prefs, id);
+        changed = true;
+    }
+    if (changed) savePrefs(prefs);
+}
+
+void addCrashed(const std::string& id, const std::string& reason)
+{
+    CrashEntry entry{ localDate(), reason };
+    g_sessionCrashed[id] = entry;       // kept in memory even if mods.json is unreadable or fails to save (R10)
+    bool unreadable = false;
+    ModsPrefs prefs = loadPrefs(&unreadable);
+    if (unreadable) return;             // do not overwrite an unreadable mods.json and wipe disabled/zones
+    prefs.crashed[id] = entry;
+    savePrefs(prefs);
 }
 
 uint32_t modSupportedZones(const std::string& id)
@@ -678,18 +927,24 @@ uint32_t modActiveZone(const std::string& id)
 void setModPreferredZone(const std::string& id, uint32_t targetZone)
 {
     if (!zone::singleZone(targetZone)) return;
-    ModsPrefs prefs = loadPrefs();
-    prefs.zones[id] = targetZone;
-    savePrefs(prefs);
-    g_zonePrefs = prefs.zones;
-    CU_LOGI("[%s] zone location -> %s", id.c_str(), zoneName(targetZone));
+    bool unreadable = false;
+    ModsPrefs prefs = loadPrefs(&unreadable);
+    if (!unreadable) {
+        prefs.zones[id] = targetZone;
+        savePrefs(prefs);
+        g_zonePrefs = prefs.zones;
+    } else {
+        g_zonePrefs[id] = targetZone;
+    }
+    if (diagEnabled()) CU_LOGI("[%s] zone location -> %s", id.c_str(), zoneName(targetZone));
     zone::setOwnerZone(id, targetZone);
 }
 
-bool modFaulted(const std::string& id)
+int modFaulted(const std::string& id)
 {
     ModInfo* m = findMod(id);
-    return m && m->faulted;
+    if (!m || !m->faulted) return 0;
+    return static_cast<int>(m->faultStop != FaultStop::None ? m->faultStop : FaultStop::ModFault);
 }
 
 HMODULE faultedImage(const std::string& id)
@@ -698,24 +953,35 @@ HMODULE faultedImage(const std::string& id)
     return m && m->module && (m->faulted || modStopped(m->module)) ? m->module : nullptr;
 }
 
-void markFaulted(ModInfo& m, const std::string& reason)
+void markFaulted(ModInfo& m, const std::string& reason, FaultStop kind)
 {
     if (m.faulted) return;
     m.faulted = true;
+    m.faultStop = kind != FaultStop::None ? kind : FaultStop::ModFault;
     m.error = reason;
-    CU_LOGE("[%s] %s - the mod is stopped, Cubase keeps running (%s)", m.id.c_str(), reason.c_str(),
-            m.hotReload && !m.usesHooks && !m.usesPatches ? "reload it or restart Cubase to run it again"
-                                                           : "it cannot hot-reload: restart Cubase to run it again");
+    // Cubase put into its unstable mode (a hooked mod, a fault in Cubase code): the same advice as runtime.cpp's line.
+    if (m.faultStop == FaultStop::ModFault)
+        CU_LOGE("[%s] %s - the mod is stopped, Cubase keeps running (%s)", m.id.c_str(), reason.c_str(),
+                cb::cubaseUnstable()                          ? "Cubase is in its unstable mode: save, then restart Cubase"
+                : m.hotReload && !m.usesHooks && !m.usesPatches ? "reload it or restart Cubase to run it again"
+                                                               : "it cannot hot-reload: restart Cubase to run it again");
+    else if (m.faultStop == FaultStop::CoreFault)
+        CU_LOGW("[%s] stopped for this session because a Cubays core fault cut its callback short (not this mod's fault)",
+                m.id.c_str());
     // Its window procedures in child views / floating windows first, before any message moves focus or hides them
     // (childview.cpp guardOwner; off the UI thread the next core operation on them, or disconnect, does it).
     if (onUiThread()) childview::quarantineOwner(m.id);
     // The rest after the stack has unwound (tasks never run inside a mod frame): its frames may still be below us.
     HMODULE mod = m.module;
-    postToUi([id = m.id, mod] {
+    FaultStop stopKind = m.faultStop;
+    postToUi([id = m.id, mod, stopKind] {
         ModInfo* f = findMod(id);
         if (!f || !f->faulted || !f->module || f->module != mod) return;   // reloaded or unloaded meanwhile
         disconnect(*f);
-        CU_LOGI("[%s] detached after its fault (DLL stays mapped)", id.c_str());
+        const char* why = stopKind == FaultStop::CoreFault ? "Cubays core fault in its callback"
+                        : stopKind == FaultStop::ModFault  ? "its fault"
+                                                           : "Cubase fault in its nested loop";
+        CU_LOGI("[%s] detached after %s (DLL stays mapped)", id.c_str(), why);
         manager::refresh();
     });
 }
@@ -730,8 +996,15 @@ void stopMods()
     for (auto it = g_mods.rbegin(); it != g_mods.rend(); ++it) {
         modsettings::unsubscribeOwner(it->id);
         if (!it->module) continue;
+        settings::dropPageProvider(it->id);
+        ctrl::killOwner(it->id);
         childview::beginOwnerUnload(it->id);
         if (auto ex = (CuModExitFn)GetProcAddress(it->module, CU_MOD_EXIT_NAME)) guardedExit(*it, ex);
+        settings::dropPageProvider(it->id);
+        ctrl::killOwner(it->id);
+        retireHostTable(it->id);
+        purgeQueued(it->module);
+        childview::endOwnerUnload(it->id);
         // Not unloaded: Cubase may still release views/controllers whose vtables
         // live in the mod after we are terminated. The process is exiting anyway.
     }
@@ -812,12 +1085,17 @@ static void watchScan()
         if (now - p.since < 700) continue;
         g_pending.erase(folder);
         changed = true;
-        if (!prefsRead) { prefs = loadPrefs(); g_zonePrefs = prefs.zones; prefsRead = true; }
+        if (!prefsRead) {
+            bool unreadable = false;
+            prefs = loadPrefs(&unreadable);
+            if (!unreadable) g_zonePrefs = prefs.zones;
+            prefsRead = true;
+        }
 
         if (!m) {
             ModInfo nm;
             std::wstring dir = root + L"\\" + name;
-            if (!readManifest(dir, name, nm, prefs.disabled)) { g_rejected[folder] = stamp; continue; }
+            if (!readManifest(dir, name, nm, prefs)) { g_rejected[folder] = stamp; continue; }
             g_rejected.erase(folder);
             nm.stamp = stamp;
             CU_LOGI("watcher: new mod %s", nm.id.c_str());
@@ -825,6 +1103,9 @@ static void watchScan()
             std::sort(g_mods.begin(), g_mods.end(), [](auto& a, auto& b) { return a.id < b.id; });
             publishManifests();
             if (ModInfo* added = findMod(folder)) loadMod(*added);
+        } else if (safestart::safeMode() != safestart::Safe::No) {
+            m->stamp = stamp;
+            CU_LOGI("watcher: %s changed on disk (not loaded in safe mode)", m->id.c_str());
         } else if (!m->hotReload && m->module) {
             m->stamp = stamp;
             m->error = "changed on disk; restart Cubase to load the new version";
