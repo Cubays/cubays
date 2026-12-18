@@ -1,5 +1,7 @@
 # Cubays
 
+English | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md)
+
 A mod loader for Steinberg Cubase 16. One small component lives inside the Cubase process; mods are folders or `.zip`
 files you drop in, and Cubase loads them at start. Mods can add tabs to the Lower, Right and Left Zones, sections to the
 Inspector, key commands, settings pages and more, all drawn in Cubase's own colours and icons.
@@ -68,6 +70,7 @@ mods, each with its own repository and a release `.zip`:
 
 - [Cuantify](https://github.com/Cubays/cubays-cuantify)
 - [Currentern](https://github.com/Cubays/cubays-currentern)
+- [Custom](https://github.com/Cubays/cubays-custom)
 - [Insert Rack](https://github.com/Cubays/cubays-insert-rack)
 - [Terminal](https://github.com/Cubays/cubays-terminal)
 - [VST History](https://github.com/Cubays/cubays-vst-history)
