@@ -1,0 +1,110 @@
+name: Service proposal
+description: Propose a new core service (or an addition to one) for mods that need a Cubase function.
+title: "[Service proposal] "
+labels: ["service-proposal"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before you write: check the services list and "Cubase functions the core hooks" in
+        [MODS.md](https://github.com/Cubays/cubays/blob/main/docs/MODS.md#proposing-a-core-service), and the open
+        proposals ([label `service-proposal`](https://github.com/Cubays/cubays/issues?q=label%3Aservice-proposal)).
+
+        **Do not paste decompiled code, reverse-engineering notes or dumps of Cubase symbols.** List only what your code uses. Do not use leaked Steinberg source code or material under a confidentiality agreement, not even as a reference.
+
+        提交前请先查看 MODS.md 里的服务列表和「核心已 hook 的 Cubase 函数」，以及已有提案。**不要贴反编译代码、逆向笔记或 Cubase 符号转储**，只列出你的代码实际用到的内容。不要使用泄露的 Steinberg 源码或保密协议下的资料，参考也不行。
+  - type: textarea
+    id: purpose
+    attributes:
+      label: What it is for
+      description: |
+        What a mod does with it, in a few sentences. Which Cubase function or behaviour is involved, and what a user sees.
+
+        中文：一句话到几句话说明它的用途，涉及哪个 Cubase 功能，用户能看到什么。
+    validations:
+      required: true
+  - type: textarea
+    id: mods
+    attributes:
+      label: Which mods need it
+      description: |
+        Links to the mods (yours and others) that need this. A category qualifies when another mod needs it too, or when it held across two Cubase builds.
+
+        中文：需要它的 mod 的链接（你的和别人的）。当另一个 mod 也需要它，或它在两个 Cubase 版本上都成立时，该类别才符合条件。
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      description: |
+        An existing service to extend, or a new category.
+
+        中文：要扩展的现有服务，或一个新类别。
+      options:
+        - internals
+        - plugins
+        - mixer_history
+        - color
+        - color_popup
+        - skin
+        - New category (name it below)
+    validations:
+      required: true
+  - type: input
+    id: category-name
+    attributes:
+      label: New category name, or other category notes
+      description: |
+        For a new category: the name you suggest (`cubays.exp.<category>`, characters `a-z 0-9 . _ -`). Otherwise leave empty or add a note.
+
+        中文：新类别请写建议的名字（`cubays.exp.<类别>`，字符 `a-z 0-9 . _ -`）；否则留空或补充说明。
+  - type: textarea
+    id: fragment
+    attributes:
+      label: Touchpoint fragment and adapter header
+      description: |
+        Your `cubase.json` fragment and the adapter header, or a link to the public mod that has them. See "Merge-ready internals" in MODS.md. Only entries your code uses.
+
+        中文：你的 `cubase.json` 片段和适配器头文件，或指向包含它们的公开 mod 的链接。参见 MODS.md「Merge-ready internals」。只列出代码实际用到的条目。
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: scan
+    attributes:
+      label: Scanner output for your cubase.json (optional)
+      description: |
+        The output of `reuse_scan.py` on your own `cubase.json`, run on your computer and pasted by you (see "Cubase functions mods touch" in MODS.md). It shows where your mod repeats the core or another mod. Nothing is sent unless you paste it.
+
+        中文：（可选）在你自己的电脑上，对你自己的 `cubase.json` 运行 `reuse_scan.py` 得到的输出，由你粘贴（参见 MODS.md「Cubase functions mods touch」）。它会显示你的 mod 在哪些地方与核心或其他 mod 重复。不粘贴就不会发送任何内容。
+      render: text
+  - type: textarea
+    id: behaviour
+    attributes:
+      label: Behaviour list
+      description: |
+        A short list of what the service must keep doing (one line each). It is the baseline for moving the code into core.
+
+        中文：该服务必须保持的行为清单（每条一行），用作迁入核心时的对照基准。
+    validations:
+      required: true
+  - type: input
+    id: builds
+    attributes:
+      label: Cubase build(s) verified
+      description: |
+        The exact builds you checked it on, for example `16.0.10.208`.
+
+        中文：你验证过的 Cubase 版本，写完整版本号，例如 `16.0.10.208`。
+    validations:
+      required: true
+  - type: checkboxes
+    id: licence
+    attributes:
+      label: Licence
+      description: |
+        中文：许可声明（必选）。
+      options:
+        - label: "I may submit this, and I license what I post here under the licences this repository uses: GNU GPL version 3 with the additional permissions in LICENSE-EXCEPTION for the core, MIT for the SDK (sdk/, so the adapter header)."
+          required: true

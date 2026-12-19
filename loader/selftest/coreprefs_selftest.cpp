@@ -187,6 +187,55 @@ int main()
           !coreprefs::readModAutoUpdate(dir + L"\\none.json", "x"));
     DeleteFileW((dir + L"\\none.json").c_str());
 
+    // Restore defaults: what the Cubays section shows goes, a mod's own Auto update switch and unknown keys stay
+    DeleteFileW(file.c_str());
+    CHECK(coreprefs::atDefaults() && coreprefs::restoreDefaults() == coreprefs::Reset::Nothing && !exists(file));   // no file: nothing to do, none made
+    put(file, "{ \"modsTab\": \"hidden\", \"updateMode\": \"install\", \"updateTarget\": \"fixes\", \"updateFrequency\": \"weekly\","
+              " \"downloadMirrors\": \"https://m.example/\", \"autoUpdateOff\": [\"terminal\"], \"later\": 1 }");
+    CHECK(!coreprefs::atDefaults());
+    CHECK(coreprefs::restoreDefaults() == coreprefs::Reset::Done);
+    CHECK(coreprefs::modsTabZone() == CU_ZONE_LOWER && coreprefs::updateMode() == Mode::Notify &&
+          coreprefs::updateTarget() == AutoTarget::Latest && coreprefs::updateFrequency() == Frequency::Daily &&
+          coreprefs::downloadMirrors().empty() && coreprefs::atDefaults());
+    {
+        json::Value v;
+        std::string err;
+        CHECK(json::parse(get(file), v, err) && v.size() == 2 && v["later"].num() == 1 && v["autoUpdateOff"].size() == 1);   // the keys are gone, not written as defaults
+        CHECK(!coreprefs::modAutoUpdate("terminal") && coreprefs::modAutoUpdate("cuantify"));
+    }
+    CHECK(coreprefs::restoreDefaults() == coreprefs::Reset::Nothing);                       // again: nothing stored, file as it was
+    CHECK(!exists(file + L".tmp"));
+    {   // each key alone is enough for Done and for "not at default"; a value equal to the default counts as at default and is removed
+        const char* odd[] = { "{ \"modsTab\": \"hidden\" }", "{ \"updateMode\": \"off\" }", "{ \"updateMode\": \"install\" }",
+                              "{ \"updateTarget\": \"fixes\" }", "{ \"updateFrequency\": \"start\" }", "{ \"updateFrequency\": \"weekly\" }",
+                              "{ \"downloadMirrors\": \"https://m.example/\" }", "{ \"updateCheck\": false }" };
+        for (const char* t : odd) {
+            put(file, t);
+            CHECK(!coreprefs::atDefaults());
+            CHECK(coreprefs::restoreDefaults() == coreprefs::Reset::Done && coreprefs::atDefaults() && coreprefs::updateMode() == Mode::Notify);
+            CHECK(get(file).find('"') == std::string::npos);                                 // an empty object is left
+        }
+        put(file, "{ \"updateMode\": \"notify\", \"updateTarget\": \"latest\", \"modsTab\": \"lower\", \"updateFrequency\": \"daily\", \"downloadMirrors\": \"\" }");
+        CHECK(coreprefs::atDefaults());                                                      // stored, but what the page shows is the default
+        CHECK(coreprefs::restoreDefaults() == coreprefs::Reset::Done && get(file).find('"') == std::string::npos);
+        put(file, "{ \"modsTab\": \"right\" }");                                             // a stored "right" shows as Lower: at default
+        CHECK(coreprefs::atDefaults());
+    }
+    put(file, "{ \"updateCheck\": false, \"later\": 1 }");                                    // an earlier 1.0.0 build's switch reads as "off": removed too, or Off would stay
+    CHECK(coreprefs::updateMode() == Mode::Off && coreprefs::restoreDefaults() == coreprefs::Reset::Done && coreprefs::updateMode() == Mode::Notify);
+    {
+        json::Value v;
+        std::string err;
+        CHECK(json::parse(get(file), v, err) && v.size() == 1 && v["later"].num() == 1);
+    }
+    put(file, "{ \"updateMode\": \"off\", ");                                                 // corrupt: aside as on any read, the defaults apply
+    CHECK(coreprefs::restoreDefaults() == coreprefs::Reset::Nothing && !exists(file) && exists(file + L".corrupt"));
+    DeleteFileW((file + L".corrupt").c_str());
+    CreateDirectoryW(file.c_str(), nullptr);                                                   // a file that cannot be opened: left alone
+    CHECK(coreprefs::restoreDefaults() == coreprefs::Reset::Failed && exists(file));
+    RemoveDirectoryW(file.c_str());
+    DeleteFileW(file.c_str());
+
     // the path-based calls behave the same on any file
     std::wstring other = dir + L"\\other.json";
     CHECK(coreprefs::readModsTabZone(other) == CU_ZONE_LOWER);

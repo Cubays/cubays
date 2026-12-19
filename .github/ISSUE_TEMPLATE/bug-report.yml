@@ -1,0 +1,66 @@
+name: Bug report
+description: Something in the Cubays core does not work as described.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This form is for the Cubays core. A bug in a mod belongs in that mod's own repository. To propose a new core service, use the Service proposal form.
+
+        此表单用于 Cubays 核心的问题；某个 mod 的问题请提交到该 mod 自己的仓库；提议新的核心服务请用「Service proposal」表单。
+  - type: input
+    id: cubase
+    attributes:
+      label: Cubase version
+      description: |
+        The full version, for example `16.0.10.208`.
+
+        中文：完整的 Cubase 版本号，例如 `16.0.10.208`。
+    validations:
+      required: true
+  - type: input
+    id: cubays
+    attributes:
+      label: Cubays version
+      description: |
+        See the Cubays section of Settings > Mods.
+
+        中文：见 Settings > Mods 的 Cubays 部分。
+    validations:
+      required: true
+  - type: textarea
+    id: mods
+    attributes:
+      label: Installed mods
+      description: |
+        The mods listed on Settings > Mods, with their versions, and which of them are on.
+
+        中文：Settings > Mods 里列出的 mod、版本，以及哪些已开启。
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened, and what you expected
+      description: |
+        中文：实际发生了什么，你期望发生什么。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: |
+        中文：复现步骤，尽量短。
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        The log is `%APPDATA%\Cubays\cubays.log` (the one before the last start is `cubays.prev.log` beside it). Paste the lines around the problem, or attach the file. Remove anything private first.
+
+        中文：日志在 `%APPDATA%\Cubays\cubays.log`（上一次启动的日志是旁边的 `cubays.prev.log`）。请粘贴出问题前后的几行，或上传文件，并先删掉隐私内容。
+      render: text

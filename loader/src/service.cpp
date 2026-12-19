@@ -86,6 +86,15 @@ const void* query(const CuHost* self, const char* name, uint32_t abiVersion)
     return registry().query(env(), self, name, abiVersion);
 }
 
+void modBeginUnload(const std::string& modId)
+{
+    Registry& r = registry();
+    for (const Desc* d : r.readyInInitOrder()) {
+        if (!d->onModBeginUnload) continue;
+        callCore("service mod begin unload", [&] { d->onModBeginUnload(modId); });
+    }
+}
+
 void modDisconnect(const std::string& modId, bool faulted)
 {
     Registry& r = registry();

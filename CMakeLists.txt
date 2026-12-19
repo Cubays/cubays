@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Cubays VERSION 1.0.0 LANGUAGES C CXX)
+project(Cubays VERSION 1.2.0 LANGUAGES C CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Cubays targets Cubase on Windows x64 and must be built with MSVC x64 "
@@ -152,6 +152,7 @@ add_library(CubaysCore SHARED
   loader/src/modsettings.cpp
   loader/src/modtext_logic.cpp
   loader/src/settingtext.cpp
+  loader/src/settingsfile.cpp
   loader/src/settings.cpp
   loader/src/i18n.cpp
   loader/src/watchdog.cpp
@@ -159,6 +160,7 @@ add_library(CubaysCore SHARED
   loader/src/manager.cpp
   loader/src/manager_zip.cpp
   loader/src/notice.cpp
+  loader/src/inactive_logic.cpp
   loader/src/safestart.cpp
   loader/src/projectdata.cpp
   loader/src/projectdata_logic.cpp
@@ -171,6 +173,14 @@ add_library(CubaysCore SHARED
   loader/src/update_logic.cpp
   loader/src/updater.cpp
   loader/src/changelog_logic.cpp
+  loader/src/service_synth_setfx.cpp
+  loader/src/service_plugins.cpp
+  loader/src/service_mixer_history.cpp
+  # --- Step 2 colour, popup & skin services (custom-step2) ---
+  loader/src/color_logic.cpp
+  loader/src/service_color.cpp
+  loader/src/service_color_popup.cpp
+  loader/src/service_skin.cpp
   ${VST3_PLUGINTERFACES_DIR}/pluginterfaces/base/funknown.cpp)
 # The core's version (this project's) and the build's git short hash go to the start-up log line (runtime.cpp only).
 set(CU_GIT_HASH "unknown")
@@ -218,6 +228,14 @@ add_executable(cubays_settingtext_selftest
   loader/selftest/settingtext_selftest.cpp)
 set_target_properties(cubays_settingtext_selftest PROPERTIES OUTPUT_NAME "cubays-settingtext-selftest")
 target_include_directories(cubays_settingtext_selftest PRIVATE loader/src)
+
+# Offline check of a mod's settings file and the Restore defaults removal (no Cubase): build/cubays-settingsfile-selftest.exe
+add_executable(cubays_settingsfile_selftest
+  loader/src/settingsfile.cpp
+  loader/src/json.cpp
+  loader/selftest/settingsfile_selftest.cpp)
+set_target_properties(cubays_settingsfile_selftest PROPERTIES OUTPUT_NAME "cubays-settingsfile-selftest")
+target_include_directories(cubays_settingsfile_selftest PRIVATE loader/src)
 
 # Offline check of the zone tab view check steps (no Cubase): build/cubays-zonecheck-selftest.exe
 add_executable(cubays_zonecheck_selftest
@@ -357,10 +375,12 @@ target_link_libraries(cubays_internals_hpp_selftest PRIVATE cubays_sdk)
 # Offline check of the core service registry (CuHost::service: unknown name, wrong version, retired host, off the UI
 # thread, shutdown, init once, a start that faults or unwinds), the service header contract (CU_SVC_HAS_FN, layouts,
 # also compiled as C11), every built-in service against its SDK header and docs/API-INDEX.md (read from the source
-# tree), and the symbol map's override isolation (no Cubase): build/cubays-service-selftest.exe
+# tree), the symbol map's override isolation and the "Cubays is inactive on this Cubase build" notice's text (no Cubase):
+# build/cubays-service-selftest.exe
 add_executable(cubays_service_selftest
   loader/src/service_logic.cpp
   loader/src/symbols_logic.cpp
+  loader/src/inactive_logic.cpp
   loader/selftest/service_selftest.cpp
   loader/selftest/service_header_c.c)
 set_target_properties(cubays_service_selftest PROPERTIES OUTPUT_NAME "cubays-service-selftest" C_STANDARD 11 C_STANDARD_REQUIRED ON)
@@ -368,11 +388,33 @@ target_include_directories(cubays_service_selftest PRIVATE loader/src)
 target_compile_definitions(cubays_service_selftest PRIVATE CUBAYS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(cubays_service_selftest PRIVATE cubays_sdk)
 
+# Offline check of cubays.exp.plugins pure logic & ASynthSlot::setFx stack (no Cubase):
+add_executable(cubays_service_plugins_selftest
+  loader/selftest/service_plugins_selftest.cpp)
+set_target_properties(cubays_service_plugins_selftest PROPERTIES OUTPUT_NAME "cubays-service-plugins-selftest")
+target_include_directories(cubays_service_plugins_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_plugins_selftest PRIVATE cubays_sdk)
+
+# Offline check of cubays.exp.mixer_history pure logic (no Cubase):
+add_executable(cubays_service_mixer_history_selftest
+  loader/selftest/service_mixer_history_selftest.cpp)
+set_target_properties(cubays_service_mixer_history_selftest PROPERTIES OUTPUT_NAME "cubays-service-mixer-history-selftest")
+target_include_directories(cubays_service_mixer_history_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_mixer_history_selftest PRIVATE cubays_sdk)
+
+# --- Step 2 colour logic selftest (custom-step2) ---
+add_executable(cubays_color_selftest
+  loader/src/color_logic.cpp
+  loader/selftest/color_selftest.cpp)
+set_target_properties(cubays_color_selftest PROPERTIES OUTPUT_NAME "cubays-color-selftest")
+target_include_directories(cubays_color_selftest PRIVATE loader/src)
+
 # The selftests run with every build (a target with no output is always out of date; naming a selftest in COMMAND
 # builds it first): a failed check fails the build.
 add_custom_target(selftests ALL
   COMMAND cubays_keycmd_selftest
   COMMAND cubays_settingtext_selftest
+  COMMAND cubays_settingsfile_selftest
   COMMAND cubays_zonecheck_selftest
   COMMAND cubays_inspector_selftest
   COMMAND cubays_zones_selftest
@@ -390,6 +432,10 @@ add_custom_target(selftests ALL
   COMMAND cubays_coreprefs_selftest
   COMMAND cubays_internals_hpp_selftest
   COMMAND cubays_service_selftest
+  COMMAND cubays_service_plugins_selftest
+  COMMAND cubays_service_mixer_history_selftest
+  # --- Step 2 colour logic selftest (custom-step2) ---
+  COMMAND cubays_color_selftest
   COMMENT "Running the selftests")
 
 # Mods are NOT built here: each mod is its own repository and builds against the SDK copy it carries

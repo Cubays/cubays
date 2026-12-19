@@ -49,4 +49,8 @@ private:
 void beforeStopMods();
 void afterStopMods();
 
+// --- Step 2 colour service helper (custom-step2) ---
+// True when any mod currently has an open Edit History group (used to refuse nested paletteDelete / deleteSlot).
+bool hasOpenGroup();
+
 } // namespace cucu::undo

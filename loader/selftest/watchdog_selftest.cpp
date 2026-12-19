@@ -275,6 +275,71 @@ int main()
         CHECK(d.find("cubays-watchdog-selftest.exe+0x") != std::string::npos);
     }
 
+    // 8. Start-up policy: a stall is start-up work until the UI thread has gone kSettleMs without a busy heartbeat.
+    {
+        StartupClock c;
+        c.begin(1000);
+        CHECK(!c.over);
+        c.poll(1200, 50);                                   // quiet, but not for long enough yet
+        CHECK(!c.over);
+        c.poll(1000 + kSettleMs - 1, 50);
+        CHECK(!c.over);
+        c.poll(1000 + kSettleMs, 50);                       // settled: kSettleMs with no busy poll since begin()
+        CHECK(c.over);
+        c.poll(1000 + kSettleMs + 60000, 5000);  // a stall after start-up never makes it start-up again
+        CHECK(c.over);
+
+        StartupClock s;                                     // a stall while starting (a project opening) keeps resetting the clock
+        s.begin(0);
+        s.poll(5000, 3000);                                 // busy: since = 5000
+        s.poll(9000, 7000);                                 // still busy: since = 9000
+        s.poll(9000 + kSettleMs - 1, 100);
+        CHECK(!s.over);                                     // the 10 s count started at the last busy poll, not at begin()
+        s.poll(9000 + kSettleMs, 100);
+        CHECK(s.over);
+
+        StartupClock b;                                     // a busy beat just under kBusyMs is not a stall
+        b.begin(0);
+        b.poll(4000, kBusyMs - 1);
+        b.poll(kSettleMs, kBusyMs - 1);
+        CHECK(b.over);
+        StartupClock e;
+        e.begin(0);
+        e.poll(5000, kBusyMs);                              // exactly kBusyMs counts as busy
+        e.poll(kSettleMs, 10);
+        CHECK(!e.over);
+
+        // what is logged as a Warning with a stack: everything after start-up; during it only a stack through Cubays's code
+        CHECK(stackWanted(true, false));
+        CHECK(stackWanted(true, true));
+        CHECK(stackWanted(false, true));
+        CHECK(!stackWanted(false, false));
+        CHECK(!stackWanted(false, false, 0));
+        CHECK(!stackWanted(false, false, kLongStallMs - 1));     // a stall that began during start-up: silent until the limit...
+        CHECK(stackWanted(false, false, kLongStallMs));          // ...then its stack is a Warning
+        CHECK(stackWanted(false, false, 120000));
+
+        CHECK(isOwnModulePath(L"C:\\Users\\u\\AppData\\Roaming\\Cubays\\runtime\\CubaysCore.dll"));
+        CHECK(isOwnModulePath(L"D:\\Profiles\\second\\AppData\\Local\\Cubays\\runtime\\CubaysCore.27256.dll"));
+        CHECK(isOwnModulePath(L"c:/users/u/appdata/roaming/cubays/mods/insert-rack/insert-rack.dll"));   // any case, either slash
+        CHECK(isOwnModulePath(L"C:\\Program Files\\Common Files\\Steinberg\\Shared Components\\Cubays.dll"));
+        CHECK(!isOwnModulePath(L"D:\\Apps\\Cubase 16\\Cubase 16.exe"));                          // an app folder that is not Cubays's own is not ours
+        CHECK(!isOwnModulePath(L"C:\\Windows\\System32\\WININET.dll"));
+        CHECK(!isOwnModulePath(L"C:\\Program Files\\Common Files\\VST3\\Current.vst3\\Contents\\x86_64-win\\Current.vst3"));
+        CHECK(!isOwnModulePath(L""));
+
+        std::vector<std::wstring> frames = { L"C:\\Windows\\SYSTEM32\\ntdll.dll", L"C:\\WINDOWS\\System32\\KERNELBASE.dll",
+                                             L"C:\\Windows\\System32\\WININET.dll", L"C:\\VST3\\Current.vst3",
+                                             L"E:\\app\\Cubase 16 H.exe" };
+        CHECK(firstOutsideDir(frames, L"C:\\Windows") == 3);
+        CHECK(firstOutsideDir(frames, L"c:/windows/") == 3);
+        CHECK(firstOutsideDir(frames, L"C:\\Win") == 0);                  // a folder name prefix is not the folder
+        CHECK(firstOutsideDir({ frames[0], frames[1], frames[2] }, L"C:\\Windows") == -1);
+        CHECK(firstOutsideDir({}, L"C:\\Windows") == -1);
+        CHECK(firstOutsideDir({ L"" }, L"C:\\Windows") == 0);             // an address in no module is not Windows's
+        CHECK(firstOutsideDir(frames, L"") == 0);
+    }
+
     SetEnvironmentVariableW(L"CUBAYS_WATCHDOG", nullptr);
     std::printf("watchdog_selftest: %d/%d checks passed\n", g_run - g_fail, g_run);
     return g_fail ? 1 : 0;

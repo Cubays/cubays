@@ -86,7 +86,7 @@ void* __fastcall hkDialogCtor(void* self, const PNode* root, const void* path)
         if (!dumped && diagEnabled()) { dumped = true; dumpTree(*root, 0); }
         if (!sane(*root)) {
             g_layoutBad = true;
-            CU_LOGE("settings: preference tree does not look like 16.0.5's - Mods category disabled");
+            CU_LOGE("settings: preference tree does not look like 16.0.10's - Mods category disabled");
         } else {
             bool has = false;
             for (auto& c : root->children) has |= c.name == kCategoryW;
@@ -215,7 +215,7 @@ void* sehFindColorSetCtrl(void* mgr, int rootOff, int leafOff, uintptr_t targetV
 // ---------------------------------------------------------------- page view
 std::shared_ptr<CanvasBinding> g_binding;
 
-// UView / UPlugView fields (16.0.5 defaults, overridable through the map).
+// UView / UPlugView fields (defaults, the same on 16.0.5 and 16.0.10.208; overridable through the map).
 struct ViewLayout {
     int flags = 0x28, parent = 0x20, getWindowSlot = 94, holder = 0x50, platformWindow = 0x80;
     int impl = 0x58, implPlug = 0x20, implPlatform = 0x78;
@@ -677,6 +677,19 @@ bool refreshColorSetPage()
         return false;
     }
     return callCore("colorSetPageRefresh", [&] { refresh(ctrl); });
+}
+
+// --- Step 2 colour service helper (custom-step2) ---
+bool canReachColorSetPage()
+{
+    if (!onUiThread() || !colorSetPageRefreshAvailable()) return false;
+    auto mgrPtr = reinterpret_cast<void**>(sym::get("Preferences::gManager"));
+    if (!mgrPtr) return false;
+    void* mgr = nullptr;
+    if (!hooks::safeCopy(mgrPtr, &mgr, sizeof mgr) || !mgr) return false;
+    int rootOff = sym::off("Preferences.Manager.root", 0x20);
+    int leafOff = sym::off("ColorSetPreferenceController.leafSubobj", 0x28);
+    return sehFindColorSetCtrl(mgr, rootOff, leafOff, colorSetCtrlVt()) != nullptr;
 }
 
 } // namespace cucu::settings

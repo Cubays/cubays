@@ -41,6 +41,8 @@
 
 namespace cucu {
 
+bool peExportU32(const std::wstring& path, const char* name, uint32_t& out);   // below: read from a DLL file, nothing mapped
+
 const CuHost* makeHostTable(ModInfo& mod);          // api.cpp
 void retireHostTable(const std::string& id);        // api.cpp
 
@@ -101,11 +103,17 @@ struct CrashEntry { std::string date, reason; };
 // could not be saved or was unreadable, so the crashed mod still stays off this session until switched on again.
 std::map<std::string, CrashEntry> g_sessionCrashed;
 
+struct UninstallChoice {                        // what an uninstall deletes with the files (both kept by default)
+    bool settings = false;                      // settings\<id>.json
+    bool keys = false;                          // its kept key command bindings (keycommands.json)
+    bool gone = false;                          // its files are already gone: only the key deletion waits (keycommands.json was unreadable)
+};
+
 struct ModsPrefs {
     std::set<std::string> disabled;
     std::map<std::string, CrashEntry> crashed;
     std::map<std::string, uint32_t> zones;
-    std::map<std::string, bool> uninstall;      // id -> delete its settings file too (sweepUninstalls)
+    std::map<std::string, UninstallChoice> uninstall;   // id -> what goes with the folder (sweepUninstalls)
 };
 
 std::string localDate()
@@ -150,8 +158,8 @@ ModsPrefs loadPrefs(bool* unreadable = nullptr)
         }
     }
     for (auto& x : v["uninstall"].a) {
-        if (x.kind == json::Value::Str && !x.s.empty()) r.uninstall[x.s] = false;
-        else if (!x["id"].str().empty()) r.uninstall[x["id"].str()] = x["deleteSettings"].boolean(false);
+        if (x.kind == json::Value::Str && !x.s.empty()) r.uninstall[x.s] = UninstallChoice{};
+        else if (!x["id"].str().empty()) r.uninstall[x["id"].str()] = UninstallChoice{ x["deleteSettings"].boolean(false), x["deleteKeys"].boolean(false), x["filesGone"].boolean(false) };
     }
     return r;
 }
@@ -192,7 +200,8 @@ void savePrefs(const ModsPrefs& p)
             size_t k = 0;
             for (auto& [id, del] : p.uninstall)
                 f << (k++ ? ",\n    " : "\n    ") << "{ \"id\": \"" << jsonEsc(id) << "\", \"deleteSettings\": "
-                  << (del ? "true" : "false") << " }";
+                  << (del.settings ? "true" : "false") << ", \"deleteKeys\": " << (del.keys ? "true" : "false")
+                  << (del.gone ? ", \"filesGone\": true" : "") << " }";
             f << "\n  ]";
         }
         f << "\n}\n";
@@ -342,6 +351,11 @@ bool readManifest(const std::wstring& dir, const std::wstring& folder, ModInfo& 
     m.cubaseVersions.clear();
     for (auto& c : v["cubase"].a) m.cubaseVersions.push_back(c.str());
     m.dllPath = v["dll"].str().empty() ? std::wstring() : dir + L"\\" + widen(v["dll"].str());
+    // The host API its DLL was built for, read from the file now: a mod that will be refused for a newer API must register no key
+    // command at Cubase start either (keycmd::start runs before loadMod).
+    m.fileApi = 0;
+    if (!m.dllPath.empty() && !peExportU32(m.dllPath, CU_MOD_API_NAME, m.fileApi)) m.fileApi = 0;
+    m.apiTooNew = m.fileApi > (uint32_t)CUBAYS_API_VERSION;
     m.hotReload = v["hotReload"].boolean(true);
     m.keepHooksOnExit = v["keepHooksOnExit"].boolean(false);
     m.manifestZones = 0;
@@ -349,7 +363,7 @@ bool readManifest(const std::wstring& dir, const std::wstring& folder, ModInfo& 
     m.defaultZone = parseZoneName(v["defaultZone"].str());
     auto crash = prefs.crashed.find(m.id);
     m.crashed = crash == prefs.crashed.end() ? std::string() : crash->second.date.empty() ? "?" : crash->second.date;
-    m.uninstallPending = prefs.uninstall.count(m.id) > 0;
+    { auto u = prefs.uninstall.find(m.id); m.uninstallPending = u != prefs.uninstall.end() && !u->second.gone; }
     m.enabled = !prefs.disabled.count(m.id) && m.crashed.empty() && !m.uninstallPending;
     m.compatible = versionMatches(m.cubaseVersions, g_hostVersion);
     collectSkin(m, v["skin"]);
@@ -411,6 +425,7 @@ void disconnect(ModInfo& m)
     model::unsubscribeOwner(m.id);
     keycmd::ownerUnloading(m.id);   // its key commands stay in Cubase (swallowed) but never call it again
     modsettings::unsubscribeOwner(m.id);
+    service::modBeginUnload(m.id);  // stop new service subscriptions and drop active ones before teardown
     if (m.faulted) childview::quarantineOwner(m.id);   // again: the fault may have been marked off the UI thread
     childview::beginOwnerUnload(m.id);
     undo::Unloading undoUnloading(m.id);   // its undo* calls answer CU_UNDO_REENTRANT while it is taken apart
@@ -543,11 +558,59 @@ void cleanShadowCopies()
     FindClose(h);
 }
 
+// The value of a mod's data export `name` (a uint32), read from the DLL file without running or mapping it. False when the file has
+// no such export or is not a PE image this reads.
+bool peExportU32(const std::wstring& path, const char* name, uint32_t& out)
+{
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    auto read = [&](uint64_t off, void* dst, size_t n) { f.clear(); f.seekg((std::streamoff)off); f.read((char*)dst, (std::streamsize)n); return (size_t)f.gcount() == n; };
+    IMAGE_DOS_HEADER dos{};
+    if (!read(0, &dos, sizeof dos) || dos.e_magic != IMAGE_DOS_SIGNATURE) return false;
+    IMAGE_NT_HEADERS64 nt{};
+    if (!read(dos.e_lfanew, &nt, sizeof nt) || nt.Signature != IMAGE_NT_SIGNATURE || nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return false;
+    std::vector<IMAGE_SECTION_HEADER> secs(nt.FileHeader.NumberOfSections);
+    if (secs.empty() || secs.size() > 96 ||
+        !read((uint64_t)dos.e_lfanew + offsetof(IMAGE_NT_HEADERS64, OptionalHeader) + nt.FileHeader.SizeOfOptionalHeader, secs.data(), secs.size() * sizeof secs[0]))
+        return false;
+    auto toOff = [&](uint32_t rva, uint64_t& off) {
+        for (auto& sh : secs)
+            if (rva >= sh.VirtualAddress && rva < sh.VirtualAddress + std::max(sh.Misc.VirtualSize, sh.SizeOfRawData)) { off = (uint64_t)sh.PointerToRawData + (rva - sh.VirtualAddress); return true; }
+        return false;
+    };
+    const IMAGE_DATA_DIRECTORY ed = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    uint64_t eo = 0;
+    IMAGE_EXPORT_DIRECTORY ex{};
+    if (!ed.VirtualAddress || !toOff(ed.VirtualAddress, eo) || !read(eo, &ex, sizeof ex) || ex.NumberOfNames > 65536) return false;
+    uint64_t no = 0, oo = 0, fo = 0;
+    if (!toOff(ex.AddressOfNames, no) || !toOff(ex.AddressOfNameOrdinals, oo) || !toOff(ex.AddressOfFunctions, fo)) return false;
+    const size_t want = strlen(name);
+    for (uint32_t i = 0; i < ex.NumberOfNames; ++i) {
+        uint32_t nameRva = 0;
+        uint64_t so = 0;
+        char buf[64] = {};
+        if (!read(no + 4ull * i, &nameRva, 4) || !toOff(nameRva, so) || !read(so, buf, std::min(sizeof buf - 1, want + 1))) continue;
+        if (strcmp(buf, name) != 0) continue;
+        uint16_t ord = 0;
+        uint32_t fnRva = 0;
+        uint64_t vo = 0;
+        return read(oo + 2ull * i, &ord, 2) && read(fo + 4ull * ord, &fnRva, 4) && toOff(fnRva, vo) && read(vo, &out, 4);
+    }
+    return false;
+}
+
 bool loadMod(ModInfo& m)
 {
     if (m.faulted && m.module) return false;   // stopped after a fault: only a reload (or a restart) runs it again
     m.error.clear();
-    keycmd::declare(m);                // its commands exist in Cubase whether it runs or not (no-op when known)
+    // A mod built for a newer host API is refused below once its DLL is loaded, but its key commands are registered before that:
+    // the manifest read took the export from the file (ModInfo::apiTooNew, also what keycmd::start asks), so it registers none.
+    if (!m.builtin && m.enabled && m.compatible && !m.module && m.apiTooNew) {
+        m.error = "built for host API " + std::to_string(m.fileApi) + ", this Cubays has " + std::to_string(CUBAYS_API_VERSION);
+        CU_LOGE("[%s] refused: %s", m.id.c_str(), m.error.c_str());
+        return false;
+    }
+    keycmd::declare(m);                // a mod that is on and made for this build gets its commands now (no-op when known or off / refused)
     if (!m.enabled || !m.compatible) return false;
     if (!m.builtin && safestart::safeMode() != safestart::Safe::No) return false;   // safe mode: no mod this session
     mergeSkin(m);
@@ -667,6 +730,7 @@ bool unloadMod(ModInfo& m, std::string* why)
     undo::Unloading undoUnloading(m.id);   // its undo* calls answer CU_UNDO_REENTRANT until unloadMod returns
     keycmd::ownerUnloading(m.id);       // its key commands stay in Cubase (swallowed) but never call it again
     modsettings::unsubscribeOwner(m.id);
+    service::modBeginUnload(m.id);      // refuse re-subscribe and drop active service callbacks during CubaysModExit
     if (auto ex = (CuModExitFn)GetProcAddress(m.module, CU_MOD_EXIT_NAME)) guardedExit(m, ex);
     bool patchesClean = hooks::revertPatchesOf(m.id);  // undo any patches added during exit
     model::unsubscribeOwner(m.id);      // drop any top-bar opt-in / subscriptions touched during CubaysModExit
@@ -736,7 +800,7 @@ bool modUninstallPending(const std::string& id)
 {
     bool unreadable = false;
     ModsPrefs prefs = loadPrefs(&unreadable);
-    if (!unreadable) return prefs.uninstall.count(id) != 0;
+    if (!unreadable) { auto u = prefs.uninstall.find(id); return u != prefs.uninstall.end() && !u->second.gone; }
     ModInfo* m = findMod(id);
     return m && m->uninstallPending;
 }
@@ -763,6 +827,7 @@ void setModEnabled(const std::string& id, bool on)
     }
     ModInfo* m = findMod(id);
     if (!m) return;
+    if (!on) keycmd::modSwitchedOff(*m);   // its kept key bindings stay as they are now until it is switched on again
     m->enabled = on;
     if (on) m->crashed.clear();
     if (on) {
@@ -788,7 +853,7 @@ bool settingsFileExists(const std::string& id)
     return GetFileAttributesW(settingsFile(id).c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 
-Uninstall uninstallMod(const std::string& id, bool deleteSettings, const std::function<bool()>& beforeUnload)
+Uninstall uninstallMod(const std::string& id, bool deleteSettings, bool deleteKeys, const std::function<bool()>& beforeUnload)
 {
     ModInfo* m = findMod(id);
     if (!m || m->builtin) return Uninstall::Unknown;
@@ -831,8 +896,13 @@ Uninstall uninstallMod(const std::string& id, bool deleteSettings, const std::fu
             CU_LOGI("uninstall %s: removed%s%s", id.c_str(), r.stagedDropped ? " (with its staged update)" : "",
                     deleteSettings ? ", settings deleted" : ", settings kept");
             if (deleteSettings) deleteSettingsFile(id);
+            bool keysApplied = true;
+            if (deleteKeys) keysApplied = keycmd::forgetMod(*m);   // its files are gone: the kept bindings go with them
+            else keycmd::modSwitchedOff(*m);            // kept: a reinstall finds them (marked held: put back whatever Cubase's file says)
             g_sessionCrashed.erase(id);
             forgetPrefs(prefs, id);
+            // keycommands.json cannot be read: the choice waits for a start that can (kept in mods.json like a pending uninstall)
+            if (keycmd::keyDeletionWaits(deleteKeys, keysApplied)) prefs.uninstall[id] = UninstallChoice{ false, true, true };
             if (!unreadable) { savePrefs(prefs); g_zonePrefs = prefs.zones; }
             else g_zonePrefs.erase(id);
             g_mods.erase(std::remove_if(g_mods.begin(), g_mods.end(), [&](const ModInfo& x) { return x.id == id; }), g_mods.end());
@@ -845,16 +915,16 @@ Uninstall uninstallMod(const std::string& id, bool deleteSettings, const std::fu
             return Uninstall::Removed;
         }
         CU_LOGW("uninstall %s: %s - it is off now, its folder goes at the next start", id.c_str(), r.error.c_str());
-        if (deleteSettings) deleteSettingsFile(id);      // it is not running: nothing writes it again
-        result = Uninstall::InUse;
+        result = Uninstall::InUse;                      // settings and key commands go with the folder (sweepUninstalls)
     } else {
         CU_LOGI("uninstall %s: it has hooks or patches in Cubase - it runs until the next start, its folder goes then", id.c_str());
         if (!manager::dropStagedUpdate(modsDir(), id)) CU_LOGW("uninstall %s: its staged update could not be deleted", id.c_str());
     }
     prefs.disabled.insert(id);
-    prefs.uninstall[id] = deleteSettings;
+    prefs.uninstall[id] = UninstallChoice{ deleteSettings, deleteKeys };
     if (!unreadable) savePrefs(prefs);
     else CU_LOGW("uninstall %s: mods.json could not be read - the uninstall is not saved for the next start", id.c_str());
+    keycmd::modSwitchedOff(*m);                         // its kept key bindings stay as they are until its files really go
     m->enabled = false;
     m->uninstallPending = true;
     notice::withdraw("off:" + id);
@@ -871,7 +941,14 @@ void sweepUninstalls()
     bool changed = false;
     for (auto it = prefs.uninstall.begin(); it != prefs.uninstall.end();) {
         std::string id = it->first;
-        bool del = it->second;
+        const UninstallChoice del = it->second;
+        if (del.gone) {                                 // the files went in an earlier session; only the key deletion was waiting
+            if (keycmd::keyDeletionWaits(del.keys, keycmd::forgetMod(id, {}))) { ++it; continue; }
+            CU_LOGI("uninstall %s: key commands deleted (the request of an earlier session)", id.c_str());
+            it = prefs.uninstall.erase(it);
+            changed = true;
+            continue;
+        }
         manager::RemoveOutcome r = manager::removeModFolder(modsDir(), id);
         if (r.result != manager::RemoveResult::Removed) {
             CU_LOGE("uninstall %s: %s - kept on the list for the next start", id.c_str(), r.error.c_str());
@@ -879,10 +956,12 @@ void sweepUninstalls()
             continue;
         }
         if (r.leftover) CU_LOGW("uninstall %s: %s", id.c_str(), r.error.c_str());
-        CU_LOGI("uninstall %s: folder removed at start%s", id.c_str(), del ? ", settings deleted" : "");
-        if (del) deleteSettingsFile(id);
+        CU_LOGI("uninstall %s: folder removed at start%s%s", id.c_str(), del.settings ? ", settings deleted" : "", del.keys ? ", key commands deleted" : "");
+        if (del.settings) deleteSettingsFile(id);
+        const bool keysApplied = !del.keys || keycmd::forgetMod(id, {});   // the same moment as the settings: the files are gone
         ++it;
         forgetPrefs(prefs, id);
+        if (keycmd::keyDeletionWaits(del.keys, keysApplied)) prefs.uninstall[id] = UninstallChoice{ false, true, true };
         changed = true;
     }
     if (changed) savePrefs(prefs);

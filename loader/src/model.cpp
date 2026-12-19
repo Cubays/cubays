@@ -119,6 +119,9 @@ std::map<void*, CuTrack> g_trackOfEvent;   // MTrackEvent* -> handle
 std::vector<CuTrack> g_list;               // committed trackList(), project order
 bool g_listPrimed = false;                 // g_list was read once in this project
 bool g_listFailed = false;                 // the last walk failed: trackList() keeps the last good list
+ULONGLONG g_listFailedSince = 0;           // tick of the first failure in a row, for a project that has no track list
+bool g_listFailLogged = false;             // this run of failures has had its Warning
+constexpr ULONGLONG kNotBuiltWarnMs = 30000;
 
 // Tracks mods watch (trackWatch): a committed snapshot each, refreshed with g_snap and validated like it.
 struct Watched {
@@ -178,8 +181,14 @@ void clearPendingParamEffects()
     for (auto& slot : g_pendingParamSlots) slot.store(nullptr, std::memory_order_release);
 }
 
+std::atomic<void (*)(void*, int32_t)> g_restartPreListener{ nullptr };
+
 __declspec(noinline) int32_t __fastcall hkRestartComponent(void* handler, int32_t flags)
 {
+    if (g_running.load(std::memory_order_acquire) && handler && g_compHandlerOff > 0 && onUiThread()) {
+        if (auto fn = g_restartPreListener.load(std::memory_order_acquire))
+            fn(static_cast<char*>(handler) - g_compHandlerOff, flags);
+    }
     int32_t r = g_origRestart(handler, flags);
     if (g_running.load(std::memory_order_acquire) && (flags & kRestartParamMetaMask) && handler && g_compHandlerOff > 0) {
         void* eff = static_cast<char*>(handler) - g_compHandlerOff;
@@ -904,6 +913,29 @@ bool walkDue(void* root, bool& notified)
     return GetTickCount64() - g_lastWalk >= (heard ? kWalkFallbackMs : kWalkUnheardMs);
 }
 
+// A Track List walk failed: one clock for the whole run of failures, whichever walk it was (the poll's or the first read of a
+// mod that starts using the track API). A project that has no track list while it opens or closes is Info once, a Warning only
+// when that lasts kNotBuiltWarnMs; every other reason is a Warning once per run. A successful walk ends the run (commitTracks).
+void noteListFailure()
+{
+    const bool notBuilt = cb::listedTracksNotBuilt();
+    const ULONGLONG now = GetTickCount64();
+    const bool first = g_listFailedSince == 0;
+    if (first) { g_listFailedSince = now; g_listFailLogged = false; }
+    if (notBuilt) {
+        if (first) {
+            CU_LOGI("model: the project has no track list yet (opening or closing): trackList keeps the last list, watched tracks stand on their channels");
+        } else if (!g_listFailLogged && now - g_listFailedSince >= kNotBuiltWarnMs) {
+            g_listFailLogged = true;
+            CU_LOGW("model: the project still has no track list after %llu s: trackList keeps the last list, watched tracks stand on their channels",
+                    (unsigned long long)((now - g_listFailedSince) / 1000));
+        }
+    } else if (!g_listFailLogged) {
+        g_listFailLogged = true;
+        CU_LOGW("model: the Track List walk failed (%s): trackList keeps the last list, watched tracks stand on their channels", cb::listedTracksWhy());
+    }
+}
+
 void captureTracks(TracksNext& tn, void* root, TopbarPoll& poll)
 {
     listenToRoot(root);
@@ -917,7 +949,7 @@ void captureTracks(TracksNext& tn, void* root, TopbarPoll& poll)
         std::vector<cb::ListedTrack> walk;
         tn.walked = cb::listedTracks(walk);
         if (!tn.walked) {
-            if (!g_listFailed) CU_LOGW("model: the Track List walk failed: trackList keeps the last list, watched tracks stand on their channels");
+            noteListFailure();            // trackList keeps the last list
         } else {
             for (const auto& e : walk) {
                 CuTrack h = trackHandleFor(e.trackEvent, e.track, /*assignNew=*/true);
@@ -992,6 +1024,7 @@ TrackChanges compareTracks(const TracksNext& tn, bool polledTopbar, bool mutatio
 void commitTracks(TracksNext& tn)
 {
     if (tn.walkTried) g_listFailed = !tn.walked;
+    if (tn.walked) { g_listFailedSince = 0; g_listFailLogged = false; }       // the run of failures is over
     if (tn.walked) {
         for (CuTrack h : g_list)
             if (auto it = g_tracks.find(h); it != g_tracks.end()) { it->second.listed = false; it->second.info.selected = false; }
@@ -1021,6 +1054,8 @@ void dropTracks()
     g_list.clear();
     g_listPrimed = false;
     g_listFailed = false;
+    g_listFailedSince = 0;
+    g_listFailLogged = false;
     g_tracksDirty.store(true, std::memory_order_release);
 }
 
@@ -1842,7 +1877,7 @@ void noteTrackUser(const std::string& owner)
     if (g_listPrimed || g_inRefresh || !g_running.load(std::memory_order_acquire) || !onUiThread()) return;
     if (cb::activeRoot() != g_snap.root || !g_snap.root) { markDirty(); return; }   // the next refresh starts the project
     std::vector<cb::ListedTrack> walk;
-    if (!cb::listedTracks(walk)) { g_listFailed = true; markDirty(); return; }
+    if (!cb::listedTracks(walk)) { g_listFailed = true; noteListFailure(); markDirty(); return; }
     TracksNext tn;
     tn.walkTried = tn.walked = true;
     for (const auto& e : walk) {
@@ -3100,6 +3135,29 @@ void broadcast(CuEvent ev)
         if (!still) continue;
         callMod(s.owner, "event", [&] { s.fn(s.user, ev); });   // the copy lives for the whole call
     }
+}
+
+bool restartHooked() { return g_restartHooked; }
+
+void setRestartPreListener(void (*fn)(void* effect, int32_t flags))
+{
+    g_restartPreListener.store(fn, std::memory_order_release);
+}
+
+// --- Step 2 colour service helper (custom-step2) ---
+void* resolveTrackEvent(CuTrack t)
+{
+    if (!onUiThread() || !t) return nullptr;
+    if (!g_snap.root || cb::activeRoot() != g_snap.root) return nullptr;
+    auto it = g_tracks.find(t);
+    if (it == g_tracks.end() || !it->second.trackEvent) return nullptr;
+    const TrackRec& r = it->second;
+    std::vector<cb::ListedTrack> walk;
+    if (!cb::listedTracks(walk)) return nullptr;
+    auto e = std::find_if(walk.begin(), walk.end(), [&](const cb::ListedTrack& x) { return x.trackEvent == r.trackEvent; });
+    if (e == walk.end()) return nullptr;
+    if (trackHandleFor(e->trackEvent, e->track, /*assignNew=*/false) != t) return nullptr;
+    return e->trackEvent;
 }
 
 } // namespace cucu::model

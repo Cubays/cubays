@@ -6,7 +6,7 @@ A mod loader for Steinberg Cubase 16. One small component lives inside the Cubas
 files you drop in, and Cubase loads them at start. Mods can add tabs to the Lower, Right and Left Zones, sections to the
 Inspector, key commands, settings pages and more, all drawn in Cubase's own colours and icons.
 
-**Cubays 1.0.0**, mod API version 4. Tested with Cubase Pro 16.0.5.174.
+**Cubays 1.2.0**, mod API version 4. It runs on one Cubase build, Cubase Pro 16.0.10.208; on any other build Cubays stays inactive and shows a small popup that names the supported and the running build. Checked on 16.0.10.208: symbol resolution, Settings > Mods, Edit History, saving a project, Quick Controls, and the Insert Rack, Terminal, VST History and Custom mods. Cubays 1.2.0 as a whole was hand-tested on Cubase Pro 16.0.10.208.
 
 > Not affiliated with Steinberg. A licensed Cubase is required; Cubays never touches Cubase's licensing. Forks or mods
 > that crack, bypass or tamper with Cubase's licensing are not accepted here.
@@ -24,7 +24,7 @@ Inspector, key commands, settings pages and more, all drawn in Cubase's own colo
 
 ## Install
 
-1. Download `Cubays-Setup-1.0.0.exe` from the [Releases](https://github.com/Cubays/cubays/releases) page.
+1. Download `Cubays-Setup-1.2.0.exe` from the [Releases](https://github.com/Cubays/cubays/releases) page.
 2. Close Cubase and run it. It needs administrator rights because the component goes into
    `C:\Program Files\Common Files\Steinberg\Shared Components`. The wizard shows the licence, looks for your Cubase 16 folder (and checks the
    version) and installs; there are no other choices.
@@ -76,7 +76,7 @@ mods, each with its own repository and a release `.zip`:
 - [VST History](https://github.com/Cubays/cubays-vst-history)
 
 To write your own, read [docs/MODS.md](docs/MODS.md). A minimal mod is a DLL that exports `CubaysModMain` plus a
-`mod.json`, written against the MIT-licensed header `sdk/include/cubays/cubays.h`.
+`mod.json`, written against the MIT-licensed header `sdk/include/cubays/cubays.h`. Proposals, pull requests and the rules for community mods are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Building from source
 
@@ -102,7 +102,7 @@ To make the setup program from `dist\`, install [Inno Setup 6](https://jrsoftwar
 powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1
 ```
 
-which writes `installer\out\Cubays-Setup-1.0.0.exe`. See `installer\cubays.iss` for the setup's switches.
+which writes `installer\out\Cubays-Setup-1.2.0.exe`. See `installer\cubays.iss` for the setup's switches.
 
 Layout: `loader\stub` (the component), `loader\src` (the core: symbol table, hooks, zones, canvas, mod host),
 `loader\ui` (the Settings > Mods page), `sdk` (the mod SDK header), `cmake\CubaysMod.cmake` (shared build rule of
@@ -119,4 +119,4 @@ Cubays is a non-profit open-source project.
 - MinHook and miniz in `third_party/`, and the VST 3 interface headers the build downloads, keep their own licences,
   listed in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) and installed with the binaries.
 
-Changes: [CHANGELOG.md](CHANGELOG.md) ([简体中文](CHANGELOG.zh-CN.md)). Roadmap: [ROADMAP.md](ROADMAP.md) ([简体中文](ROADMAP.zh-CN.md)).
+Changes: [CHANGELOG.md](CHANGELOG.md). Roadmap: [ROADMAP.md](ROADMAP.md). Both open with links to their 简体中文, 繁體中文 and 日本語 versions.

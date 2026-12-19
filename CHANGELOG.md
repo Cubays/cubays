@@ -1,6 +1,24 @@
-English | [简体中文](CHANGELOG.zh-CN.md)
+English | [简体中文](CHANGELOG.zh-CN.md) | [繁體中文](CHANGELOG.zh-TW.md) | [日本語](CHANGELOG.ja.md)
 
 # Changelog
+
+## 1.2.0 - 2026-12-19
+
+### Changed
+- **Breaking:** Drop support for Cubase 16.0.5: update Cubase to 16.0.10, or keep Cubays 1.0 while you stay on Cubase 16.0.5
+- A mod that is switched off, not made for the running Cubase build or uninstalled no longer lists its key commands in Cubase's Key Commands page from the next start; its key bindings are kept and come back when the mod is on again (also after a mod you switched off while Cubase ran and several restarts later), and a notice tells you when a key was given to another command meanwhile and so could not be put back
+- Uninstalling a mod that has kept key bindings asks, like for its settings, whether to delete them too (kept by default; they go only once the mod's files really go)
+- Show the Notify only update notice for 30 seconds (was 5)
+
+### Added
+- Support Cubase 16.0.10 (16.0.10.208), the one Cubase build this version runs on; on any other build Cubays stays inactive
+- Show a small notice at the lower right once per Cubase start when Cubays is inactive because Cubase is another build: it names the supported build and the running one, and stays until you close it with its cross
+- Add Restore Defaults to every mod that shows settings on Settings > Mods and the Mods tab, and to the Cubays section: after a question (Cancel is the default) it puts the settings shown there back to their defaults, a running mod follows at once, and a setting at its default follows a later change of the default; what a mod remembers on its own (window sizes, dividers), its key commands and its project data stay, and the button gives way to a line saying so while everything is at its default
+- Add experimental core services `cubays.exp.plugins` (`cubays/service_plugins.h`) and `cubays.exp.mixer_history` (`cubays/service_mixer_history.h`): a mod can list plug-ins, read and restore their VST3 state and take part in MixConsole History without touching Cubase internals; they are offered only on a Cubase build whose symbol map is verified
+- Add experimental core services `cubays.exp.color`, `cubays.exp.color_popup` and `cubays.exp.skin` (`cubays/service_color.h`, `cubays/service_color_popup.h`, `cubays/service_skin.h`) for mods: the project colour set, track colours, Cubase's colour popups with live preview, the native colour picker and skin value / window helpers, so a mod no longer has to touch Cubase internals for them (internal change, nothing changes for users)
+
+### Fixed
+- Stop installing, updating or uninstalling a mod failing now and then when anti-virus or the search indexer briefly opens the mod's new files
 
 ## 1.0.0 - 2026-12-18
 

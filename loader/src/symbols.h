@@ -1,5 +1,5 @@
 #pragma once
-// Named Cubase internals, resolved per build. Built-in map for Cubase 16.0.5;
+// Named Cubase internals, resolved per build. Built-in map for Cubase 16.0.10.208;
 // %APPDATA%\Cubays\maps\<major.minor.patch>.json can add or override entries:
 //   { "symbols": { "UIWizard::instance": { "rva": "0x3589f20",
 //                    "sig": "40 53 48 83 EC 20 48 8B 05 ? ? ? ? 48 85 C0 75 7E",
@@ -21,6 +21,7 @@ bool load();                                   // call after hooks::init()
 // be used otherwise: a signature can survive an update while a field moves.
 bool trusted();
 const std::string& trustNote();                // why not, for the log / UI
+const std::string& supportedBuild();           // the one build the map was made from (built in, or a maps\*.json that declares "build")
 uintptr_t get(const char* name);               // 0 if unresolved
 int32_t   off(const char* name, int32_t fallback = -1);
 bool      allResolved(const char* const* names, size_t n, std::string& missing);

@@ -6,6 +6,7 @@
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 #include "miniz.h"
@@ -596,7 +597,7 @@ int main()
                                    [&](const std::wstring& a, const std::wstring& b) {
                                        ++step;
                                        if (step == 2) return false;
-                                       return MoveFileExW(a.c_str(), b.c_str(), 0) != 0;
+                                       return moveDirRetrying(a, b);
                                    });
         CHECK(!ok);
         CHECK(!rbFailed);
@@ -613,7 +614,7 @@ int main()
                                   ++step;
                                   if (step == 1) {
                                       trashedPath = b;
-                                      return MoveFileExW(a.c_str(), b.c_str(), 0) != 0;
+                                      return moveDirRetrying(a, b);
                                   }
                                   return false;   // both staged->live and rollback old->live fail
                               });
@@ -622,6 +623,59 @@ int main()
         CHECK(err.find("rollback failed") != std::string::npos);
         CHECK(err.find(".trash\\rb-mod-") != std::string::npos);
         CHECK(!trashedPath.empty() && readFile(trashedPath + L"\\orig.txt") == "orig");
+    }
+
+    // 6e. A file held open for a moment (a scanner such as anti-virus or the search indexer opening what was just written; the
+    //     folder rename is refused with access denied meanwhile): moves and deletes try again for a short while and go through.
+    //     A file that stays open still fails, as the locked-folder checks above show.
+    {
+        // Opens `file` without delete sharing (the way a scanner blocks a folder rename) and closes it after `ms`.
+        auto holdFor = [](const std::wstring& file, DWORD ms) {
+            HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            return std::make_pair(h != INVALID_HANDLE_VALUE, std::thread([h, ms] { Sleep(ms); CloseHandle(h); }));
+        };
+        auto mkMod = [&](const std::string& id, const char* text) {
+            std::wstring d = modsRoot + L"\\" + std::wstring(id.begin(), id.end());
+            CreateDirectoryW(d.c_str(), nullptr);
+            std::ofstream(d + L"\\mod.json", std::ios::binary) << "{\"id\":\"" << id << "\",\"version\":\"1.0.0\"}";
+            std::ofstream(d + L"\\data.txt", std::ios::binary) << text;
+            return d;
+        };
+
+        std::wstring a = mkMod("blink-move", "a");
+        {
+            auto [held, t] = holdFor(a + L"\\data.txt", 100);
+            CHECK(held);
+            CHECK(moveDirRetrying(a, a + L"-moved"));
+            t.join();
+        }
+        CHECK(!pathExists(a) && readFile(a + L"-moved\\data.txt") == "a");
+        cleanDir(a + L"-moved");
+
+        // the install over a mod that is not loaded replaces it instead of failing with "could not replace"
+        std::wstring b = mkMod("blink-mod", "v1");
+        std::wstring z = root + L"\\blink-mod.zip";
+        CHECK(writeZip(z, { { "blink-mod/mod.json", "{\"id\":\"blink-mod\",\"version\":\"2.0.0\"}" }, { "blink-mod/data.txt", "v2" } }));
+        {
+            auto [held, t] = holdFor(b + L"\\data.txt", 100);
+            CHECK(held);
+            InstallZipOptions opts;
+            opts.isModLoaded = [](const std::string&) { return false; };
+            InstallZipResult r = installZipTo(z, modsRoot, opts);
+            t.join();
+            CHECK(r.error.empty() && r.replaced && !r.staged);
+        }
+        CHECK(readFile(b + L"\\data.txt") == "v2" && !pathExists(modsRoot + L"\\.staging\\.blink-mod.tmp"));
+
+        // the uninstall moves it to .trash and deletes it there
+        {
+            auto [held, t] = holdFor(b + L"\\data.txt", 100);
+            CHECK(held);
+            RemoveOutcome r = removeModFolder(modsRoot, "blink-mod");
+            t.join();
+            CHECK(r.result == RemoveResult::Removed && !r.leftover && r.error.empty());
+        }
+        CHECK(!pathExists(b));
     }
 
     // 7. Install feedback formatting (#20, #37, #66) in English and Chinese.

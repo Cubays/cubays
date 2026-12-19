@@ -1198,4 +1198,11 @@ void afterStopMods()
                                drop.size() == 1 ? "y" : "ies");
 }
 
+// --- Step 2 colour service helper (custom-step2) ---
+bool hasOpenGroup()
+{
+    if (!onUiThread()) return false;
+    return g_st->openLevels > 0;
+}
+
 } // namespace cucu::undo

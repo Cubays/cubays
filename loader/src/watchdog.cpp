@@ -434,43 +434,128 @@ bool unwindOneFrame(const StackSnapshot& snap, CONTEXT& ctx, DWORD64 imageBase, 
     return false;
 }
 
-void sample(WorkerState& st, ULONGLONG stalledMs, int index)
+std::wstring modulePathOf(const void* address)
+{
+    HMODULE mod = nullptr;
+    wchar_t path[MAX_PATH]{};
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR)address, &mod) && mod)
+        GetModuleFileNameW(mod, path, MAX_PATH);
+    return path;
+}
+
+// Returns true when a Warning was logged. `startupOver`: see StartupClock; a stall while Cubase starts is one Info line.
+bool sample(WorkerState& st, ULONGLONG stalledMs, int index, bool startupOver)
 {
     bool captured = false;
     {
         std::unique_lock<std::mutex> lk(g_sampleMx, std::try_to_lock);
-        if (!lk.owns_lock() || g_pauseCount.load(std::memory_order_acquire) > 0) return;
+        if (!lk.owns_lock() || g_pauseCount.load(std::memory_order_acquire) > 0) return false;
         captured = captureThreadStack(st.ui, st.tebBase, st.snap, kMaxStackCopy);
     }
-    if (!captured) return;
+    if (!captured) return false;
 
     DWORD64 pcs[kMaxFrames];
     int n = unwindSnapshot(st.snap, pcs, kMaxFrames);
-    CU_LOGW("watchdog: UI thread not pumping for %llu ms (sample %d), %d frames:", stalledMs, index + 1, n);
-    for (int i = 0; i < n; ++i) CU_LOGW("watchdog:   #%02d %s", i, describe((const void*)pcs[i]).c_str());
+    std::vector<std::wstring> mods;
+    bool own = false;
+    for (int i = 0; i < n; ++i) {
+        mods.push_back(modulePathOf((const void*)pcs[i]));
+        own = own || isOwnModulePath(mods.back());
+    }
+    if (stackWanted(startupOver, own, stalledMs)) {
+        CU_LOGW("watchdog: UI thread not pumping for %llu ms (sample %d), %d frames:", stalledMs, index + 1, n);
+        for (int i = 0; i < n; ++i) CU_LOGW("watchdog:   #%02d %s", i, describe((const void*)pcs[i]).c_str());
+        return true;
+    }
+    if (index == 0 && n > 0) {
+        wchar_t winDir[MAX_PATH]{};
+        UINT len = GetWindowsDirectoryW(winDir, MAX_PATH);
+        int k = firstOutsideDir(mods, len && len < MAX_PATH ? std::wstring(winDir) : std::wstring());
+        CU_LOGI("watchdog: UI thread not pumping for %llu ms while Cubase starts, in %s (top frame %s): start-up work, no stack logged",
+                stalledMs, k < 0 ? "Windows code only" : describe((const void*)pcs[k]).c_str(), describe((const void*)pcs[0]).c_str());
+    }
+    return false;
 }
 
 DWORD WINAPI loop(void* arg)
 {
     auto* st = static_cast<WorkerState*>(arg);
     int samples = 0;
+    bool warned = false;                 // a Warning was logged for this stall
+    bool longSampled = false;            // the kLongStallMs sample of this stall was taken
+    ULONGLONG lastStalled = 0;
+    StartupClock clock;
+    clock.begin(GetTickCount64());
     while (st->run.load(std::memory_order_acquire)) {
         Sleep(200);
         if (!st->run.load(std::memory_order_acquire)) break;
         ULONGLONG b = st->beat.load(std::memory_order_relaxed);
         if (!b) continue;
-        ULONGLONG stalled = GetTickCount64() - b;
+        ULONGLONG now = GetTickCount64();
+        ULONGLONG stalled = now - b;
+        clock.poll(now, stalled);
         if (stalled < kStallMs) {
-            if (samples) CU_LOGW("watchdog: UI thread pumping again");
+            if (samples) {
+                if (warned) CU_LOGW("watchdog: UI thread pumping again after about %llu ms", lastStalled);
+                else CU_LOGI("watchdog: UI thread pumping again after about %llu ms", lastStalled);
+            }
             samples = 0;
+            warned = false;
+            longSampled = false;
             continue;
         }
-        if (samples < kSamples && stalled >= (kStallMs << samples)) sample(*st, stalled, samples++);
+        lastStalled = stalled;
+        if (samples < kSamples && stalled >= (kStallMs << samples)) warned |= sample(*st, stalled, samples++, clock.over);
+        else if (samples >= kSamples && !longSampled && stalled >= kLongStallMs) {
+            if (sample(*st, stalled, kSamples, clock.over)) { warned = true; longSampled = true; }   // a try that could not capture is repeated
+        }
     }
     return 0;
 }
 
 } // namespace
+
+void StartupClock::poll(ULONGLONG now, ULONGLONG beatAgeMs)
+{
+    if (over) return;
+    if (beatAgeMs >= kBusyMs) since = now;
+    else if (now - since >= kSettleMs) over = true;
+}
+
+bool stackWanted(bool startupOver, bool ownCodeOnStack, ULONGLONG stalledMs)
+{
+    return startupOver || ownCodeOnStack || stalledMs >= kLongStallMs;
+}
+
+namespace {
+std::wstring lowerSlash(const std::wstring& s)
+{
+    std::wstring r = s;
+    for (auto& c : r) c = c == L'/' ? L'\\' : static_cast<wchar_t>(towlower(c));
+    return r;
+}
+} // namespace
+
+bool isOwnModulePath(const std::wstring& path)
+{
+    std::wstring p = lowerSlash(path);
+    size_t slash = p.find_last_of(L'\\');
+    if ((slash == std::wstring::npos ? p : p.substr(slash + 1)) == L"cubays.dll") return true;   // the stub
+    return p.find(L"\\cubays\\") != std::wstring::npos;
+}
+
+int firstOutsideDir(const std::vector<std::wstring>& modulePaths, const std::wstring& systemDir)
+{
+    std::wstring d = lowerSlash(systemDir);
+    while (!d.empty() && d.back() == L'\\') d.pop_back();
+    if (!d.empty()) d += L'\\';
+    for (size_t i = 0; i < modulePaths.size(); ++i) {
+        std::wstring p = lowerSlash(modulePaths[i]);
+        if (d.empty() || p.compare(0, d.size(), d) != 0) return static_cast<int>(i);
+    }
+    return -1;
+}
 
 bool parseEnabledEnv(const wchar_t* value)
 {

@@ -20,4 +20,9 @@ void   setString(CuController c, int tag, const std::string& utf8);
 int    getInt(CuController c, int tag);
 void   setInt(CuController c, int tag, int v);
 
+// --- Step 2 skin service helper (custom-step2) ---
+// Validates `c` against live controllers (g_all) and returns the raw Binding::Value* for `tag` (any value subclass),
+// or nullptr if `c` is stale/dead or `tag` is unknown. UI thread.
+void*  liveValue(CuController c, int tag);
+
 } // namespace cucu::ctrl

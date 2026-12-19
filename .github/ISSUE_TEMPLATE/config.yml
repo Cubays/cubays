@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: How to propose a core service
+    url: https://github.com/Cubays/cubays/blob/main/docs/MODS.md#proposing-a-core-service
+    about: Read this first. Proposals are issues made with the Service proposal form; pull requests are read as proposals.

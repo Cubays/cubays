@@ -25,6 +25,9 @@ struct Desc {
     void (*onModDisconnect)(const std::string& modId, bool faulted) = nullptr;
     void (*onBeforeStopMods)() = nullptr;  // runtimeStop, before CubaysModExit runs (reverse init order)
     void (*onShutdown)() = nullptr;        // runtimeStop, after CubaysModExit, before the hooks go down (reverse init order)
+    // Called before CubaysModExit (unloadMod) and at the start of disconnect: marks the mod unloading so it cannot
+    // re-subscribe during exit and drops its live subscriptions; forgetMod runs later in onModDisconnect.
+    void (*onModBeginUnload)(const std::string& modId) = nullptr;
 };
 
 enum class State { Uninit, Initializing, Ready, Failed };

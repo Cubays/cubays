@@ -5,8 +5,10 @@
 // own File > Restart Application command (its save prompt and relaunch), labelled with Cubase's text for it. After an
 // error (a mod crash or a core fault) the button first asks whether to save a copy of the project (restartNow).
 // flash(): a second, short-lived popup in the same corner for a one-off message (the update check's answer): it closes by itself.
+// attention(): a third popup for what the user should read and act on: it never closes by itself, only its cross closes it.
 #include <windows.h>
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -15,6 +17,7 @@
 #include "canvas.h"
 #include "cubase.h"
 #include "i18n.h"
+#include "inactive_logic.h"
 #include "keycmd.h"
 #include "log.h"
 #include "manager.h"
@@ -91,6 +94,25 @@ CuRect g_toastCloseR{};
 constexpr ULONGLONG kToastWaitMs = 60000;        // a message that found no window for this long is dropped: it would be stale
 constexpr float kToastGap = 8;                   // between the flash popup and the "Restart needed" popup under it
 constexpr float kBarGap = 8, kBarH = 6;          // the progress bar under the lines
+
+// "Cubays is inactive on this Cubase build" (startInactive): an attention popup (attention()), put up kInactiveDelayMs after the
+// start; it stays until its cross is pressed (Cubase's start-up windows come and go and take a popup they own with them, so it is
+// shown again in the next window; a popup closed with its cross stays closed).
+constexpr ULONGLONG kInactiveDelayMs = 8000;     // first showing, after the start
+ULONGLONG g_inactiveAt = 0;                      // when to show it; 0 = not waiting
+std::string g_inactiveRunning, g_inactiveSupported;
+
+// The attention popup (attention()): items that stay until the cross closes the popup; several in one popup.
+struct Attn { std::string key, title; std::vector<std::string> lines; std::string footer; };
+constexpr size_t kMaxAttn = 4;                   // items shown at once; the rest is "and N more"
+constexpr float kItemGap = 6;
+std::vector<Attn> g_attn;
+ULONGLONG g_attnLast = 0;                        // last item added: items this close together open as one popup
+Canvas* g_attnCanvas = nullptr;
+HWND g_attnOwner = nullptr;
+bool g_attnHotClose = false, g_attnArmed = false;
+CuRect g_attnCloseR{};
+std::string g_attnShown;                         // what the popup was sized for
 
 bool zh() { return !strcmp(i18n::uiLanguage(), "zh"); }
 const char* T(const char* en, const char* zhs) { return zh() ? zhs : en; }
@@ -597,11 +619,13 @@ void sizeForToast(Canvas* k, float& w, float& h)
 RECT placeToast(HWND owner, float sc, float w, float h)
 {
     RECT r = placeRect(owner, sc, w, h);
-    if (g_canvas && g_canvas->hwnd()) {             // the restart notice keeps the corner: the flash goes above it
-        RECT rn{};
-        GetWindowRect(g_canvas->hwnd(), &rn);
+    // The restart notice keeps the corner, the attention popup sits above it: the flash goes above both.
+    int top = INT_MAX;
+    for (Canvas* c : { g_canvas, g_attnCanvas })
+        if (c && c->hwnd()) { RECT rn{}; GetWindowRect(c->hwnd(), &rn); top = std::min<int>(top, rn.top); }
+    if (top != INT_MAX) {
         int ph = r.bottom - r.top, gap = (int)std::lround(kToastGap * sc);
-        int bottom = rn.top - gap;
+        int bottom = top - gap;
         MONITORINFO mi{ sizeof mi };
         int minTop = GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mi) ? mi.rcWork.top : 0;
         r.top = std::max<int>(minTop, bottom - ph);
@@ -653,6 +677,184 @@ void tickToast()
     if (!g_toastPending) return;
     if (!g_toast.progress && GetTickCount64() - g_toast.queuedAt >= kToastWaitMs) { g_toastPending = false; CU_LOGI("notice: flash dropped - no window to show it in"); return; }
     if (HWND owner = pickOwner()) showToast(owner);
+}
+
+// ------------------------------------------------------------------ attention popup
+// Same frame again: header, warning icon, the items' lines (the first of an item in the text colour, the rest dim), a dim footer.
+// No button: only the cross closes it, and then every item in it is done with. It sits in the corner, above the restart notice
+// when that is up; the flash popup goes above it.
+std::string attnTitle()
+{
+    for (auto& a : g_attn) if (a.title != g_attn.front().title) return T("Needs your attention", "需要留意");
+    return g_attn.empty() ? std::string() : g_attn.front().title;     // all the same: that one
+}
+
+struct Row { std::string text; bool dim; float gapBefore; };
+
+std::vector<Row> attnRows()
+{
+    std::vector<Row> r;
+    for (size_t i = 0; i < g_attn.size(); ++i) {
+        if (g_attn.size() > kMaxAttn && i == kMaxAttn - 1) {
+            r.push_back({ zh() ? "另有 " + std::to_string(g_attn.size() - i) + " 项" : "and " + std::to_string(g_attn.size() - i) + " more", false, kItemGap });
+            break;
+        }
+        for (size_t j = 0; j < g_attn[i].lines.size(); ++j) r.push_back({ g_attn[i].lines[j], j > 0, j == 0 && i > 0 ? kItemGap : 0 });
+    }
+    return r;
+}
+
+std::string attnFooter()
+{
+    return g_attn.empty() ? std::string() : g_attn.front().footer;
+}
+
+std::string attnFingerprint()
+{
+    std::string s = attnTitle() + "\n" + attnFooter();
+    for (auto& r : attnRows()) s += "\n" + r.text;
+    return s;
+}
+
+void paintAttn(void*, CuCanvas c)
+{
+    auto* k = reinterpret_cast<Canvas*>(c);
+    CuRect b = k->bounds();
+    g_attnCloseR = { b.w - 32, 6, 26, 24 };
+    k->fillRect(b, style::color(CU_COL_BACKGROUND), tabhost::kPaletteRad);
+    tabhost::paintPaletteHeader(k, attnTitle().c_str(), g_attnCloseR, g_attnHotClose);
+    float y = tabhost::kPaletteHead + kPadY;
+    k->icon({ kPadX, y - 1, kIconW, kRow + 2 }, style::iconGlyph("warningIcon"), style::color(CU_COL_WARNING), 22);
+    float x = kPadX + kIconW + 8;
+    for (auto& r : attnRows()) {
+        y += r.gapBefore;
+        k->text({ x, y, b.w - x - kPadX, kRow }, r.text.c_str(), CU_FONT_LABEL, r.dim ? style::color(CU_COL_TEXT_DIM) : style::color(CU_COL_TEXT), CU_ALIGN_LEFT);
+        y += kRow;
+    }
+    k->text({ x, y + kFootGap, b.w - x - kPadX, kFootH }, attnFooter().c_str(), CU_FONT_SMALL, style::color(CU_COL_TEXT_DIM), CU_ALIGN_LEFT);
+    k->strokeRect(b, style::color(CU_COL_POPUP_BORDER), tabhost::kPaletteRad, 1);
+}
+
+void closeAttn(const char* why = nullptr)
+{
+    if (!g_attnCanvas) return;
+    if (why) CU_LOGI("notice: attention popup closed (%s)", why);
+    Canvas* k = g_attnCanvas;
+    k->closePopup();                             // its close handler clears g_attnCanvas and releases
+    g_attnCanvas = nullptr;
+}
+
+void dismissAttn()
+{
+    CU_LOGI("notice: attention popup closed with its cross (%zu item(s) done)", g_attn.size());
+    g_attn.clear();
+    closeAttn();
+}
+
+void mouseAttn(void*, CuCanvas c, const CuMouseEvent* e)
+{
+    auto* k = reinterpret_cast<Canvas*>(c);
+    bool in = inRect(g_attnCloseR, e->pos);
+    if (e->kind == CU_MOUSE_MOVE || e->kind == CU_MOUSE_LEAVE) {
+        bool hot = e->kind != CU_MOUSE_LEAVE && in;
+        if (hot != g_attnHotClose) { g_attnHotClose = hot; k->invalidate(); }
+        k->setCursor(0);
+    } else if (e->kind == CU_MOUSE_DOWN && e->buttons == CU_BUTTON_LEFT) {
+        g_attnArmed = in;
+        k->invalidate();
+    } else if (e->kind == CU_MOUSE_UP && e->buttons == CU_BUTTON_LEFT) {
+        bool hit = g_attnArmed && in;
+        g_attnArmed = false;
+        k->invalidate();
+        if (hit) postToUi([] { dismissAttn(); });   // not from inside the popup's own callback
+    }
+}
+
+void sizeForAttn(Canvas* k, float& w, float& h)
+{
+    float tw = std::max(k->measure(attnTitle().c_str(), CU_FONT_LABEL) + 60, k->measure(attnFooter().c_str(), CU_FONT_SMALL));
+    auto rows = attnRows();
+    float gaps = 0;
+    for (auto& r : rows) {
+        tw = std::max(tw, k->measure(r.text.c_str(), CU_FONT_LABEL));
+        gaps += r.gapBefore;
+    }
+    w = std::clamp(kPadX + kIconW + 8 + tw + kPadX + 4, kMinW, kMaxW);
+    h = tabhost::kPaletteHead + kPadY + std::max<size_t>(rows.size(), 1) * kRow + gaps + kFootGap + kFootH + kPadY;
+}
+
+RECT placeAttn(HWND owner, float sc, float w, float h)
+{
+    RECT r = placeRect(owner, sc, w, h);
+    if (g_canvas && g_canvas->hwnd()) {             // the restart notice keeps the corner
+        RECT rn{};
+        GetWindowRect(g_canvas->hwnd(), &rn);
+        int ph = r.bottom - r.top, gap = (int)std::lround(kToastGap * sc);
+        MONITORINFO mi{ sizeof mi };
+        int minTop = GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mi) ? mi.rcWork.top : 0;
+        r.top = std::max<int>(minTop, rn.top - gap - ph);
+        r.bottom = r.top + ph;
+    }
+    return r;
+}
+
+void showAttn(HWND owner)
+{
+    auto b = std::make_shared<CanvasBinding>();
+    b->owner = "cubays";
+    b->cls.paint = paintAttn;
+    b->cls.mouse = mouseAttn;
+    auto* k = new Canvas(b);
+    float w, h;
+    sizeForAttn(k, w, h);
+    RECT wr{};
+    GetWindowRect(owner, &wr);
+    POINT corner{ wr.right - 1, wr.bottom - 1 };
+    RECT r = placeAttn(owner, Canvas::monitorScaleForPoint(corner), w, h);
+    g_attnHotClose = g_attnArmed = false;
+    if (!k->attachPopup(owner, r, [k] { if (g_attnCanvas == k) g_attnCanvas = nullptr; k->release(); }, true)) { k->release(); return; }
+    g_attnCanvas = k;
+    g_attnOwner = GetAncestor(owner, GA_ROOT);
+    g_attnShown = attnFingerprint();
+    CU_LOGI("notice: attention popup shown (%s)", attnTitle().c_str());
+}
+
+// Resize / move an open popup after its text or its window changed.
+void followAttn(bool resize)
+{
+    if (!g_attnCanvas || !g_attnCanvas->hwnd() || !g_attnOwner) return;
+    float sc = g_attnCanvas->scale() > 0.1f ? g_attnCanvas->scale() : 1.f;
+    float w, h;
+    sizeForAttn(g_attnCanvas, w, h);
+    RECT r = placeAttn(g_attnOwner, sc, w, h), cur{};
+    GetWindowRect(g_attnCanvas->hwnd(), &cur);
+    if (cur.left == r.left && cur.top == r.top && cur.right == r.right && cur.bottom == r.bottom && !resize) return;
+    SetWindowPos(g_attnCanvas->hwnd(), nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    g_attnCanvas->invalidate();
+    if (resize) { g_attnShown = attnFingerprint(); CU_LOGI("notice: attention popup updated (%zu item(s))", g_attn.size()); }
+}
+
+void tickAttn()
+{
+    if (g_attn.empty()) { closeAttn("nothing left"); return; }
+    if (g_attnCanvas) {
+        if (attnFingerprint() != g_attnShown) followAttn(true);
+        else if (g_div % 8 == 0) { if (usable(g_attnOwner)) followAttn(false); else closeAttn("its window is gone or minimized"); }   // shown again in the next window
+        return;
+    }
+    if (GetTickCount64() - g_attnLast < kSettleMs) return;      // more may come together
+    if (HWND owner = pickOwner()) showAttn(owner);
+}
+
+// The one way in (attention() passes the UI language, the inactive notice the Windows one: Cubase's cannot be read there).
+void attentionIn(const std::string& key, const std::string& title, const std::vector<std::string>& lines, bool z)
+{
+    if (g_stopped) return;
+    for (auto& a : g_attn) if (a.key == key) return;               // already there, not yet closed
+    g_attn.push_back({ key, title, lines,
+                       z ? "需要你点右上角的叉关闭，不会自动消失。" : "Stays until you close it with the cross." });
+    g_attnLast = GetTickCount64();
+    CU_LOGI("notice: attention %s: %s", key.c_str(), lines.empty() ? title.c_str() : lines[0].c_str());
 }
 
 // ------------------------------------------------------------------ installed core
@@ -716,6 +918,14 @@ void checkCore()
 void tick()
 {
     ++g_div;
+    if (g_inactiveAt && GetTickCount64() >= g_inactiveAt) {
+        g_inactiveAt = 0;
+        // Without a map the Cubase language cannot be read (i18n is not up): the Windows UI language decides, as style.cpp's fonts do.
+        bool z = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
+        inactive::Text t = inactive::text(z, g_inactiveRunning, g_inactiveSupported);
+        attentionIn("inactive", t.title, t.lines, z);
+    }
+    tickAttn();
     tickToast();
     if (g_div % 30 == 0) checkCore();
     if (g_div % 15 == 0 && errorItems()) g_copyOffered = copyOffered();
@@ -757,14 +967,28 @@ void start()
     }
 }
 
+void startInactive(const std::string& running, const std::string& supported)
+{
+    start();
+    g_installed.clear();                         // nothing runs on this build: there is no core update to restart for
+    g_inactiveRunning = running;
+    g_inactiveSupported = supported;
+    g_inactiveAt = GetTickCount64() + kInactiveDelayMs;
+    CU_LOGI("notice: Cubays is inactive on Cubase %s (supports %s), the notice shows in %llu s", running.c_str(), supported.c_str(),
+            kInactiveDelayMs / 1000);
+}
+
 void stop()
 {
     g_stopped = true;
+    g_inactiveAt = 0;
     g_toastPending = false;
     g_progActive = false;
     g_heldPending = false;
     g_progCancel = nullptr;
     closeToast();
+    closeAttn();
+    g_attn.clear();
     if (g_tickerId) { removeTicker(g_tickerId); g_tickerId = 0; }
     closeNow();
 }
@@ -779,6 +1003,11 @@ void report(const std::string& key, const std::string& name, Change how)
     else if (how == Change::Uninstalled) CU_LOGI("notice: %s uninstalled, its files go at the next start", key.c_str());
     else if (how == Change::TurnsOff) CU_LOGI("notice: %s switched off, it stops at the next start", key.c_str());
     else CU_LOGI("notice: %s %s on disk, restart Cubase to apply", key.c_str(), how == Change::Removed ? "removed" : "changed");
+}
+
+void attention(const std::string& key, const std::string& title, const std::vector<std::string>& lines)
+{
+    attentionIn(key, title, lines, zh());
 }
 
 void flash(const std::string& title, const std::vector<std::string>& lines, bool failure, unsigned ms)

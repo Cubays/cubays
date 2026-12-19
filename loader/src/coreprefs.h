@@ -40,6 +40,16 @@ constexpr size_t kMirrorsTextMax = 2048;
 bool modAutoUpdate(const std::string& modId);
 bool setModAutoUpdate(const std::string& modId, bool on);
 
+// Restore defaults (Settings > Mods > Cubays): takes out what that section shows (modsTab, updateMode, updateTarget,
+// updateFrequency, downloadMirrors, and the updateCheck of an earlier 1.0.0 build), so each reads as its default and follows a
+// later change of it. autoUpdateOff (a mod's own switch, shown on the mod's row) and the keys this build does not know stay.
+// Done = the file was written, Nothing = none of them was stored (no file, or one that is not JSON, which is moved aside as on
+// any read), Failed = the file cannot be read as an object or not replaced (logged; unchanged). atDefaults: the section shows
+// the defaults (a stored value that equals one counts: it is what the page shows).
+enum class Reset { Nothing, Done, Failed };
+Reset restoreDefaults();
+bool atDefaults();
+
 // The same on any file (selftest).
 uint32_t readModsTabZone(const std::wstring& path);
 bool writeModsTabZone(const std::wstring& path, uint32_t zone);
@@ -53,5 +63,7 @@ std::string readDownloadMirrors(const std::wstring& path);
 bool writeDownloadMirrors(const std::wstring& path, const std::string& text);
 bool readModAutoUpdate(const std::wstring& path, const std::string& modId);
 bool writeModAutoUpdate(const std::wstring& path, const std::string& modId, bool on);
+Reset resetSettings(const std::wstring& path);
+bool settingsAtDefault(const std::wstring& path);
 
 } // namespace cucu::coreprefs

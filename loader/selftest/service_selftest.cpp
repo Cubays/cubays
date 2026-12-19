@@ -2,7 +2,8 @@
 // lifecycle order, a start that faults or unwinds), callCoreOnly's rule for nested guards (guard_logic.h), the service
 // header contract (CU_SVC_HAS_FN on a truncated table in C++ and C11, the CuInternalsApi / CuHost layout), the list of
 // built-in services against the SDK headers and docs/API-INDEX.md (service_list.h), and the symbol map's override
-// isolation (symbols_logic.cpp). No Cubase. Exit code 0 = all passed.
+// isolation (symbols_logic.cpp), and the "Cubays is inactive on this Cubase build" notice's text (inactive_logic.cpp). No Cubase.
+// Exit code 0 = all passed.
 #include <windows.h>      // RaiseException (WIN32_LEAN_AND_MEAN / NOMINMAX come from the build)
 #include <cstdio>
 #include <cstring>
@@ -14,7 +15,10 @@
 #include <vector>
 #include <cubays/cubays.h>
 #include <cubays/service_internals.h>
+#include <cubays/service_plugins.h>
+#include <cubays/service_mixer_history.h>
 #include "guard_logic.h"
+#include "inactive_logic.h"
 #include "service_list.h"
 #include "service_logic.h"
 #include "symbols_logic.h"
@@ -28,6 +32,12 @@ static int g_fail = 0, g_run = 0;
 extern "C" size_t serviceHeaderCSize(void);       // service_header_c.c: the header compiled as C11
 extern "C" size_t serviceHeaderCHostOffset(void);
 extern "C" unsigned serviceHeaderCMacros(void);   // CU_SVC_HAS / CU_SVC_HAS_FN expanded as C11
+extern "C" size_t servicePluginsHeaderCSize(void);
+extern "C" size_t serviceMixerHistoryHeaderCSize(void);
+// --- Step 2 colour, popup & skin C11 header sizes (custom-step2) ---
+extern "C" size_t serviceHeaderCColorSize(void);
+extern "C" size_t serviceHeaderCColorPopupSize(void);
+extern "C" size_t serviceHeaderCSkinSize(void);
 
 // ------------------------------------------------------------------ fake core (Env)
 namespace {
@@ -120,8 +130,9 @@ const void* initUntrustedOk(std::string&) { return &kGoodV1; }
 void stopV1() { g_order.push_back("stop:good"); }
 void stopV2() { g_order.push_back("stop:v2"); }
 void discV1(const std::string& id, bool faulted) { g_order.push_back("disc:good:" + id + (faulted ? ":f" : "")); }
+void beginUnloadV1(const std::string& id) { g_order.push_back("begin-unload:good:" + id); }
 
-Desc dGoodV1 = { "test.good", 1, true, initGoodV1, discV1, stopV1, stopV1 };
+Desc dGoodV1 = { "test.good", 1, true, initGoodV1, discV1, stopV1, stopV1, beginUnloadV1 };
 Desc dGoodV2 = { "test.good", 2, true, initGoodV2, nullptr, stopV2, stopV2 };
 Desc dFails = { "test.fails", 1, true, initFails, nullptr, nullptr, nullptr };
 Desc dBadHeader = { "test.bad-header", 1, true, initBadHeader, nullptr, nullptr, nullptr };
@@ -367,9 +378,11 @@ static void testLifecycle()
     r.query(env, &g_modA, "test.good", 1);
     r.query(env, &g_modA, "test.fails", 1);     // Failed: never called back
     g_order.clear();
+    for (const Desc* d : r.readyInInitOrder()) if (d->onModBeginUnload) d->onModBeginUnload("mod-a");
     for (const Desc* d : r.readyInInitOrder()) if (d->onModDisconnect) d->onModDisconnect("mod-a", true);
     for (const Desc* d : r.readyInReverseOrder()) if (d->onBeforeStopMods) d->onBeforeStopMods();
-    CHECK(g_order.size() == 3 && g_order[0] == "disc:good:mod-a:f" && g_order[1] == "stop:good" && g_order[2] == "stop:v2");
+    CHECK(g_order.size() == 4 && g_order[0] == "begin-unload:good:mod-a" && g_order[1] == "disc:good:mod-a:f" &&
+          g_order[2] == "stop:good" && g_order[3] == "stop:v2");
 }
 
 // The service header contract: CU_SVC_HAS / CU_SVC_HAS_FN against a table from an older core (smaller structSize).
@@ -408,6 +421,12 @@ static void testHeaderMacros()
     CHECK(sizeof(CuInternalsApi) == 64 && offsetof(CuInternalsApi, symbolsTrusted) == CU_SERVICE_HEADER_SIZE);
     CHECK(serviceHeaderCSize() == sizeof(CuInternalsApi) && serviceHeaderCHostOffset() == 1616);
     CHECK(serviceHeaderCMacros() == 0x11u);           // C11: present, NULL inside, past structSize, NULL table, CU_SVC_HAS
+    CHECK(sizeof(CuPluginsApi) == 112 && servicePluginsHeaderCSize() == sizeof(CuPluginsApi));
+    CHECK(sizeof(CuMixerHistoryApi) == 136 && serviceMixerHistoryHeaderCSize() == sizeof(CuMixerHistoryApi));
+    // --- Step 2 colour, popup & skin C11 layout parity (custom-step2) ---
+    CHECK(serviceHeaderCColorSize() == sizeof(CuColorApi));
+    CHECK(serviceHeaderCColorPopupSize() == sizeof(CuColorPopupApi));
+    CHECK(serviceHeaderCSkinSize() == sizeof(CuSkinApi));
 
     // cuGetInternalsApi on a core without the slot (before 1.0.0: reserved4 zeroed) and with a short CuHost table.
     CuHost h;
@@ -515,6 +534,32 @@ static void testMapIsolation()
     }
 }
 
+// The "Cubays is inactive on this Cubase build" notice: when it applies and what it says (inactive_logic.cpp).
+static void testInactiveNotice()
+{
+    using namespace cucu::inactive;
+    // Applies on any build but the supported one (whole version or one build, as the symbol map's exact check reads it).
+    CHECK(applies("16.0.10.208", "16.0.5"));                    // 16.0.10 running, a core made for 16.0.5
+    CHECK(applies("16.0.5.174", "16.0.10.208"));                // the other way round (core 1.2.0 on 16.0.5)
+    CHECK(applies("16.0.10.150", "16.0.10.208"));               // another build of the supported version
+    CHECK(applies("17.0.0.10", "16.0.10.208"));                 // a newer Cubase
+    CHECK(!applies("16.0.10.208", "16.0.10.208"));              // the supported build
+    CHECK(!applies("16.0.5.174", "16.0.5"));                    // a whole-version map matches every build of it
+    CHECK(!applies("", "16.0.5") && !applies("16.0.5.174", "") && !applies("", ""));   // nothing known: nothing to say
+    Text en = text(false, "16.0.10.208", "16.0.5");
+    CHECK(en.title == "Cubays is inactive");
+    CHECK(en.lines.size() == 4);
+    CHECK(en.lines[1].find("16.0.5") != std::string::npos && en.lines[1].find("16.0.10.208") != std::string::npos);
+    CHECK(en.lines[0].find("no mods run") != std::string::npos);
+    CHECK(en.lines[1].find("supports") < en.lines[1].find("you have"));   // supported build first, the running one second
+    Text zh = text(true, "16.0.10.208", "16.0.5");
+    CHECK(zh.title == "Cubays 未启用");
+    CHECK(zh.lines.size() == 4);
+    CHECK(zh.lines[1].find("16.0.5") != std::string::npos && zh.lines[1].find("16.0.10.208") != std::string::npos);
+    CHECK(zh.lines[1].find("支持") < zh.lines[1].find("正在使用"));
+    for (const Text* t : { &en, &zh }) for (const std::string& l : t->lines) CHECK(!l.empty() && l.size() < 120);
+}
+
 // Every built-in service (service_list.h) has its SDK header (naming the service) and an API-INDEX.md table row naming
 // it; every service_*.h in the SDK is a listed service.
 static std::string readFile(const std::filesystem::path& p)
@@ -568,6 +613,7 @@ int main()
     testLifecycle();
     testHeaderMacros();
     testMapIsolation();
+    testInactiveNotice();
     testServiceList();
     std::printf("service selftest: %d checks, %d failed\n", g_run, g_fail);
     return g_fail ? 1 : 0;

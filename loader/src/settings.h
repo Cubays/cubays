@@ -45,5 +45,8 @@ bool openAt(const std::string& modId);
 // Preferences::Manager's preference tree; safe no-op when unreachable. UI thread.
 bool colorSetPageRefreshAvailable();
 bool refreshColorSetPage();
+// --- Step 2 colour service helper (custom-step2) ---
+// Read-only pre-check: true when ColorSetPreferenceController is currently reachable in Cubase's preference tree.
+bool canReachColorSetPage();
 
 } // namespace cucu::settings

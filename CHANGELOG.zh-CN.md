@@ -1,6 +1,24 @@
-[English](CHANGELOG.md) | 简体中文
+[English](CHANGELOG.md) | 简体中文 | [繁體中文](CHANGELOG.zh-TW.md) | [日本語](CHANGELOG.ja.md)
 
 # 更新日志
+
+## 1.2.0 - 2026-12-19
+
+### 改动
+- **不兼容：** 不再支持 Cubase 16.0.5：请把 Cubase 更新到 16.0.10，若继续使用 Cubase 16.0.5，请保留 Cubays 1.0
+- 已关闭、不适用于当前 Cubase 版本或已卸载的 mod，从下次启动起不再出现在 Cubase 的快捷键页面里；它的快捷键设置会保留，mod 重新开启后恢复（包括在 Cubase 运行时关闭、之后重启多次才重新开启的 mod）；若期间该键被分给了别的命令而无法恢复，会弹出提示告诉你
+- 卸载保留了快捷键设置的 mod 时，会像询问它的设置那样问你要不要一并删除（默认保留；只有在 mod 的文件真正删除时才会删）
+- “仅通知”的更新提示显示 30 秒（原为 5 秒）
+
+### 新增
+- 支持 Cubase 16.0.10（16.0.10.208），这是本版本唯一运行的 Cubase 版本；在其他任何版本上 Cubays 保持未启用
+- Cubase 不是支持的版本、Cubays 因此未启用时，每次启动 Cubase 在右下角弹出一次提示，写明支持的版本和正在运行的版本，点右上角的叉才会关闭
+- “设置 > Mods”和 Mods 标签中，每个显示设置的 mod 以及 Cubays 一节新增“恢复默认值”：先询问（默认按钮是“取消”），再把那里显示的设置改回默认值；正在运行的 mod 会立即跟上，处于默认值的设置之后也会跟着默认值的变化；mod 自己记住的内容（窗口大小、分隔条位置）、快捷键和项目数据不受影响；所有设置都是默认值时，按钮会换成一行说明
+- 新增实验性核心服务 `cubays.exp.plugins`（`cubays/service_plugins.h`）与 `cubays.exp.mixer_history`（`cubays/service_mixer_history.h`）：Mod 可以枚举插件、读写其 VST3 状态并接入 MixConsole History，而不必直接接触 Cubase 内部；这两个服务只在符号表已验证的 Cubase 版本上提供
+- 新增实验性核心服务 `cubays.exp.color`、`cubays.exp.color_popup` 与 `cubays.exp.skin`（`cubays/service_color.h`、`cubays/service_color_popup.h`、`cubays/service_skin.h`），供 Mod 使用：工程调色板、轨道颜色、带实时预览的 Cubase 颜色弹窗、原生取色器以及皮肤值 / 窗口辅助功能，Mod 不必再自己接触 Cubase 内部（内部改动，用户不会看到任何变化）
+
+### 修复
+- 杀毒软件或搜索索引短暂打开 mod 的新文件时，安装、更新或卸载 mod 不再偶尔失败
 
 ## 1.0.0 - 2026-12-18
 

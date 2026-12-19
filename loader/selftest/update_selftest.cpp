@@ -581,6 +581,9 @@ int main()
         n = checkNotice(s, false);
         CHECK(n.failure && n.lines.size() == 1 && n.lines[0] == "GitHub's request limit is reached. Try again after 14:05.");
         CHECK(checkNotice(s, true).lines[0].find("14:05") != std::string::npos);
+        // How long it stays up: 30 s under Notify only, the 5 s default otherwise (Install with nothing staged)
+        CHECK(checkNoticeMs(Mode::Notify) == 30000 && checkNoticeMs(kDefaultMode) == 30000);
+        CHECK(checkNoticeMs(Mode::Install) == 5000 && checkNoticeMs(Mode::Off) == 5000);
     }
 
     // --- the core's setup was started: "started", never "updated" (the user may cancel it at "close Cubase") ---------------

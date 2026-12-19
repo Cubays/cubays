@@ -2,11 +2,11 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | 繁體中文 | [日本語](README.ja.md)
 
-> 譯自英文版 f78506b，以英文版為準。
+> 譯自英文版 6164852，以英文版為準。
 
 Steinberg Cubase 16 的 mod 載入器。一個小元件常駐在 Cubase 的處理程序內；mod 是你放進去的資料夾或 `.zip` 檔案，Cubase 啟動時會載入它們。mod 可以在下部區域、右側區域和左側區域加入分頁，在檢查器加入區段，還能加入快速鍵、設定頁面等等，全部以 Cubase 自己的顏色和圖示繪製。
 
-**Cubays 1.0.0**，mod API 版本 4。已在 Cubase Pro 16.0.5.174 上測試。
+**Cubays 1.2.0**，mod API 版本 4。它只在一個 Cubase 版本上執行，即 Cubase Pro 16.0.10.208；在其他任何版本上 Cubays 會維持未啟用，並跳出一個小提示，寫明支援的版本和正在執行的版本。已在 16.0.10.208 上檢查：符號解析、設定 > Mods、編輯歷程、儲存專案、Quick Controls，以及 Insert Rack、Terminal、VST History 和 Custom 這幾個 mod。Cubays 1.2.0 整體已在 Cubase Pro 16.0.10.208 上手動測試。
 
 > 與 Steinberg 無關聯。需要一份正版授權的 Cubase；Cubays 絕不碰觸 Cubase 的授權機制。破解、繞過或竄改 Cubase 授權機制的分支或 mod，在此一概不接受。
 > Cubase 和 Steinberg 是 Steinberg Media Technologies GmbH 的商標。
@@ -18,7 +18,7 @@ Steinberg Cubase 16 的 mod 載入器。一個小元件常駐在 Cubase 的處�
 
 ## 安裝
 
-1. 從 [Releases](https://github.com/Cubays/cubays/releases) 頁面下載 `Cubays-Setup-1.0.0.exe`。
+1. 從 [Releases](https://github.com/Cubays/cubays/releases) 頁面下載 `Cubays-Setup-1.2.0.exe`。
 2. 關閉 Cubase 後執行它。它需要系統管理員權限，因為元件會安裝到 `C:\Program Files\Common Files\Steinberg\Shared Components`。安裝精靈會顯示授權條款、尋找你的 Cubase 16 資料夾（並檢查版本），然後安裝；沒有其他選項。
 3. 啟動 Cubase。**設置 > Mods**（位於「快捷鍵」下方）是 Cubays 的主頁：在那裡安裝、切換和重新載入 mod。記錄檔是 `%APPDATA%\Cubays\cubays.log`。
 
@@ -58,7 +58,7 @@ Cubays 不會寫入其他登錄值、排程工作、捷徑或環境變數，也�
 - [Terminal](https://github.com/Cubays/cubays-terminal)
 - [VST History](https://github.com/Cubays/cubays-vst-history)
 
-若要自己撰寫 mod，請閱讀 [docs/MODS.md](docs/MODS.md)。最小的 mod 是一個匯出 `CubaysModMain` 的 DLL 加上一個 `mod.json`，依據 MIT 授權的標頭檔 `sdk/include/cubays/cubays.h` 撰寫。
+若要自己撰寫 mod，請閱讀 [docs/MODS.md](docs/MODS.md)。最小的 mod 是一個匯出 `CubaysModMain` 的 DLL 加上一個 `mod.json`，依據 MIT 授權的標頭檔 `sdk/include/cubays/cubays.h` 撰寫。提案、PR 與社群 mod 的規則請見 [CONTRIBUTING.zh-TW.md](CONTRIBUTING.zh-TW.md)。
 
 ## 從原始碼建置
 
@@ -78,7 +78,7 @@ VST 3 介面標頭檔（Steinberg 的 [vst3_pluginterfaces](https://github.com/s
 powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1
 ```
 
-它會產生 `installer\out\Cubays-Setup-1.0.0.exe`。安裝程式的命令列參數請見 `installer\cubays.iss`。
+它會產生 `installer\out\Cubays-Setup-1.2.0.exe`。安裝程式的命令列參數請見 `installer\cubays.iss`。
 
 目錄配置：`loader\stub`（元件）、`loader\src`（核心：符號表、掛鉤、區域、畫布、mod 主機）、`loader\ui`（設置 > Mods 頁面）、`sdk`（mod SDK 標頭檔）、`cmake\CubaysMod.cmake`（mod 共用的建置規則）、`third_party`（MinHook 和 miniz，各附授權條款）、`installer`、`scripts`。
 
@@ -90,4 +90,4 @@ Cubays 是一個非營利的開放原始碼專案。
 - mod SDK（`sdk/`，即標頭檔 `cubays.h`）：**MIT**，見 [sdk/LICENSE](sdk/LICENSE)。
 - `third_party/` 中的 MinHook 和 miniz，以及建置時下載的 VST 3 介面標頭檔，保留各自的授權，列於 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)，並隨二進位檔一起安裝。
 
-變更記錄：[CHANGELOG.md](CHANGELOG.md)（[简体中文](CHANGELOG.zh-CN.md)）。路線圖：[ROADMAP.md](ROADMAP.md)（[简体中文](ROADMAP.zh-CN.md)）。
+變更記錄：[CHANGELOG.zh-TW.md](CHANGELOG.zh-TW.md)。路線圖：[ROADMAP.zh-TW.md](ROADMAP.zh-TW.md)。

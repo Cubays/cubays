@@ -16,6 +16,7 @@
 #include "guard_logic.h"
 #include "hooks.h"
 #include "i18n.h"
+#include "inactive_logic.h"
 #include "keycmd.h"
 #include "log.h"
 #include "manager.h"
@@ -1498,6 +1499,11 @@ void lateStart()
         // mods), so an unverified build can only lose Cubays, never misbehave.
         CU_LOGE("Cubays inactive - %s", cb::missing().c_str());
         CU_LOGE("To enable it for this build: verify it (tools\\re\\verify_syms.py) and add maps\\<version>.json with \"build\"");
+        // A Cubase build other than the supported one: the user is told (a popup, nothing of Cubase's is touched). The other reasons
+        // (a symbol unresolved or a layout check failed on the supported build) stay in the log.
+        const std::string running = hooks::host().version, supported = sym::supportedBuild();
+        if (!sym::trusted() && inactive::applies(running, supported))
+            callCore("lateStart inactive notice", [&] { notice::startInactive(running, supported); });
         return;
     }
     // Each step is its own guarded frame: a core fault in one is logged (the Mods page says degraded) and the steps
@@ -1655,7 +1661,7 @@ void runtimeStart(Steinberg::FUnknown*)
     sweepUninstalls();                       // mods uninstalled while they ran: their folders go before anything finds them
     manager::applyStagedInstalls();          // updates staged while the old DLL was loaded
     discoverMods(hooks::host().version);
-    keycmd::start();                         // every installed mod's key commands, before Cubase loads Key Commands.xml
+    keycmd::start();                         // the key commands of the mods that are on and made for this build, before Cubase loads Key Commands.xml
     postToUi([] { lateStart(); });           // each step guarded on its own (lateStart)
 }
 

@@ -188,7 +188,7 @@ void onChecked(const update::Outcome& o, bool automatic)
     // downloaded first and the notice says what was staged (startAutoInstall).
     if (automatic && !(coreprefs::updateMode() == update::Mode::Install && startAutoInstall(o))) {
         update::NoticeText n = update::checkNotice(s, zh());
-        notice::flash(n.title, n.lines, n.failure);
+        notice::flash(n.title, n.lines, n.failure, update::checkNoticeMs(coreprefs::updateMode()));
     }
     refreshPage();
 }

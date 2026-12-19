@@ -105,17 +105,9 @@ uint32_t readModsTabZone(const std::wstring& p)
 
 namespace {
 
-// Sets one key of the file and swaps it in (the other keys, known or not, are written back as they were).
-bool writeValue(const std::wstring& p, const char* key, json::Value val)
+// Writes the object next to the file and swaps it in.
+bool writeObject(const std::wstring& p, const json::Value& v)
 {
-    json::Value v;
-    Read r = readFile(p, v);
-    if (r == Read::Unreadable) {                 // never write over a file that may hold more than we can see
-        CU_LOGW("cubays.json: exists but could not be read - the change is not saved");
-        return false;
-    }
-    if (r == Read::Corrupt) setAside(p);
-    v.o[key] = std::move(val);
     std::ostringstream o;
     write(o, v, "");
     o << "\n";
@@ -133,6 +125,20 @@ bool writeValue(const std::wstring& p, const char* key, json::Value val)
     CU_LOGW("cubays.json: replace failed (%lu), previous file kept", err);
     DeleteFileW(tmp.c_str());
     return false;
+}
+
+// Sets one key of the file and swaps it in (the other keys, known or not, are written back as they were).
+bool writeValue(const std::wstring& p, const char* key, json::Value val)
+{
+    json::Value v;
+    Read r = readFile(p, v);
+    if (r == Read::Unreadable) {                 // never write over a file that may hold more than we can see
+        CU_LOGW("cubays.json: exists but could not be read - the change is not saved");
+        return false;
+    }
+    if (r == Read::Corrupt) setAside(p);
+    v.o[key] = std::move(val);
+    return writeObject(p, v);
 }
 
 } // namespace
@@ -234,6 +240,29 @@ bool writeModAutoUpdate(const std::wstring& p, const std::string& modId, bool on
     return writeValue(p, kAutoUpdateOff, std::move(list));
 }
 
+Reset resetSettings(const std::wstring& p)
+{
+    json::Value v;
+    Read r = readFile(p, v);
+    if (r == Read::Unreadable) {                 // never write over a file that may hold more than we can see
+        CU_LOGW("cubays.json: exists but could not be read - the settings are not restored");
+        return Reset::Failed;
+    }
+    if (r == Read::Corrupt) { setAside(p); return Reset::Nothing; }     // not an object: the defaults apply already
+    if (r == Read::Missing) return Reset::Nothing;
+    bool any = false;
+    for (const char* key : { kModsTab, kUpdateMode, kUpdateTarget, kUpdateFrequency, kMirrors, kLegacyAutoUpdate })
+        any |= v.o.erase(key) > 0;
+    if (!any) return Reset::Nothing;
+    return writeObject(p, v) ? Reset::Done : Reset::Failed;
+}
+
+bool settingsAtDefault(const std::wstring& p)
+{
+    return readModsTabZone(p) != 0 && readUpdateMode(p) == update::kDefaultMode && readUpdateTarget(p) == update::kDefaultAutoTarget &&
+           readUpdateFrequency(p) == update::kDefaultFrequency && readDownloadMirrors(p).empty();
+}
+
 uint32_t modsTabZone() { return readModsTabZone(path()); }
 
 bool setModsTabZone(uint32_t zone)
@@ -269,6 +298,15 @@ bool setUpdateFrequency(update::Frequency f)
     if (ok) CU_LOGI("cubays.json: update frequency -> %s", update::frequencyName(f));
     return ok;
 }
+
+Reset restoreDefaults()
+{
+    Reset r = resetSettings(path());
+    if (r == Reset::Done) CU_LOGI("cubays.json: settings restored to their defaults");
+    return r;
+}
+
+bool atDefaults() { return settingsAtDefault(path()); }
 
 bool modAutoUpdate(const std::string& modId) { return readModAutoUpdate(path(), modId); }
 

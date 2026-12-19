@@ -158,4 +158,12 @@ void setInt(CuController c, int tag, int v)
     if (it != c->values.end()) cb::valueSetInt(it->second, v);
 }
 
+// --- Step 2 skin service helper (custom-step2) ---
+void* liveValue(CuController c, int tag)
+{
+    if (!c || !g_all.count(c) || !c->alive) return nullptr;
+    auto it = c->values.find(tag);
+    return it != c->values.end() ? it->second : nullptr;
+}
+
 } // namespace cucu::ctrl

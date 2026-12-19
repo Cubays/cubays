@@ -7,6 +7,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 #include "cubase.h"
@@ -16,6 +17,7 @@
 #include "keycmd_logic.h"
 #include "log.h"
 #include "mods.h"
+#include "notice.h"
 #include "runtime.h"
 #include "symbols.h"
 #include "textinput.h"
@@ -55,9 +57,12 @@ int g_ticker = 0, g_tick = 0, g_retryTicks = 0;
 bool g_restored = false;
 bool g_captureOk = true;                 // false: the file load could not be confirmed, the shadow is left alone
 bool g_lateStartSeen = false;
+std::vector<std::tuple<std::string, uint32_t, std::string>> g_pendingConflicts;   // dropStealingOrphans -> told after the guarded call
 std::set<std::string> g_listed;          // Cubays commands Key Commands.xml listed at start (read before Cubase loads it)
 bool g_listedOk = false;
 Shadow g_shadow;
+Marks g_marks;                           // keycommands.json: held / forgotten commands, owner of each entry (keycmd_logic.h)
+bool g_shadowLoaded = false;             // loadShadow ran (start does; an uninstall in a session without key commands loads it lazily)
 bool g_shadowBlocked = false;            // keycommands.json is there but could not be read: never written this session
 HHOOK g_msgHook = nullptr;
 KeyState g_keys;                         // what the UI thread removed from its queue (message hook)
@@ -106,26 +111,64 @@ std::string keyOwner(uint32_t key)
     return k ? fstr(k, L.keyCat) + "/" + fstr(k, L.keyName) : std::string();
 }
 
+// "<Mod name> - <label>" of a registered command in the UI language, for the notice.
+std::string displayFor(const std::string& name)
+{
+    auto it = g_cmds.find(name);
+    if (it == g_cmds.end()) return name;
+    const ModInfo* m = findMod(it->second.modId);
+    if (!m) return name;
+    const bool z = i18n::ready() ? !strcmp(i18n::uiLanguage(), "zh") : g_zh;
+    for (auto& c : m->commands)
+        if (c.id == it->second.cmdId) return displayText(m->nameFor(z ? "zh" : "en"), c.labelEn, c.labelZh, z);
+    return name;
+}
+
+// A kept binding that is not put back because its key now belongs to another command: logged, and the user is told (the
+// notice stays until its cross).
+void reportConflict(const std::string& name, uint32_t key, const std::string& who)
+{
+    CU_LOGI("key commands: %s - kept key %08X not restored, it belongs to %s", name.c_str(), key, who.c_str());
+    const bool z = i18n::ready() ? !strcmp(i18n::uiLanguage(), "zh") : g_zh;
+    ConflictText t = conflictText(displayFor(name), keyText(key), z);
+    char k[16];
+    snprintf(k, sizeof k, "%08X", key);
+    notice::attention("keycmd:" + name + ":" + k, t.title, t.lines);
+}
+
 // Rule 6 of the review: a late register re-attaches our orphan (a file binding parked because the command did not
 // exist at load) and Cubase then takes its key away from whatever command holds it now. Drop those orphans first.
 void dropStealingOrphans(const std::string& name)
 {
+    // Forgotten (uninstalled, key commands deleted): no binding of it comes back, whoever holds the key. Held (switched off while it
+    // ran): what the file parked for it is what a session without the mod saved, not what was kept; restoreFor puts the kept key
+    // back (and tells the user when it is taken). Both drop the parked binding without a notice of their own.
+    const bool forgotten = g_marks.forgotten.count(name) > 0 || g_marks.held.count(name) > 0;
     void* list = (char*)g_mgr + L.orphans;
     std::vector<void*> drop;
+    std::vector<std::pair<uint32_t, std::string>> conflicts;
     void* it = cb::vcall<void*>(list, L.listIterator);
     if (!it) return;
     while (void* k = cb::vcall<void*>(it, L.iterNext)) {
         if (fstr(k, L.keyCat) != kCategory || fstr(k, L.keyName) != name) continue;
         uint32_t key = cb::at<uint32_t>(k, L.keyKey);
         std::string who = keyOwner(key);
-        if (who.empty()) continue;
-        CU_LOGI("key commands: %s - parked binding %08X dropped, the key belongs to %s", name.c_str(), key, who.c_str());
+        if (who.empty() && !forgotten) continue;
+        if (who.empty()) CU_LOGI("key commands: %s - parked binding %08X dropped (%s)", name.c_str(), key,
+                                 g_marks.forgotten.count(name) ? "the mod was uninstalled" : "the kept key is put back instead");
+        else {
+            CU_LOGI("key commands: %s - parked binding %08X dropped, the key belongs to %s", name.c_str(), key, who.c_str());
+            if (!forgotten) conflicts.emplace_back(key, who);
+        }
         drop.push_back(k);
     }
     cb::vcall<void>(it, 0, 1);                       // iterator's deleting destructor
     // The orphan list owns its items (mode 1, set in the manager ctor 0x3679b50): remove releases the GKeyCommand.
     for (void* k : drop) cb::vcall<char>(list, L.listRemove, k);
+    for (auto& c : conflicts) g_pendingConflicts.emplace_back(name, c.first, c.second);
 }
+
+bool saveShadow();
 
 // ICommandManager::register(cat, name, desc16, key*, group) -> GCommand* (0 while registration is frozen).
 bool registerOne(const std::string& name, Entry& e)
@@ -137,8 +180,11 @@ bool registerOne(const std::string& name, Entry& e)
         std::wstring w = widen(e.display);
         r = cb::vcall<void*>(icm(), L.vsRegister, kCategory, name.c_str(), w.c_str(), &key, (const char*)nullptr);
     });
+    for (auto& [n, key, who] : g_pendingConflicts) reportConflict(n, key, who);
+    g_pendingConflicts.clear();
     if (!ok) { CU_LOGE("key commands: register %s faulted", name.c_str()); return false; }
     e.registered = r != nullptr;
+    if (e.registered && g_late && g_marks.forgotten.erase(name)) saveShadow();   // the parked old key was dropped above
     return e.registered;
 }
 
@@ -165,47 +211,86 @@ bool readAll(const std::wstring& p, std::string& out)
     return true;
 }
 
+
+// keycommands.json is the only copy of a switched-off mod's bindings, so it is kept carefully: every save is flushed to the disk
+// before it replaces the file, and the file it replaces stays as keycommands.json.bak (the last good copy). A file that does not
+// parse is set aside as .bad and the copy is used.
 void loadShadow()
 {
-    std::string txt;
-    if (!readAll(shadowPath(), txt)) {
-        if (GetFileAttributesW(shadowPath().c_str()) == INVALID_FILE_ATTRIBUTES) return;   // none yet
+    g_shadowLoaded = true;
+    std::string txt, bak;
+    const std::wstring p = shadowPath();
+    const bool haveMain = readAll(p, txt);
+    if (!haveMain) {
+        if (GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) return;   // none yet
         g_shadowBlocked = true;                          // as readListed: present but unreadable -> leave it alone
         CU_LOGW("key commands: keycommands.json unreadable - no shadow restore, not written this session");
         return;
     }
-    if (shadowFromJson(txt, g_shadow)) return;
-    g_shadow.clear();
-    std::wstring bak = shadowPath() + L".bak";              // kept for a look by hand; the next capture starts afresh
-    bool kept = MoveFileExW(shadowPath().c_str(), bak.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
-    CU_LOGW("key commands: keycommands.json unreadable - %s, starting a new one", kept ? "kept as keycommands.json.bak" : "not moved");
+    const bool haveBak = readAll(p + L".bak", bak);
+    int how = 2;
+    chooseShadow(&txt, haveBak ? &bak : nullptr, g_shadow, g_marks, &how);
+    if (how == 0) return;
+    std::wstring bad = p + L".bad";                       // kept for a look by hand
+    bool kept = MoveFileExW(p.c_str(), bad.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+    if (how == 1) CU_LOGW("key commands: keycommands.json unreadable - %s, the last good copy (keycommands.json.bak) is used",
+                          kept ? "kept as keycommands.json.bad" : "not moved");
+    else CU_LOGW("key commands: keycommands.json unreadable - %s, starting a new one", kept ? "kept as keycommands.json.bad" : "not moved");
+}
+
+// Writes `text` to `path` and flushes it to the disk before returning.
+bool writeDurable(const std::wstring& path, const std::string& text)
+{
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD n = 0;
+    bool ok = WriteFile(h, text.data(), (DWORD)text.size(), &n, nullptr) && n == text.size() && FlushFileBuffers(h);
+    CloseHandle(h);
+    return ok;
 }
 
 bool saveShadow()
 {
     if (g_shadowBlocked) return false;
     std::wstring p = shadowPath(), tmp = p + L".tmp";
-    bool ok;
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        f << shadowToJson(g_shadow);
-        f.close();
-        ok = !f.fail();
-    }
-    if (!ok) { DeleteFileW(tmp.c_str()); CU_LOGW("key commands: cannot write keycommands.json"); return false; }
-    if (!MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+    if (!writeDurable(tmp, shadowToJson(g_shadow, &g_marks))) { DeleteFileW(tmp.c_str()); CU_LOGW("key commands: cannot write keycommands.json"); return false; }
+    if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) CopyFileW(p.c_str(), (p + L".bak").c_str(), FALSE);   // the last good copy
+    if (!MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         CU_LOGW("key commands: keycommands.json not replaced (%lu)", GetLastError());
         return false;
     }
     return true;
 }
 
+// Registered commands whose mod is on and made for this build and that are not held: the only ones whose live bindings go into
+// the shadow. A mod switched off or crashed meanwhile keeps its command in the dialog until the restart (Cubase cannot
+// unregister), but what the dialog then shows no longer changes what is kept for it; a held command waits for its restore.
+std::set<std::string> capturableNames()
+{
+    std::map<std::string, std::string> modOf;
+    std::set<std::string> wanted;
+    for (auto& [n, e] : g_cmds) {
+        if (!e.registered) continue;
+        modOf[n] = e.modId;
+        const ModInfo* m = findMod(e.modId);
+        if (m && commandsWanted(m->enabled, m->compatible, m->apiTooNew)) wanted.insert(e.modId);
+    }
+    std::set<std::string> waiting = g_marks.held;    // held: waits for its restore; forgotten: Cubase may still hold a key for it
+    waiting.insert(g_marks.forgotten.begin(), g_marks.forgotten.end());
+    return capturable(modOf, wanted, &waiting);
+}
+
 void capture()
 {
     std::map<std::string, std::vector<uint32_t>> live;
     if (!guarded([&] { live = liveBindings(); })) { CU_LOGE("key commands: reading bindings faulted"); return; }
-    if (!mergeLive(g_shadow, registeredNames(), live, !g_listedOk)) return;   // file unreadable: never clear a binding
-    if (!saveShadow()) return;
+    const std::set<std::string> cap = capturableNames();
+    bool changed = mergeLive(g_shadow, cap, live, !g_listedOk);   // file unreadable: never clear a binding
+    for (auto& n : cap) {                                         // whose entry it is (an uninstall deletes by it)
+        auto it = g_cmds.find(n);
+        if (it != g_cmds.end() && g_shadow.count(n) && g_marks.owner[n] != it->second.modId) { g_marks.owner[n] = it->second.modId; changed = true; }
+    }
+    if (!changed || !saveShadow()) return;
     std::string s;
     for (auto& [n, ks] : live) for (uint32_t k : ks) { char b[16]; snprintf(b, sizeof b, "=%08X ", k); s += n + b; }
     CU_LOGI("key commands: shadow copy updated (%s)", s.empty() ? "no bindings" : s.c_str());
@@ -400,6 +485,18 @@ bool verifyManager()
     return true;
 }
 
+void forgetNames(const std::string& id, const std::set<std::string>& names)
+{
+    if (names.empty()) return;
+    bool changed = forgetCommands(g_shadow, names);
+    for (auto& n : names) {
+        changed |= g_marks.held.erase(n) > 0;
+        changed |= g_marks.owner.erase(n) > 0;
+        changed |= g_marks.forgotten.insert(n).second;
+    }
+    if (changed && saveShadow()) CU_LOGI("key commands: %s - its kept bindings deleted", id.c_str());
+}
+
 void tick();
 
 } // namespace
@@ -418,13 +515,20 @@ void start()
     CU_LOGI("key commands: dialog text in %s (%s)", g_zh ? "zh" : "en",
             final ? "Cubase language setting" : "setting not applied yet: Windows UI language");
     readListed();
-    loadShadow();
+    if (!g_shadowLoaded) loadShadow();      // (an uninstall's sweep before this may have loaded it already)
     if (!guarded([] { cb::vcall<void>(icm(), L.vsAddHandler, (void*)&g_handler); })) { CU_LOGE("key commands: addHandler faulted"); return; }
     g_active = true;
     bool known = false;
     bool applied = poolApplied(known);
     g_late = !known || applied;              // the file may already be loaded: take the late path (orphan check)
-    for (auto& m : mods()) if (!m.builtin) declare(m);
+    for (auto& m : mods()) {
+        if (m.builtin) continue;
+        if (!commandsWanted(m.enabled, m.compatible, m.apiTooNew) && !m.commands.empty())
+            CU_LOGI("key commands: %s is %s - its %zu command(s) are not registered", m.id.c_str(),
+                    !m.compatible ? "not made for this Cubase build" : m.apiTooNew ? "built for a newer Cubays host API" : "switched off",
+                    m.commands.size());
+        declare(m);
+    }
     int n = 0;
     for (auto& [name, e] : g_cmds) n += e.registered;
     int listedOurs = 0;
@@ -453,10 +557,12 @@ void stop()
 void declare(const ModInfo& m)
 {
     if (!g_active || m.builtin) return;
+    if (!commandsWanted(m.enabled, m.compatible, m.apiTooNew)) return;      // off or refused: nothing of it in the Key Commands dialog
     if (!m.commands.empty() && !validId(m.id)) {
         CU_LOGE("[%s] mod id is not [A-Za-z0-9._-]: its key commands are not registered", m.id.c_str());
         return;
     }
+    std::set<std::string> back;                           // registered all along (switched off and on again in one session)
     for (auto& c : m.commands) {
         std::string name = commandName(m.id, c.id);
         // "a.b" + "c" and "a" + "b.c" give the same name: the first mod to declare it keeps it.
@@ -468,13 +574,89 @@ void declare(const ModInfo& m)
         Entry& e = g_cmds[name];
         e.modId = m.id;
         e.cmdId = c.id;
-        if (e.registered) continue;
+        if (e.registered) {
+            if (g_marks.held.count(name)) back.insert(name);
+            if (g_marks.forgotten.erase(name)) saveShadow();    // registered all along: what it holds now is the user's again
+            continue;
+        }
         e.display = displayText(m.name, c.labelEn, c.labelZh, g_zh);
+        if (!g_late && g_marks.forgotten.count(name)) {
+            // Uninstalled with its key commands deleted: Cubase's file may still list a key for it, and a command registered before
+            // the file loads gets that key attached. Registered after the load instead (retryPending), the key is parked and dropped.
+            CU_LOGI("key commands: %s waits for the file load (its old binding is not brought back)", name.c_str());
+            continue;
+        }
         if (registerOne(name, e)) {
             CU_LOGI("key commands: %s/%s registered%s", kCategory, name.c_str(), g_late ? " (late)" : "");
             if (g_restored) restoreFor({ name });        // registered after the start's restore: same rule, now
         } else { CU_LOGW("key commands: %s not registered yet (registration frozen?) - retrying", name.c_str()); g_retryTicks = 0; }
     }
+    // Its commands never left the dialog: its kept bindings come back where the live ones lack them.
+    if (g_restored && !back.empty()) restoreFor(back);
+}
+
+void modSwitchedOff(const ModInfo& m)
+{
+    if (!g_active || m.builtin || m.commands.empty()) return;
+    // A last capture while the mod still counts as on: the kept bindings are what the dialog showed when it was switched off.
+    if (g_restored && g_captureOk) capture();
+    // Held, and the mark is written: the command stays in Cubase until the restart, and a session that goes on without the mod
+    // saves it to Key Commands.xml without a key or with another one, so any later session puts these keys back (restoreFor).
+    bool any = false;
+    for (auto& c : m.commands) {
+        const std::string name = commandName(m.id, c.id);
+        auto it = g_cmds.find(name);
+        if (it == g_cmds.end() || it->second.modId != m.id) continue;       // not this mod's (name clash) or never registered
+        any |= g_marks.held.insert(name).second;
+    }
+    if (any) saveShadow();
+}
+
+// The mod's files are gone and the user chose to delete what it kept (uninstall, "Delete"): its kept bindings go, and nothing
+// of another mod. `commandIds`: the commands its manifest declared (empty when the mod is not read, as at the start's sweep: the
+// recorded owners and the "<id>." prefix then name them). The shadow is loaded here when this session did not (key commands
+// inactive, or before key commands started). The names are marked forgotten: the key Cubase's own file may still list for them
+// is dropped, not re-attached, when the command is registered again (a reinstall).
+// False when keycommands.json is there but cannot be read (never written then): nothing was deleted, the caller keeps the request
+// pending and tries again at the next start.
+bool forgetMod(const std::string& modId, const std::vector<std::string>& commandIds)
+{
+    if (!g_shadowLoaded) loadShadow();
+    if (g_shadowBlocked) {
+        CU_LOGW("key commands: %s - its kept bindings could not be deleted, keycommands.json cannot be read; the request stays for the next start", modId.c_str());
+        return false;
+    }
+    std::map<std::string, std::string> ownerOf;
+    for (auto& [n, e] : g_cmds) ownerOf[n] = e.modId;
+    std::set<std::string> names = namesOfMod(modId, g_shadow, g_marks, ownerOf);
+    for (auto& id : commandIds) {
+        const std::string n = commandName(modId, id);
+        auto it = ownerOf.find(n);
+        if (it == ownerOf.end() || it->second.empty() || it->second == modId) names.insert(n);
+    }
+    forgetNames(modId, names);
+    return true;
+}
+
+bool forgetMod(const ModInfo& m)
+{
+    if (m.builtin) return true;
+    std::vector<std::string> ids;
+    for (auto& c : m.commands) ids.push_back(c.id);
+    return forgetMod(m.id, ids);
+}
+
+// Whether keycommands.json keeps a binding for this mod (the uninstall question asks about it with the settings).
+bool hasKept(const std::string& modId)
+{
+    if (!g_shadowLoaded) loadShadow();
+    std::map<std::string, std::string> ownerOf;
+    for (auto& [n, e] : g_cmds) ownerOf[n] = e.modId;
+    for (auto& n : namesOfMod(modId, g_shadow, g_marks, ownerOf)) {
+        auto it = g_shadow.find(n);
+        if (it != g_shadow.end() && !it->second.empty()) return true;
+    }
+    return false;
 }
 
 void ownerLoading(const std::string& modId) { g_unloading.erase(modId); }
@@ -569,6 +751,7 @@ void retryPending()
     bool any = false;
     for (auto& [name, e] : g_cmds) {
         if (e.registered || e.display.empty()) continue;
+        if (!g_restored && g_marks.forgotten.count(name)) continue;       // after the file load (declare)
         if (registerOne(name, e)) {
             CU_LOGI("key commands: %s/%s registered (late, retry)", kCategory, name.c_str());
             if (g_restored) restoreFor({ name });
@@ -580,13 +763,19 @@ void retryPending()
     }
 }
 
-// Puts back the shadow keys of `names` the file Cubase loaded at start does not list, each only while its key is free.
-// Run once the file is loaded (restore) and for every command registered after that (late register, retry), so a
-// command that comes later still gets its binding before the next capture would record "none".
+// Puts back the kept keys of `names` the file Cubase loaded at start does not list, each only while its key is free. A name that
+// is held (its mod was switched off while the command stayed registered: the file then lists it without a key, or with another one
+// than was kept) is put back whatever the file lists, and its mark is cleared once that is done. Run once the file is loaded
+// (restore) and for every command registered after that (late register, retry, a mod switched on again), so a command that
+// comes later still gets its binding before the next capture would record "none".
 void restoreFor(const std::set<std::string>& names)
 {
-    if (!g_listedOk) return;
-    for (auto& item : restorePlan(g_shadow, g_listed, names)) {
+    bool anyHeld = false;
+    for (auto& n : names) anyHeld |= g_marks.held.count(n) > 0;
+    if (!g_listedOk && !anyHeld) return;
+    std::set<std::string> retain, use;
+    for (auto& n : names) if (g_listedOk || g_marks.held.count(n)) use.insert(n);      // without the file's list only the held ones
+    for (auto& item : restorePlan(g_shadow, g_listedOk ? g_listed : std::set<std::string>{}, use, &g_marks.held)) {
         const std::string name = item.first;
         uint32_t key = item.second;
         bool done = false;
@@ -596,12 +785,18 @@ void restoreFor(const std::set<std::string>& names)
             if (!who.empty()) return;
             done = cb::vcall<char>(icm(), L.vsAddKey, kCategory, name.c_str(), &key) != 0;   // refuses a used key too
         });
-        if (!ok) CU_LOGE("key commands: restore %s faulted", name.c_str());
-        else if (who == std::string(kCategory) + "/" + name) continue;                          // already there
-        else if (!who.empty())
-            CU_LOGI("key commands: %s - shadow key %08X not restored, it belongs to %s", name.c_str(), key, who.c_str());
-        else CU_LOGI("key commands: %s - shadow key %08X %s", name.c_str(), key, done ? "restored" : "refused by Cubase");
+        if (!ok) { CU_LOGE("key commands: restore %s faulted", name.c_str()); retain.insert(name); }
+        else if (keyVerdict(who, name) == KeyVerdict::Ours) continue;                           // already there
+        else if (keyVerdict(who, name) == KeyVerdict::Other) reportConflict(name, key, who);
+        else {
+            CU_LOGI("key commands: %s - shadow key %08X %s", name.c_str(), key, done ? "restored" : "refused by Cubase");
+            if (!done) retain.insert(name);                // still to put back: stays held (and out of the capture)
+        }
     }
+    bool marksChanged = false;
+    for (auto& n : names)                                  // the restore ran: from here the live state is the user's again
+        if (!retain.count(n) && g_marks.held.erase(n)) { marksChanged = true; CU_LOGI("key commands: %s - held mark cleared", n.c_str()); }
+    if (marksChanged) saveShadow();
 }
 
 // Once Global Settings (which loads Key Commands.xml) ran: put back what a start without Cubays dropped, then keep the
@@ -616,8 +811,14 @@ void restore()
     CU_LOGI("key commands: after the file load: %s", s.empty() ? "no Cubays bindings" : s.c_str());
     if (g_zh != !strcmp(i18n::uiLanguage(), "zh") && i18n::ready())
         CU_LOGW("key commands: dialog text language differs from Cubase's (%s); right after the next start", i18n::uiLanguage());
-    if (!g_listedOk) CU_LOGI("key commands: shadow restore skipped (file state unknown)");
-    else restoreFor(registeredNames());
+    if (!g_listedOk) CU_LOGI("key commands: shadow restore skipped (file state unknown), held commands are still put back");
+    restoreFor(registeredNames());                 // (without the file's list only the held ones)
+    bool forgottenChanged = false;                 // a forgotten name the file no longer lists has nothing parked: its mark is done
+    for (auto it = g_marks.forgotten.begin(); it != g_marks.forgotten.end();) {
+        if (g_listedOk && !g_listed.count(*it)) { it = g_marks.forgotten.erase(it); forgottenChanged = true; }
+        else ++it;
+    }
+    if (forgottenChanged) saveShadow();
     if (g_captureOk) capture();
     else CU_LOGW("key commands: the file load could not be confirmed - shadow copy not updated this session");
 }

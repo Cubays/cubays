@@ -118,7 +118,8 @@ std::vector<Mod> listMods()
 
 enum class Kind { Command, ModEnabled, ModReload, ModZone, Search, Display, Shown, Open, Demo, Setting, ClearThis, ClearAll,
                   Uninstall, ModsTab, UpdateInstall, Changelog, ChangelogMore, Intro,
-                  UpdateMode, UpdateTarget, UpdateFrequency, Mirrors, VersionsLoad, VersionsHide, VersionInstall, ModAutoUpdate, Scroll };
+                  UpdateMode, UpdateTarget, UpdateFrequency, Mirrors, VersionsLoad, VersionsHide, VersionInstall, ModAutoUpdate, Scroll,
+                  RestoreMod, RestoreCubays };
 struct Slot { Kind kind; std::string id; std::string name; std::string version = {}; };   // version: VersionInstall
 
 // What a mod's declared setting needs when its control changes (Kind::Setting slots).
@@ -346,6 +347,119 @@ void scrollTo(Surface& S, int pos)
     flushViews();
 }
 
+// ---- Restore defaults (core 1.2.0) ----
+// One button under a mod's settings and one under Cubays' own, while something differs from its default; while everything is at its
+// default the button is not there and a dim line says so (an exposure per element, by value, so a change shows without a rebuild). The
+// button asks first (askRestore); `kind` is RestoreMod (id = the mod) or RestoreCubays.
+bool restoreAvailable()
+{
+    return CU_UI_API_HAS(api(), cubaysSettingsAtDefault) && api()->restoreModSettings && api()->restoreCubaysSettings &&
+           api()->cubaysSettingsAtDefault && CU_UI_API_HAS(api(), cubaseAsk) && api()->cubaseAsk;
+}
+
+// Whether a declared setting reads as something else than its default (what the page shows; text as the core reads it for the mod).
+bool settingDiffers(const std::string& modId, const CuModSetting& s)
+{
+    char buf[4096];
+    const std::string def = s.defaultValue ? s.defaultValue : "";
+    if (s.type == CU_SETTING_TEXT) {
+        if (api()->modSettingGet(modId.c_str(), s.key, buf, sizeof buf) < 0) buf[0] = 0;
+        return std::string(buf) != def;
+    }
+    SettingSlot ss;
+    ss.type = s.type;
+    ss.min = s.type == CU_SETTING_CHOICE ? 0 : s.min;
+    ss.max = s.type == CU_SETTING_CHOICE ? s.optionCount - 1 : s.max;
+    for (int k = 0; k < s.optionCount; ++k) ss.options.push_back(s.options[k].value);
+    int v = 0, dv = 0;
+    if (api()->modSettingGet(modId.c_str(), s.key, buf, sizeof buf) < 0 || !settingValueOf(ss, buf, v)) settingValueOf(ss, def, v);
+    settingValueOf(ss, def, dv);
+    return v != dv;
+}
+
+// A setting was changed on the other surface: this surface's control shows the value too (the page is not rebuilt for it).
+void followSetting(Surface& X, const std::string& modId, const std::string& key)
+{
+    for (int i = 0, n = api()->modSettingCount(modId.c_str()); i < n; ++i) {
+        CuModSetting s{};
+        if (!api()->modSettingAt(modId.c_str(), i, &s) || key != s.key) continue;
+        const std::string def = s.defaultValue ? s.defaultValue : "";
+        for (auto& [tag, ss] : X.settingSlots) {
+            if (ss.modId != modId || ss.key != key) continue;
+            char buf[4096];
+            if (s.type == CU_SETTING_TEXT) {
+                if (api()->modSettingGet(modId.c_str(), s.key, buf, sizeof buf) < 0) buf[0] = 0;
+                if (CU_UI_API_HAS(api(), valueSetText) && text(X, tag) != buf) {
+                    X.syncing = true;
+                    api()->valueSetText(X.ctrl, tag, buf);
+                    X.syncing = false;
+                }
+                continue;
+            }
+            int v = 0;
+            if (api()->modSettingGet(modId.c_str(), s.key, buf, sizeof buf) < 0 || !settingValueOf(ss, buf, v)) settingValueOf(ss, def, v);
+            if (s.type == CU_SETTING_BOOL) set(X, tag, v);
+            else setNumber(X, tag, v);
+        }
+        return;
+    }
+}
+
+// Whether any setting the page lists for the mod differs from its default.
+bool modDiffers(const std::string& id)
+{
+    int n = api()->modSettingCount(id.c_str());
+    for (int i = 0; i < n; ++i) {
+        CuModSetting s{};
+        if (!api()->modSettingAt(id.c_str(), i, &s)) continue;
+        if (s.type == CU_SETTING_TEXT && !CU_UI_API_HAS(api(), valueSetText)) continue;      // not listed
+        if (settingDiffers(id, s)) return true;
+    }
+    return false;
+}
+
+// The button or the dim line, by value (key: "cubays" or "mod.<id>"); a surface that has no such element yet is left alone.
+void showRestore(Surface& S, const std::string& key, bool differs)
+{
+    set(S, tagOf(S, "rd.on." + key), differs ? 1 : 0);
+    set(S, tagOf(S, "rd.off." + key), differs ? 0 : 1);
+}
+
+// A setting changed (on either surface, or by the mod itself): both surfaces show the button or the line for its state at once, the
+// page staying as it is. The Cubays section is the same for a change of its own settings (the loader applies those on its own queue,
+// and its page sync follows: sync() brings this up to date too).
+void updateRestoreMod(const std::string& id)
+{
+    if (!restoreAvailable()) return;
+    const bool differs = modDiffers(id);
+    for (Surface& X : g_surfaces)
+        if (X.ctrl) showRestore(X, "mod." + id, differs);
+}
+
+void updateRestoreCubays()
+{
+    if (!restoreAvailable()) return;
+    const bool differs = api()->cubaysSettingsAtDefault() == 0;
+    for (Surface& X : g_surfaces)
+        if (X.ctrl) showRestore(X, "cubays", differs);
+}
+
+void addRestore(Surface& S, skinui::Page& p, Kind kind, const std::string& id, bool differs)
+{
+    const std::string key = kind == Kind::RestoreCubays ? "cubays" : "mod." + id;
+    const std::string button = "rd." + key, show = "rd.on." + key, none = "rd.off." + key;
+    value(S, button, kind, id);
+    value(S, show, Kind::Shown, id);
+    value(S, none, Kind::Shown, id);
+    showRestore(S, key, differs);
+    p.gap();
+    p.beginShow(show).buttons({ { button, tr("恢复默认值…", "Restore Defaults…"), "",
+                                  kind == Kind::RestoreCubays
+                                      ? tr("把这一节的设置恢复为默认值（先询问）", "Put the settings of this section back to their defaults (asks first)")
+                                      : tr("把这个 Mod 的上述设置恢复为默认值（先询问）", "Put the settings above back to this mod's defaults (asks first)") } }).endShow();
+    p.beginShow(none).hint(tr("所有设置都是默认值。", "All settings are at their defaults.")).endShow();
+}
+
 // A mod's settings inside its expanded row, in declaration order.
 void addModSettings(Surface& S, skinui::Page& p, const Mod& m)
 {
@@ -353,6 +467,8 @@ void addModSettings(Surface& S, skinui::Page& p, const Mod& m)
     int n = api()->modSettingCount(m.id.c_str());
     if (n <= 0) return;
     p.gap().heading(tr("设置", "Settings"));
+    int listed = 0;
+    bool differs = false;                     // a listed setting shows something else than its default
     for (int i = 0; i < n; ++i) {
         CuModSetting s{};
         if (!api()->modSettingAt(m.id.c_str(), i, &s)) continue;
@@ -395,6 +511,8 @@ void addModSettings(Surface& S, skinui::Page& p, const Mod& m)
         // Shown value: what the mod's file says, else the declared default.
         char buf[4096];
         int v = 0;
+        ++listed;
+        differs |= settingDiffers(m.id, s);
         if (s.type == CU_SETTING_TEXT) {
             // The core answers with what the mod reads: the stored text, else the default (missing, empty or bad).
             if (api()->modSettingGet(m.id.c_str(), s.key, buf, sizeof buf) < 0) buf[0] = 0;
@@ -420,6 +538,7 @@ void addModSettings(Surface& S, skinui::Page& p, const Mod& m)
             p.label(label).radioGroup(name, captions, hint);
         }
     }
+    if (listed > 0 && restoreAvailable()) addRestore(S, p, Kind::RestoreMod, m.id, differs);
 }
 
 void applySetting(Surface& S, int tag)
@@ -443,6 +562,9 @@ void applySetting(Surface& S, int tag)
     }
     api()->modSettingSet(ss.modId.c_str(), ss.key.c_str(), text.c_str());
     if (diagLog()) UI_LOGI("mods page: setting %s.%s changed", ss.modId.c_str(), ss.key.c_str());   // stored for the mod's next settingGet
+    for (Surface& X : g_surfaces)              // the pages were not rebuilt for this change: the other surface shows it, and the button follows
+        if (&X != &S && X.ctrl) followSetting(X, ss.modId, ss.key);
+    updateRestoreMod(ss.modId);
 }
 
 // ---- per-project data: the clear buttons (core 0.9.0) ----
@@ -526,6 +648,45 @@ void askClear(Surface& S, const std::string& id, bool all)
     showProjectData(S, id);
 }
 
+// ---- Restore defaults: the question and the call (core 1.2.0) ----
+// Cubase's own question first, Cancel as its first button (Enter cancels); only a click on "Restore Defaults" (the second button)
+// restores: Esc and the title bar's X close the box without a button (0). It names the mod, and says what stays. Runs after the push's
+// callback (the box is modal). The core takes the declared settings out of the mod's file, tells the mod as for a change on the page,
+// and syncs the pages; they are brought up to date here as well, so that they show the defaults when this returns.
+void restoreFailed(const std::string& name)
+{
+    std::string text = tr("“", "\"") + name + tr("”的设置没能恢复：设置文件无法读取或写入，其中的值保持原样。",
+                                                 "\" settings could not be restored: the settings file cannot be read or written, so its values stay as they were.");
+    UI_LOGW("mods page: restore defaults of %s did not complete", name.c_str());
+    if (api()->cubaseAsk(text.c_str(), tr("确定", "OK"), tr("打开日志", "Open Log")) == 2) api()->openLog();
+}
+
+void askRestore(bool cubays, const std::string& id)
+{
+    if (!restoreAvailable()) return;
+    const std::string name = cubays ? "Cubays" : modName(id);
+    if (cubays && api()->cubaysSettingsAtDefault() != 0) {          // the page shows the button only otherwise: the state changed since
+        UI_LOGI("mods page: restore defaults of Cubays not asked - everything is at its default");
+        return;
+    }
+    std::string q = cubays
+        ? tr("要把 Cubays 的设置恢复为默认值吗？Mods 标签、自动更新、自动安装的范围、检查频率和下载镜像会改回默认值。各个 Mod 自己的自动更新开关、Mod 的设置和快捷键不受影响。此操作无法撤销。",
+             "Restore the Cubays settings to their defaults? The Mods tab, automatic updates, which updates to install, how often to check and the download mirrors go back to their defaults. Each mod's own Auto update switch, the mods' settings and key commands stay. This cannot be undone.")
+        : tr("要把“", "Restore the settings of \"") + name +
+          tr("”的设置恢复为默认值吗？只有这里列出的设置会改变；它自己记住的内容（窗口大小、分隔条位置等）、快捷键和项目数据不受影响。此操作无法撤销。",
+             "\" to their defaults? Only the settings listed here change; what it remembers on its own (window sizes, positions), its key commands and its project data stay. This cannot be undone.");
+    int a = api()->cubaseAsk(q.c_str(), tr("取消", "Cancel"), tr("恢复默认值", "Restore Defaults"));
+    UI_LOGI("mods page: restore defaults of %s - %s", cubays ? "Cubays" : id.c_str(),
+            a == 2 ? "confirmed (Restore Defaults)" : a == 1 ? "cancelled (Cancel)" : a == 0 ? "cancelled (box closed without a button)"
+                                                                                          : "no question box on this build, nothing done");
+    if (a != 2) return;
+    int r = cubays ? api()->restoreCubaysSettings() : api()->restoreModSettings(id.c_str());
+    UI_LOGI("mods page: restore defaults of %s -> %d", cubays ? "Cubays" : id.c_str(), r);
+    if (r < 0) restoreFailed(name);
+    for (Surface& X : g_surfaces)
+        if (X.ctrl) refresh(X, "settings restored to their defaults");
+}
+
 void addProjectData(Surface& S, skinui::Page& p, const Mod& m)
 {
     if (!hasProjectData()) return;
@@ -555,7 +716,7 @@ bool canUninstall()
 }
 
 // The questions, in Cubase's own box, each with the safe answer first (Enter keeps everything): uninstall at all, then
-// the project data (only when there is some), then the mod's own settings file (only when it is there). Esc or the X on
+// the project data (only when there is some), then the mod's own settings file (only when it is there), then its kept key commands (only when it has some). Esc or the X on
 // any of them stops the uninstall with nothing changed. Then the core uninstalls, as its own task (this runs inside a mod
 // call, where a mod cannot be unloaded): the data goes there, once the uninstall cannot be refused, before the unload (so
 // the mod still hears CU_EVENT_PROJECT_DATA_CLEARED), and the core shows a failure or a folder in use itself. Runs after
@@ -589,8 +750,9 @@ void askUninstall(const std::string& id)
         if (a != 1 && a != 2) { UI_LOGI("mods page: uninstall of %s cancelled at the data question", id.c_str()); return; }
         deleteData = a == 2;
     }
-    bool deleteSettings = false;
-    if (api()->modSettingsStored(id.c_str())) {
+    bool deleteSettings = false, deleteKeys = false;
+    const int stored = api()->modSettingsStored(id.c_str());        // bit 1 settings file, bit 2 kept key command bindings
+    if (stored & 1) {
         std::string t = tr("也要删除“", "Delete the settings of \"") + name +
                         tr("”的设置吗？保留的话，以后再安装它时会沿用这些设置。",
                            "\" too? Kept, they are used again if you install it later.");
@@ -598,9 +760,18 @@ void askUninstall(const std::string& id)
         if (a != 1 && a != 2) { UI_LOGI("mods page: uninstall of %s cancelled at the settings question", id.c_str()); return; }
         deleteSettings = a == 2;
     }
-    int r = api()->uninstallMod(id.c_str(), (deleteSettings ? CU_UNINSTALL_DELETE_SETTINGS : 0) | (deleteData ? CU_UNINSTALL_CLEAR_DATA : 0));
-    UI_LOGI("mods page: uninstall %s -> %d (queued; data %s, settings %s)", id.c_str(), r, deleteData ? "to be deleted" : "kept",
-            deleteSettings ? "to be deleted" : "kept");
+    if (stored & 2) {
+        std::string t = tr("也要删除“", "Delete the key commands of \"") + name +
+                        tr("”的快捷键吗？保留的话，以后再安装它时会恢复这些快捷键。",
+                           "\" too? Kept, they are put back if you install it later.");
+        a = api()->cubaseAsk(t.c_str(), tr("保留快捷键", "Keep Key Commands"), tr("删除快捷键", "Delete Key Commands"));
+        if (a != 1 && a != 2) { UI_LOGI("mods page: uninstall of %s cancelled at the key commands question", id.c_str()); return; }
+        deleteKeys = a == 2;
+    }
+    int r = api()->uninstallMod(id.c_str(), (deleteSettings ? CU_UNINSTALL_DELETE_SETTINGS : 0) | (deleteData ? CU_UNINSTALL_CLEAR_DATA : 0) |
+                                                (deleteKeys ? CU_UNINSTALL_DELETE_KEYS : 0));
+    UI_LOGI("mods page: uninstall %s -> %d (queued; data %s, settings %s, key commands %s)", id.c_str(), r, deleteData ? "to be deleted" : "kept",
+            deleteSettings ? "to be deleted" : "kept", deleteKeys ? "to be deleted" : "kept");
 }
 
 void addUninstall(Surface& S, skinui::Page& p, const Mod& m)
@@ -833,6 +1004,12 @@ void addUpdateSettings(Surface& S, skinui::Page& p)
     }
 }
 
+// Under the Cubays settings above (Mods tab, automatic updates, install target, frequency, download mirrors).
+void addRestoreCubays(Surface& S, skinui::Page& p)
+{
+    if (restoreAvailable()) addRestore(S, p, Kind::RestoreCubays, "", api()->cubaysSettingsAtDefault() == 0);
+}
+
 // A mod's own "Auto update" switch (on unless the user turned it off, or downgraded the mod by hand): the install mode only updates a
 // mod whose switch is on, the others are only named in the notice. Only a mod with a repo has updates to switch.
 void addAutoUpdate(Surface& S, skinui::Page& p, const std::string& id)
@@ -1006,6 +1183,7 @@ void onValue(void* user, CuController, int tag)
     }
     if (s.kind == Kind::Mirrors) {                        // text: stored as typed (the core cuts it and reads the addresses out of it)
         if (updateSettingsAvailable()) api()->setDownloadMirrors(text(S, tag).c_str());
+        updateRestoreCubays();
         return;
     }
     if (s.kind == Kind::Scroll) return;                   // the page's scroll view moving its position value
@@ -1042,6 +1220,14 @@ void onValue(void* user, CuController, int tag)
         ui::post([&S, tag, s] {                          // outside this callback: the question box is modal
             set(S, tag, 0);
             askClear(S, s.id, s.kind == Kind::ClearAll);
+        });
+        break;
+    case Kind::RestoreMod:
+    case Kind::RestoreCubays:
+        if (!v) return;                                  // the release half of a push
+        ui::post([&S, tag, s] {                          // outside this callback: the question box is modal
+            set(S, tag, 0);
+            askRestore(s.kind == Kind::RestoreCubays, s.id);
         });
         break;
     case Kind::Uninstall:
@@ -1235,9 +1421,12 @@ skinui::Page build(Surface& S, const std::vector<Mod>& mods)
     if (updatesAvailable()) {
         openCubays();
         addUpdateSettings(S, p);
+        addRestoreCubays(S, p);
         addUpdate(S, p, "");
         addVersions(S, p, "");
         addChangelog(S, p, "");
+    } else if (cubaysOpen) {
+        addRestoreCubays(S, p);
     }
 
     // Overview + actions
@@ -1548,6 +1737,8 @@ bool refresh(Surface& S, const char* why)
 void sync(void* user)
 {
     refresh(*static_cast<Surface*>(user), "mod list changed");
+    updateRestoreCubays();                  // a change of Cubays' own settings, or of a mod's by the mod itself (the build above covers a rebuilt page)
+    for (auto& m : listMods()) updateRestoreMod(m.id);
 }
 
 } // namespace

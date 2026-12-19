@@ -136,10 +136,19 @@ bool removeTreeImpl(const std::wstring& dir)
     return ok;
 }
 
+// Refused because something has the file or folder open: a scanner that opened what was just written lets go within moments.
+bool fsBusyError(DWORD e) { return e == ERROR_ACCESS_DENIED || e == ERROR_SHARING_VIOLATION || e == ERROR_LOCK_VIOLATION; }
+
+// The delete is tried again within kFsBusyRetryMs (a scanner holding a file that was just written); what is gone stays gone.
 bool removeTreeSafe(const std::wstring& dir, const std::wstring& modsCanon)
 {
     if (!isAllowedDeleteTarget(dir, modsCanon)) return false;
-    return removeTreeImpl(dir);
+    const ULONGLONG start = GetTickCount64();
+    for (DWORD wait = 10;; wait = std::min<DWORD>(wait * 2, 100)) {
+        if (removeTreeImpl(dir)) return true;
+        if (GetTickCount64() - start >= kFsBusyRetryMs) return false;
+        Sleep(wait);
+    }
 }
 
 bool createDirsForParent(const std::wstring& rootPrefix, const std::wstring& dst)
@@ -324,6 +333,20 @@ std::string displayLabel(const InstallZipResult& res, bool zh)
 
 } // namespace
 
+bool moveDirRetrying(const std::wstring& from, const std::wstring& to)
+{
+    const ULONGLONG start = GetTickCount64();
+    for (DWORD wait = 10;; wait = std::min<DWORD>(wait * 2, 100)) {
+        if (MoveFileExW(from.c_str(), to.c_str(), 0)) return true;
+        DWORD e = GetLastError();
+        if (!fsBusyError(e) || GetTickCount64() - start >= kFsBusyRetryMs) {
+            SetLastError(e);
+            return false;
+        }
+        Sleep(wait);
+    }
+}
+
 bool swapStagedFolder(const std::wstring& modsRoot, const std::wstring& staged, const std::wstring& live,
                       std::string* error, bool* rollbackFailed, const MoveDirFn& moveFn)
 {
@@ -335,7 +358,7 @@ bool swapStagedFolder(const std::wstring& modsRoot, const std::wstring& staged, 
         return false;
     }
     auto doMove = [&](const std::wstring& from, const std::wstring& to) {
-        return moveFn ? moveFn(from, to) : (MoveFileExW(from.c_str(), to.c_str(), 0) != 0);
+        return moveFn ? moveFn(from, to) : moveDirRetrying(from, to);
     };
 
     std::wstring trash = modsCanon + L"\\.trash";
@@ -396,7 +419,7 @@ RemoveOutcome removeModFolder(const std::wstring& modsRoot, const std::string& i
     CreateDirectoryW(trash.c_str(), nullptr);
     std::wstring parked = trash + L"\\" + idW + L"-" + std::to_wstring(GetTickCount64()) + L"-" +
                           std::to_wstring(GetCurrentProcessId());
-    bool moved = moveFn ? moveFn(live, parked) : MoveFileExW(live.c_str(), parked.c_str(), 0) != 0;
+    bool moved = moveFn ? moveFn(live, parked) : moveDirRetrying(live, parked);
     if (!moved) {
         r.result = RemoveResult::InUse;
         r.error += "the mod folder could not be moved (a file in it is in use)";
@@ -800,7 +823,7 @@ InstallZipResult installZipTo(const std::wstring& zipPath, const std::wstring& m
         bool rollbackFailed = false;
         // Only a complete extraction takes the name applyStagedInstallsIn looks for.
         auto keepStaged = [&] {
-            if (MoveFileExW(work.c_str(), staged.c_str(), 0)) return true;
+            if (moveDirRetrying(work, staged)) return true;
             removeTreeSafe(work, modsCanon);
             err = "cannot finish the staging folder";
             return false;

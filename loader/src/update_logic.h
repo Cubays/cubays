@@ -211,6 +211,9 @@ struct NoticeText {
 // `kNoticeNames` names, then "and N more".
 constexpr size_t kNoticeNames = 4;
 NoticeText checkNotice(const CheckSummary& s, bool zh);
+// How long that notice stays up after the automatic check: 30 s under Notify only, where it is the whole answer; otherwise
+// (Install with nothing staged) the notice default of 5 s.
+inline unsigned checkNoticeMs(Mode mode) { return mode == Mode::Notify ? 30000u : 5000u; }
 // The notice after the core's setup was started: only that, nothing is installed yet (the user may still cancel it at the
 // "close Cubase" prompt); the update shows as installed after the restart, from the version check.
 NoticeText setupStartedNotice(bool zh);

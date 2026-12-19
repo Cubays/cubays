@@ -118,8 +118,19 @@ void unsubscribe(int token);
 void unsubscribeOwner(const std::string& owner);   // mod unload: its subscriptions, opt-ins and track watches
 void endAllEdits();                          // shutdown: close every open begin/endEdit
 void endEditsOf(const std::string& owner);   // mod unload: close that mod's gestures only
+
+// Shared VstCtrlInternalEffect::restartComponent detour (for cubays.exp.plugins):
+// restartHooked() is true iff model::start() installed the chained detour on this session;
+// setRestartPreListener installs/clears a pre-orig UI-thread callback (gated on g_running).
+bool restartHooked();
+void setRestartPreListener(void (*fn)(void* effect, int32_t flags));
 void announceInsertsChanged();               // the next refresh announces CU_EVENT_INSERTS_CHANGED (a view of an insert the core held is gone: mods may embed it again)
 void insertEnding(CuInsert i);               // the insert is leaving its slot: live calls on it do nothing until the next snapshot
 void broadcast(CuEvent ev);
+
+// --- Step 2 colour service helper (custom-step2) ---
+// Resolves a CuTrack handle to its live MTrackEvent* in the active project via a live cb::listedTracks walk
+// (works for activeTrack() before trackList() is called, and returns nullptr for deleted/stale tracks). UI thread.
+void* resolveTrackEvent(CuTrack t);
 
 } // namespace cucu::model

@@ -111,6 +111,8 @@ struct ListedTrack {
 };
 bool trackWalkAvailable();
 bool listedTracks(std::vector<ListedTrack>& out);
+const char* listedTracksWhy();      // the step the last listedTracks() stopped at when it returned false (static text)
+bool listedTracksNotBuilt();        // ... false because the project's track list is null: it is opening or closing, not a failed walk
 // Reads of a track event that the walk just listed. Never for one it no longer lists: a deleted track's event is kept
 // for undo, then freed.
 int  trackSelected(void* trackEvent);                  // 1 selected, 0 not, -1 unknown
@@ -394,5 +396,15 @@ bool  valueSetString(void* stringValue, const std::string& utf8);  // Binding::S
 std::string valueToString(void* value);                            // via IValue::toString (UTF-8)
 int   valueGetInt(void* value);
 bool  valueSetInt(void* value, int v);
+
+// ---- guarded helpers shared with cubays.exp.plugins / cubays.exp.mixer_history ----
+// Ungated runtime device id (IInstance at +Effect.instance, vslot Instance.vslot.id) for any PDeviceNode / VSTSynthChannel.
+bool  deviceInstanceId(void* device, uint64_t* out);
+// Vst::IComponent* of a VstCtrlInternalEffect (guarded with safeCopy on compHost and interface vtable).
+void* effectComponent(void* effect);
+// Guarded read of both Vst::IComponent* and Vst::IEditController* (checking host + interface vtable pointers via safeCopy).
+bool  safeEffectInterfaces(void* effect, void** compOut, void** ctrlOut);
+// SEH-guarded Steinberg::FString read with length cap; an empty readable FString returns true with out == L"".
+bool  safeReadFString(const void* fstr, std::wstring& out, uint32_t maxChars = 4096);
 
 } // namespace cucu::cb

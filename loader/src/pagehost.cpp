@@ -23,7 +23,7 @@ namespace {
 //   means Cubase let go and the host is only ours to release. A zone host never outlives its provider's
 //   registration (dropAll); the creator Cubase keeps for it listens to the view until zonetab.cpp detaches it.
 struct Layout {
-    int flags = 0x28, parent = 0x20, node = 0x30, nodeChildren = 0x198;               // UView / UINode (16.0.5)
+    int flags = 0x28, parent = 0x20, node = 0x30, nodeChildren = 0x198;               // UView / UINode (same on 16.0.5 and 16.0.10.208)
     int insertSlot = 70, removeSlot = 71, refCount = 0x08, nodeFrame = 0x200;
 };
 Layout g_l;

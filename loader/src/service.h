@@ -12,6 +12,7 @@ namespace cucu::service {
 const void* query(const CuHost* self, const char* name, uint32_t abiVersion);   // CuHost::service (api.cpp)
 
 // Lifecycle, called once from each site (every Ready service's callback runs under its own core guard):
+void modBeginUnload(const std::string& modId);                // mods.cpp unloadMod (before CubaysModExit) and disconnect
 void modDisconnect(const std::string& modId, bool faulted);   // mods.cpp disconnect / unloadMod, before FreeLibrary
 void beginShutdown();      // runtimeStop, first: no service starts from here on (query answers NULL)
 void beforeStopMods();     // runtimeStop, before stopMods (reverse init order)

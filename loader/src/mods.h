@@ -33,7 +33,7 @@ struct ModInfo {
     std::wstring dllPath;              // optional native part (in the mod folder)
     std::vector<std::string> cubaseVersions;
     std::vector<SkinFile> skin;
-    std::vector<CommandDecl> commands; // key commands it declares (registered in Cubase whether enabled or not)
+    std::vector<CommandDecl> commands; // key commands it declares (registered in Cubase only while it is on and made for this build)
     bool enabled = true;               // wanted (mods.json)
     bool compatible = true;
     bool hotReload = true;             // manifest "hotReload": false opts out
@@ -43,6 +43,8 @@ struct ModInfo {
     bool restartNeeded = false;        // its files changed (or went) on disk while it cannot reload: applies after a Cubase restart
     bool builtin = false;              // loader's own module (settings UI): hidden from mod lists
     uint32_t hostApi = 0;              // CubaysModApi the DLL exports; 0 = none (built before the merged CuHost layout)
+    uint32_t fileApi = 0;              // the same, read from the DLL file when the manifest is read (nothing is loaded); 0 = none / unreadable
+    bool apiTooNew = false;            // fileApi is newer than this core's CUBAYS_API_VERSION: refused, registers no key command
     bool faulted = false;              // a callback faulted (runtime.h callMod): never called again until reloaded; error says why
     FaultStop faultStop = FaultStop::None;   // why it was stopped (R4, N4, N10)
     std::string crashed;               // on mods.json "crashed" (safestart.h): since when; not started until switched on by hand
@@ -69,7 +71,7 @@ struct ModInfo {
 
 // Scans %APPDATA%\Cubays\mods\<id>\mod.json. User preferences live in
 // %APPDATA%\Cubays\mods.json { "disabled": ["id", ...], "crashed": [{ "id", "date", "reason" }, ...], "zones": { "id": "right" },
-// "uninstall": [{ "id", "deleteSettings": true }, ...] }; a crashed mod is off like a disabled one until it is switched on
+// "uninstall": [{ "id", "deleteSettings": true, "deleteKeys": true }, ...] }; a crashed mod is off like a disabled one until it is switched on
 // again; an uninstalled one is off and its folder goes at the next start (sweepUninstalls).
 // The built-in UI module (runtime\ui\ui.dll) is added as a hidden entry, loaded and
 // hot-reloaded the same way. In safe mode (safestart.h) no mod but the built-in UI module loads.
@@ -97,14 +99,16 @@ void addCrashed(const std::string& id, const std::string& reason);   // crash se
 // folder is removed (via .trash), a staged update of it is dropped, it leaves every mods.json list and the list: Removed.
 // A running mod with hooks or patches keeps running; it goes on mods.json "disabled" and "uninstall" and its folder is
 // removed at the next start (sweepUninstalls): Pending. A folder that cannot be moved (a file in use): the mod is off now
-// and treated the same way: InUse. `deleteSettings`: its settings\<id>.json goes too (now, or with the folder).
+// and treated the same way: InUse. `deleteSettings`: its settings\<id>.json goes too, `deleteKeys`: its kept key command
+// bindings go too, each once its files really go (now, or at the next start with the folder, so an uninstall switched off
+// again before the restart loses neither); kept, a reinstall finds them.
 // Busy: an install or another uninstall is running, or a mod callback is on the stack; nothing changed.
 // Never call it from a mod callback (the ui.dll's widget callbacks and ui::post tasks count as one): g_mods loses the entry and the
 // module is freed; api.cpp runs it as an owner-less core task. `beforeUnload` runs once the uninstall can no longer be refused (not
 // busy, not in a mod callback) and before the mod is unloaded (so it still hears events); false from it stops the uninstall with
 // nothing changed: Stopped.
 enum class Uninstall { Removed, Pending, InUse, Busy, Unknown, Stopped };
-Uninstall uninstallMod(const std::string& id, bool deleteSettings, const std::function<bool()>& beforeUnload = {});
+Uninstall uninstallMod(const std::string& id, bool deleteSettings, bool deleteKeys, const std::function<bool()>& beforeUnload = {});
 bool settingsFileExists(const std::string& id);   // settings\<id>.json is there
 // runtimeStart, before staged installs and discovery: removes the folders of the mods on mods.json "uninstall" and
 // takes them off every list. A failure keeps the id on the list (logged), tried again at the next start.
