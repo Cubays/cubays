@@ -6,7 +6,7 @@
 
 Steinberg Cubase 16 用の Mod ローダーです。Cubase のプロセス内で動く小さなコンポーネントが 1 つあり、Mod はフォルダーまたは `.zip` ファイルを置くだけで、Cubase が起動時に読み込みます。Mod は Lower Zone、Right Zone、Left Zone へのタブ、Inspector へのセクション、キーコマンド、設定ページなどを追加でき、すべて Cubase 自体の色とアイコンで描画されます。
 
-**Cubays 1.2.0**、Mod API バージョン 4。動作する Cubase は 1 つのビルド、Cubase Pro 16.0.10.208 だけです。それ以外のビルドでは Cubays は無効のままとなり、対応しているビルドと実行中のビルドを示す小さなポップアップを表示します。16.0.10.208 では次を確認済みです: シンボルの解決、設定 > Mods、編集履歴、プロジェクトの保存、Quick Controls、および Insert Rack、Terminal、VST History、Custom の各 Mod。Cubays 1.2.0 全体は Cubase Pro 16.0.10.208 で手動テストしました。
+**Cubays 1.2.1**、Mod API バージョン 4。動作する Cubase は 1 つのビルド、Cubase Pro 16.0.10.208 だけです。それ以外のビルドでは Cubays は無効のままとなり、対応しているビルドと実行中のビルドを示す小さなポップアップを表示します。16.0.10.208 では次を確認済みです: シンボルの解決、設定 > Mods、編集履歴、プロジェクトの保存、Quick Controls、および Insert Rack、Terminal、VST History、Custom の各 Mod。Cubays 1.2.0 全体は Cubase Pro 16.0.10.208 で手動テストしました。
 
 > Steinberg とは無関係です。正規ライセンスの Cubase が必要です。Cubays が Cubase のライセンス管理に手を加えることは一切ありません。Cubase のライセンス管理をクラック、回避、改ざんするフォークや Mod は、ここでは受け付けません。
 > Cubase および Steinberg は Steinberg Media Technologies GmbH の商標です。
@@ -18,7 +18,7 @@ Steinberg Cubase 16 用の Mod ローダーです。Cubase のプロセス内で
 
 ## インストール
 
-1. [Releases](https://github.com/Cubays/cubays/releases) ページから `Cubays-Setup-1.2.0.exe` をダウンロードします。
+1. [Releases](https://github.com/Cubays/cubays/releases) ページから `Cubays-Setup-1.2.1.exe` をダウンロードします。
 2. Cubase を閉じてから実行します。コンポーネントを `C:\Program Files\Common Files\Steinberg\Shared Components` に入れるため、管理者権限が必要です。ウィザードはライセンスを表示し、Cubase 16 のフォルダーを探して（バージョンも確認して）インストールします。ほかに選択肢はありません。
 3. Cubase を起動します。**Settings > Mods**（Key Commands の下）が Cubays の拠点です。Mod のインストール、切り替え、リロードはここで行います。ログは `%APPDATA%\Cubays\cubays.log` です。
 
@@ -60,6 +60,8 @@ Cubays はこれ以外のレジストリ値、スケジュールされたタス�
 
 独自の Mod を作るには、[docs/MODS.md](docs/MODS.md) を読んでください。最小の Mod は、`CubaysModMain` をエクスポートする DLL と `mod.json` からなり、MIT ライセンスのヘッダー `sdk/include/cubays/cubays.h` に対して書かれます。提案、プルリクエスト、コミュニティ Mod のルールは [CONTRIBUTING.ja.md](CONTRIBUTING.ja.md) にあります。
 
+初めて Mod を作るなら、Mod テンプレートの[入門ガイド](https://github.com/Cubays/cubays-mod-template/blob/main/GETTING-STARTED.ja.md)が、テンプレートから自分の Mod が Cubase で読み込まれるまでを案内します。
+
 ## ソースからのビルド
 
 Windows x64、「Desktop development with C++」ワークロード（日本語版では「C++ によるデスクトップ開発」。MSVC x64、Windows SDK 10.0.22621.0 以降、CMake 3.21 以降）を含む Visual Studio 2022（または Build Tools）、git が必要です。Cubays は Cubase の C++ ABI を共有するため、MSVC x64 でビルドする必要があります。
@@ -78,7 +80,7 @@ VST 3 のインターフェースヘッダー（Steinberg の [vst3_pluginterfac
 powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1
 ```
 
-これで `installer\out\Cubays-Setup-1.2.0.exe` が作成されます。セットアップのスイッチについては、`installer\cubays.iss` を参照してください。
+これで `installer\out\Cubays-Setup-1.2.1.exe` が作成されます。セットアップのスイッチについては、`installer\cubays.iss` を参照してください。
 
 構成：`loader\stub`（コンポーネント）、`loader\src`（コア：シンボルテーブル、フック、ゾーン、キャンバス、Mod ホスト）、`loader\ui`（Settings > Mods ページ）、`sdk`（Mod SDK のヘッダー）、`cmake\CubaysMod.cmake`（Mod の共通ビルドルール）、`third_party`（MinHook と miniz。それぞれのライセンス付き）、`installer`、`scripts`。
 

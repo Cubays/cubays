@@ -91,6 +91,7 @@ Keeping this file true: when a function is added to `CuHost`, add its row here a
 | add elements to one of Cubase's own skin templates | `skinTemplateExtend`, `skinTemplateRemove` | [Extending skin templates and named views](MODS.md#extending-cubase-skin-templates-and-named-views-cubays-0160) |
 | fill a named view of a template with my own view | `skinViewRegister`, `skinViewUnregister` | [Extending skin templates and named views](MODS.md#extending-cubase-skin-templates-and-named-views-cubays-0160) |
 | refresh Cubase's Project Colors Setup page after changing the colour set | `colorSetPageRefresh` | [Extending skin templates and named views](MODS.md#extending-cubase-skin-templates-and-named-views-cubays-0160) |
+| enable/disable a bound skin controller value, get a skin view's Win32 HWND, or safely close a popup/panel window (experimental) | `cubays.exp.skin`: `valueSetActive`, `valueIsActive`, `viewWindowHwnd`, `viewCloseWindow` | [`cubays.exp.skin` v1](MODS.md#cubaysexpskin-v1-cubaysservice_skinh) |
 
 ## Tracks and plug-ins
 
@@ -132,13 +133,28 @@ Keeping this file true: when a function is added to `CuHost`, add its row here a
 
 ## Editing
 
-Colour editing has experimental services, listed under [Internals](#internals): [`cubays.exp.color`](MODS.md#cubaysexpcolor-v1-cubaysservice_colorh) and [`cubays.exp.color_popup`](MODS.md#cubaysexpcolor_popup-v1-cubaysservice_color_popuph). No API yet: events and selection are planned as core categories and today exist only inside single mods. Until then, use [Internals](#internals).
+Colour editing has experimental services. No API yet for editing events and the selection: they are planned as core
+categories and today exist only inside single mods. Until then, use [Internals](#internals).
+
+| I want to ... | Function(s) | Details |
+|---|---|---|
+| read/append/replace/delete project palette slots, read/set track colours, run standalone track live preview, or embed Cubase's native HSV picker (experimental) | `cubays.exp.color`: `paletteInfo`, `paletteGet`, `paletteFind`, `paletteAppend`, `paletteReplace`, `paletteDelete`, `trackColorGet`, `tracksColorSet`, `trackPreviewBegin`, `previewSet`, `previewFlush`, `previewEnd`, `pickerCreate`, `pickerCreateView`, `pickerFromSite`, `pickerRead`, `pickerWrite`, `pickerRelease` | [`cubays.exp.color` v1](MODS.md#cubaysexpcolor-v1-cubaysservice_colorh) |
+| attach to Cubase colour popups (Colorize, track, event, Add Track), watch swatch/Default changes, hit-test cells, or run popup-scoped live preview and atomic slot delete (experimental) | `cubays.exp.color_popup`: `attach`, `detach`, `info`, `readTargetColor`, `selectColorAt`, `paletteGet`, `paletteFind`, `paletteAppend`, `applySlot`, `deleteSlot`, `raiseMaxOnOpen`, `watch`, `unwatch`, `hitTest`, `previewPreflight`, `previewBegin`, `previewSet`, `previewFlush`, `previewEnd`, `previewCheck` | [`cubays.exp.color_popup` v1](MODS.md#cubaysexpcolor_popup-v1-cubaysservice_color_popuph) |
 
 ## Commands
 
 | I want to ... | Function(s) | Details |
 |---|---|---|
 | run my code when the user presses a key command I declared | `commandSetHandler` | [Key commands](MODS.md#key-commands) |
+
+## Services
+
+Each service row is listed under the category it serves; services are layer 2. Rows of `cubays.internals` are under
+[Internals](#internals).
+
+| I want to ... | Function(s) | Details |
+|---|---|---|
+| get a core service table (`cubays.<category>`, Cubays 1.0.0) and guard its functions | `service`, `cuGet<Category>Api` (such as `cuGetColorApi`), `CU_SVC_HAS_FN` | [Services (service tables)](MODS.md#services-service-tables) |
 
 ## Internals
 
@@ -149,7 +165,6 @@ Colour editing has experimental services, listed under [Internals](#internals): 
 | find code by a unique byte pattern | `findPattern` | [Internals](MODS.md#internals-layer-3) |
 | hook a function by address or by symbol name | `hook`, `hookSymbol` | [Internals](MODS.md#internals-layer-3) |
 | change a few bytes of Cubase's code, with verification, and undo it | `patchCode`, `patchSymbol`, `unpatchCode`, `repatchCodeBatch` | [Verified code patching](MODS.md#verified-code-patching-check-cu_host_has_fn) |
-| get a core service table (`cubays.<category>`, Cubays 1.0.0) and guard its functions | `service`, `cuGetInternalsApi`, `CU_SVC_HAS_FN` | [Services (service tables)](MODS.md#services-service-tables) |
 | know whether Cubase's offsets and vtable slots from the symbol map may be used, and why not | `cubays.internals`: `symbolsTrusted`, `trustNote` | [`cubays.internals` v1](MODS.md#cubaysinternals-v1-cubaysservice_internalsh-every-function-any-thread) |
 | check that an address is code of Cubase itself | `cubays.internals`: `isCodeAddr` | [`cubays.internals` v1](MODS.md#cubaysinternals-v1-cubaysservice_internalsh-every-function-any-thread) |
 | check how many entries of a Cubase vtable are Cubase code, or get a virtual function of an object after checking its slot | `cubays.internals`: `vtableSlotCount`, `vtableSlot` | [`cubays.internals` v1](MODS.md#cubaysinternals-v1-cubaysservice_internalsh-every-function-any-thread) |
@@ -158,6 +173,3 @@ Colour editing has experimental services, listed under [Internals](#internals): 
 | use Cubase internals the core does not offer yet: the format, the folder and what is forbidden (rules, no function) | `src/cubase/` adapter and touchpoint table | [Rules for a mod's own internals](MODS.md#rules-for-a-mods-own-internals) |
 | start a new mod: split, probe, moving touchpoints into core and service graduation (rules, no function) | `src/cubase/`, `cubays.exp.*` | [Starting a new mod](MODS.md#starting-a-new-mod) |
 | (not for mods) the loader's own UI module hook | `loaderApi` | [Internals](MODS.md#internals-layer-3) |
-| read/append/replace/delete project palette slots, read/set track colours, run standalone track live preview, or embed Cubase's native HSV picker (experimental) | `cubays.exp.color`: `paletteInfo`, `paletteGet`, `paletteFind`, `paletteAppend`, `paletteReplace`, `paletteDelete`, `trackColorGet`, `tracksColorSet`, `trackPreviewBegin`, `previewSet`, `previewFlush`, `previewEnd`, `pickerCreate`, `pickerCreateView`, `pickerFromSite`, `pickerRead`, `pickerWrite`, `pickerRelease` | [`cubays.exp.color` v1](MODS.md#cubaysexpcolor-v1-cubaysservice_colorh) |
-| attach to Cubase colour popups (Colorize, track, event, Add Track), watch swatch/Default changes, hit-test cells, or run popup-scoped live preview and atomic slot delete (experimental) | `cubays.exp.color_popup`: `attach`, `detach`, `info`, `readTargetColor`, `selectColorAt`, `paletteGet`, `paletteFind`, `paletteAppend`, `applySlot`, `deleteSlot`, `raiseMaxOnOpen`, `watch`, `unwatch`, `hitTest`, `previewPreflight`, `previewBegin`, `previewSet`, `previewFlush`, `previewEnd`, `previewCheck` | [`cubays.exp.color_popup` v1](MODS.md#cubaysexpcolor_popup-v1-cubaysservice_color_popuph) |
-| enable/disable a bound skin controller value, get a skin view's Win32 HWND, or safely close a popup/panel window (experimental) | `cubays.exp.skin`: `valueSetActive`, `valueIsActive`, `viewWindowHwnd`, `viewCloseWindow` | [`cubays.exp.skin` v1](MODS.md#cubaysexpskin-v1-cubaysservice_skinh) |

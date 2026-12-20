@@ -1,0 +1,30 @@
+{
+  "cubaseDir": "C:/Program Files/Steinberg/Cubase 16",
+  "mod": "../../../../cubays-insert-rack/dist/insert-rack",
+  "canvas": { "w": 1000, "h": 350, "scale": 1.0 },
+  "language": "en",
+  "settings": { "cardWidth": "300" },
+  "track": {
+    "name": "Lead Vocal",
+    "slots": 16,
+    "inserts": [
+      {
+        "slot": 0,
+        "name": "StereoDelay",
+        "active": true,
+        "bypassed": false,
+        "editorShown": false,
+        "params": [
+          { "id": 1, "title": "Left Delay", "shortTitle": "L Dly", "units": "ms", "stepCount": 0, "default": 0.25, "flags": 0, "value": 0.375, "display": "250.0" },
+          { "id": 2, "title": "Right Delay", "shortTitle": "R Dly", "units": "ms", "stepCount": 0, "default": 0.5, "flags": 0, "value": 0.500, "display": "500.0" },
+          { "id": 3, "title": "Feedback L", "shortTitle": "Fb L", "units": "%", "stepCount": 0, "default": 0.25, "flags": 0, "value": 0.320, "display": "32.0" },
+          { "id": 4, "title": "Feedback R", "shortTitle": "Fb R", "units": "%", "stepCount": 0, "default": 0.25, "flags": 0, "value": 0.380, "display": "38.0" },
+          { "id": 5, "title": "Low Filter", "shortTitle": "LoCut", "units": "Hz", "stepCount": 0, "default": 0.1, "flags": 0, "value": 0.210, "display": "140" },
+          { "id": 6, "title": "High Filter", "shortTitle": "HiCut", "units": "Hz", "stepCount": 0, "default": 0.85, "flags": 0, "value": 0.720, "display": "6.8k" },
+          { "id": 7, "title": "Mix", "shortTitle": "Mix", "units": "%", "stepCount": 0, "default": 0.5, "flags": 0, "value": 0.280, "display": "28.0" },
+          { "id": 8, "title": "Tempo Sync", "shortTitle": "Sync", "units": "", "stepCount": 1, "default": 1.0, "flags": 0, "value": 1.0, "display": "On" }
+        ]
+      }
+    ]
+  }
+}

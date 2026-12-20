@@ -8,7 +8,8 @@
 
 ## 下一步
 
-- **1.3.0（考虑中）：Cunity 或 Cunductor**：两个方向二选一，看用户需求决定。Cunity：多人实时编辑同一个 Cubase 工程。Cunductor：让 AI 助手通过 MCP（Model Context Protocol）操作 Cubase。
+- **1.3.0（进行中）：Cunductor**：让 AI 助手通过 MCP（Model Context Protocol）操作 Cubase。
+- **1.4.0（考虑中）：Cunity，或其它方向**：Cunity：多人实时编辑同一个 Cubase 工程。最终做哪一个，看用户需求决定。
 - 排查并修复切换或打开工程时的界面卡顿问题。
 
 ## 已计划

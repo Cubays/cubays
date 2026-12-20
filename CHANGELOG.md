@@ -2,6 +2,15 @@ English | [简体中文](CHANGELOG.zh-CN.md) | [繁體中文](CHANGELOG.zh-TW.md
 
 # Changelog
 
+## 1.2.1 - 2026-12-20
+
+### Changed
+- Move the getting-started guide for mod authors into the mod template, and reorganise the mod author guide (MODS.md)
+- Update the roadmap: Cunductor (AI assistants working with Cubase through MCP) is now in progress for 1.3.0, and Cunity, or another idea, moves to 1.4.0
+
+### Added
+- Add `cubays-preview`, a tool for mod authors that draws a mod's canvas without Cubase, as a picture or in a live window that follows the mod while you build it; it is built from the public repository (`tools/preview`)
+
 ## 1.2.0 - 2026-12-19
 
 ### Changed

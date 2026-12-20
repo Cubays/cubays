@@ -20,6 +20,8 @@ You may publish a mod without a review. The absence of a record does not suggest
 
 **You manage your own work.** An independent mod that communicates with Cubays solely through the C interface of the Cubays mod SDK may use a licence of your choice, including a proprietary licence. The SDK exception does not extend to copying or linking core code outside its scope. See `LICENSE-EXCEPTION` and `sdk/LICENSE` in the Cubays repository.
 
+New to mods? Start from the [mod template](https://github.com/Cubays/cubays-mod-template) and its [getting-started guide](https://github.com/Cubays/cubays-mod-template/blob/main/GETTING-STARTED.md).
+
 Follow the technical requirements in `docs/MODS.md` for the version you target. The following rules apply to community mods.
 
 - **Protect users.** Do not bundle malicious code, steal data, damage projects, or interfere with other mods. Explain the purpose of any collection or upload of user data and obtain consent beforehand.
@@ -43,6 +45,7 @@ If someone uses the Cubays name to mislead users into paying, or otherwise serio
 | Report a problem with a mod | Contact the author through the mod's own repository. |
 | Report a security problem | Report it privately, not in a public issue. See [SECURITY.md](SECURITY.md). |
 | Propose a new or extended core service | Check existing services, functions already hooked by the core, and open proposals. Use the **Service proposal** form. |
+| Suggest something Cubays could do, or say what should come next | Use the **Idea** form. Look through the open ideas first (label `idea`) and add a thumbs-up to one that matches yours. |
 | Submit a pull request | The public repository is a release mirror. Maintainers review external pull requests as proposals, integrate accepted changes themselves, and link to the release when it ships. |
 
 ### When your mod needs Cubase internals

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Cubays VERSION 1.2.0 LANGUAGES C CXX)
+project(Cubays VERSION 1.2.1 LANGUAGES C CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Cubays targets Cubase on Windows x64 and must be built with MSVC x64 "
@@ -212,6 +212,25 @@ target_include_directories(cubays_ui PRIVATE loader/ui)
 target_link_libraries(cubays_ui PRIVATE cubays_sdk user32)
 set_target_properties(cubays_ui PROPERTIES OUTPUT_NAME "ui")
 cu_no_build_paths(minhook miniz CubaysCore cubays_ui)
+
+# --- Preview tool: cubays-preview.exe (dev only, NOT staged to dist) -----------
+add_executable(cubays_preview
+  loader/src/canvas.cpp
+  loader/src/childview.cpp
+  loader/src/textinput.cpp
+  loader/src/textinput_logic.cpp
+  loader/src/tooltip.cpp
+  loader/src/style.cpp
+  loader/src/json.cpp
+  loader/src/log.cpp
+  tools/preview/stubs.cpp
+  tools/preview/scene.cpp
+  tools/preview/host.cpp
+  tools/preview/main.cpp)
+set_target_properties(cubays_preview PROPERTIES OUTPUT_NAME "cubays-preview")
+target_include_directories(cubays_preview PRIVATE loader/src tools/preview ${TP} ${VST3_PLUGINTERFACES_DIR})
+target_link_libraries(cubays_preview PRIVATE cubays_sdk miniz
+  d2d1 dwrite dwmapi windowscodecs ole32 shell32 user32)
 
 # Offline check of the pure key-command logic (no Cubase): build/cubays-keycmd-selftest.exe
 add_executable(cubays_keycmd_selftest

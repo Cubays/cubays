@@ -8,7 +8,8 @@ Cubays コアで開発中・計画中の内容です。これらは計画であ�
 
 ## 次の予定
 
-- **1.3.0（検討中）：Cunity または Cunductor**：2 つの案のうち、ユーザーの要望に応じて 1 つを選びます。Cunity：1 つの Cubase プロジェクトを複数人でライブに共同編集する。Cunductor：AI アシスタントが MCP（Model Context Protocol）を通じて Cubase を操作できるようにする。
+- **1.3.0（進行中）：Cunductor**：AI アシスタントが MCP（Model Context Protocol）を通じて Cubase を操作できるようにする。
+- **1.4.0（検討中）：Cunity、または別の案**：Cunity：1 つの Cubase プロジェクトを複数人でライブに共同編集する。どちらになるかは、ユーザーの要望に応じて選びます。
 - プロジェクトの切り替えや読み込み時の UI の停止を調査して修正する。
 
 ## 計画中

@@ -1,0 +1,3566 @@
+{
+  "cubaseDir": "C:/Program Files/Steinberg/Cubase 16",
+  "mod": "../../../../cubays-insert-rack/dist/insert-rack",
+  "canvas": {
+    "w": 1004,
+    "h": 318.6667,
+    "scale": 1.5
+  },
+  "language": "zh",
+  "track": {
+    "name": "Master Stereo Bus - Full Insert Stress Scene",
+    "slots": 16,
+    "inserts": [
+      {
+        "slot": 0,
+        "name": "Ultra-Precision Parametric Equalizer & Dynamic Spectral Shaper Pro",
+        "active": true,
+        "bypassed": false,
+        "editorShown": true,
+        "params": [
+          {
+            "id": 1,
+            "title": "Band 01 Dynamic Threshold Envelope Follower Attack Sensitivity (Stereo Linked) #001",
+            "shortTitle": "P1",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.37,
+            "display": "0.370"
+          },
+          {
+            "id": 2,
+            "title": "Band 002 Frequency / Gain Control",
+            "shortTitle": "P2",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.74,
+            "display": "0.740"
+          },
+          {
+            "id": 3,
+            "title": "Band 003 Frequency / Gain Control",
+            "shortTitle": "P3",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.11,
+            "display": "11.0"
+          },
+          {
+            "id": 4,
+            "title": "Band 004 Frequency / Gain Control",
+            "shortTitle": "P4",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.48,
+            "display": "0.480"
+          },
+          {
+            "id": 5,
+            "title": "Band 005 Frequency / Gain Control",
+            "shortTitle": "P5",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.85,
+            "display": "0.850"
+          },
+          {
+            "id": 6,
+            "title": "Band 006 Frequency / Gain Control",
+            "shortTitle": "P6",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.22,
+            "display": "3980"
+          },
+          {
+            "id": 7,
+            "title": "Band 007 Frequency / Gain Control",
+            "shortTitle": "P7",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.59,
+            "display": "0.590"
+          },
+          {
+            "id": 8,
+            "title": "Band 008 Frequency / Gain Control",
+            "shortTitle": "P8",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.96,
+            "display": "96.0"
+          },
+          {
+            "id": 9,
+            "title": "Band 009 Frequency / Gain Control",
+            "shortTitle": "P9",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.33,
+            "display": "5960"
+          },
+          {
+            "id": 10,
+            "title": "Band 010 Frequency / Gain Control",
+            "shortTitle": "P10",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.7,
+            "display": "0.700"
+          },
+          {
+            "id": 11,
+            "title": "Master Output Peak Limiter Lookahead Release Time Constant (Auto Adaptive) #011",
+            "shortTitle": "P11",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.07,
+            "display": "0.070"
+          },
+          {
+            "id": 12,
+            "title": "Band 012 Frequency / Gain Control",
+            "shortTitle": "P12",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.44,
+            "display": "7940"
+          },
+          {
+            "id": 13,
+            "title": "Band 013 Frequency / Gain Control",
+            "shortTitle": "P13",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.81,
+            "display": "81.0"
+          },
+          {
+            "id": 14,
+            "title": "Band 014 Frequency / Gain Control",
+            "shortTitle": "P14",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.18,
+            "display": "0.180"
+          },
+          {
+            "id": 15,
+            "title": "Band 015 Frequency / Gain Control",
+            "shortTitle": "P15",
+            "units": "dB",
+            "stepCount": 1,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.55,
+            "display": "9920"
+          },
+          {
+            "id": 16,
+            "title": "Band 016 Frequency / Gain Control",
+            "shortTitle": "P16",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.92,
+            "display": "0.920"
+          },
+          {
+            "id": 17,
+            "title": "Band 017 Frequency / Gain Control",
+            "shortTitle": "P17",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.29,
+            "display": "0.290"
+          },
+          {
+            "id": 18,
+            "title": "Band 018 Frequency / Gain Control",
+            "shortTitle": "P18",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.66,
+            "display": "66.0"
+          },
+          {
+            "id": 19,
+            "title": "Band 019 Frequency / Gain Control",
+            "shortTitle": "P19",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.03,
+            "display": "0.030"
+          },
+          {
+            "id": 20,
+            "title": "Band 020 Frequency / Gain Control",
+            "shortTitle": "P20",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.4,
+            "display": "0.400"
+          },
+          {
+            "id": 21,
+            "title": "Band 01 Dynamic Threshold Envelope Follower Attack Sensitivity (Stereo Linked) #021",
+            "shortTitle": "P21",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.77,
+            "display": "13880"
+          },
+          {
+            "id": 22,
+            "title": "Band 022 Frequency / Gain Control",
+            "shortTitle": "P22",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.14,
+            "display": "0.140"
+          },
+          {
+            "id": 23,
+            "title": "Band 023 Frequency / Gain Control",
+            "shortTitle": "P23",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.51,
+            "display": "51.0"
+          },
+          {
+            "id": 24,
+            "title": "Band 024 Frequency / Gain Control",
+            "shortTitle": "P24",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.88,
+            "display": "15860"
+          },
+          {
+            "id": 25,
+            "title": "Band 025 Frequency / Gain Control",
+            "shortTitle": "P25",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.25,
+            "display": "0.250"
+          },
+          {
+            "id": 26,
+            "title": "Band 026 Frequency / Gain Control",
+            "shortTitle": "P26",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.62,
+            "display": "0.620"
+          },
+          {
+            "id": 27,
+            "title": "Band 027 Frequency / Gain Control",
+            "shortTitle": "P27",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.99,
+            "display": "17840"
+          },
+          {
+            "id": 28,
+            "title": "Band 028 Frequency / Gain Control",
+            "shortTitle": "P28",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.36,
+            "display": "36.0"
+          },
+          {
+            "id": 29,
+            "title": "Band 029 Frequency / Gain Control",
+            "shortTitle": "P29",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.73,
+            "display": "0.730"
+          },
+          {
+            "id": 30,
+            "title": "Band 030 Frequency / Gain Control",
+            "shortTitle": "P30",
+            "units": "dB",
+            "stepCount": 1,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.1,
+            "display": "1820"
+          },
+          {
+            "id": 31,
+            "title": "Master Output Peak Limiter Lookahead Release Time Constant (Auto Adaptive) #031",
+            "shortTitle": "P31",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.47,
+            "display": "0.470"
+          },
+          {
+            "id": 32,
+            "title": "Band 032 Frequency / Gain Control",
+            "shortTitle": "P32",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.84,
+            "display": "0.840"
+          },
+          {
+            "id": 33,
+            "title": "Band 033 Frequency / Gain Control",
+            "shortTitle": "P33",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.21,
+            "display": "21.0"
+          },
+          {
+            "id": 34,
+            "title": "Band 034 Frequency / Gain Control",
+            "shortTitle": "P34",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.58,
+            "display": "0.580"
+          },
+          {
+            "id": 35,
+            "title": "Band 035 Frequency / Gain Control",
+            "shortTitle": "P35",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.95,
+            "display": "0.950"
+          },
+          {
+            "id": 36,
+            "title": "Band 036 Frequency / Gain Control",
+            "shortTitle": "P36",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.32,
+            "display": "5780"
+          },
+          {
+            "id": 37,
+            "title": "Band 037 Frequency / Gain Control",
+            "shortTitle": "P37",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.69,
+            "display": "0.690"
+          },
+          {
+            "id": 38,
+            "title": "Band 038 Frequency / Gain Control",
+            "shortTitle": "P38",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.06,
+            "display": "6.0"
+          },
+          {
+            "id": 39,
+            "title": "Band 039 Frequency / Gain Control",
+            "shortTitle": "P39",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.43,
+            "display": "7760"
+          },
+          {
+            "id": 40,
+            "title": "Band 040 Frequency / Gain Control",
+            "shortTitle": "P40",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.8,
+            "display": "0.800"
+          },
+          {
+            "id": 41,
+            "title": "Band 01 Dynamic Threshold Envelope Follower Attack Sensitivity (Stereo Linked) #041",
+            "shortTitle": "P41",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.17,
+            "display": "0.170"
+          },
+          {
+            "id": 42,
+            "title": "Band 042 Frequency / Gain Control",
+            "shortTitle": "P42",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.54,
+            "display": "9740"
+          },
+          {
+            "id": 43,
+            "title": "Band 043 Frequency / Gain Control",
+            "shortTitle": "P43",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.91,
+            "display": "91.0"
+          },
+          {
+            "id": 44,
+            "title": "Band 044 Frequency / Gain Control",
+            "shortTitle": "P44",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.28,
+            "display": "0.280"
+          },
+          {
+            "id": 45,
+            "title": "Band 045 Frequency / Gain Control",
+            "shortTitle": "P45",
+            "units": "dB",
+            "stepCount": 1,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.65,
+            "display": "11720"
+          },
+          {
+            "id": 46,
+            "title": "Band 046 Frequency / Gain Control",
+            "shortTitle": "P46",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.02,
+            "display": "0.020"
+          },
+          {
+            "id": 47,
+            "title": "Band 047 Frequency / Gain Control",
+            "shortTitle": "P47",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.39,
+            "display": "0.390"
+          },
+          {
+            "id": 48,
+            "title": "Band 048 Frequency / Gain Control",
+            "shortTitle": "P48",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.76,
+            "display": "76.0"
+          },
+          {
+            "id": 49,
+            "title": "Band 049 Frequency / Gain Control",
+            "shortTitle": "P49",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.13,
+            "display": "0.130"
+          },
+          {
+            "id": 50,
+            "title": "Band 050 Frequency / Gain Control",
+            "shortTitle": "P50",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 2,
+            "value": 0.5,
+            "display": "0.500"
+          },
+          {
+            "id": 51,
+            "title": "Master Output Peak Limiter Lookahead Release Time Constant (Auto Adaptive) #051",
+            "shortTitle": "P51",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.87,
+            "display": "15680"
+          },
+          {
+            "id": 52,
+            "title": "Band 052 Frequency / Gain Control",
+            "shortTitle": "P52",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.24,
+            "display": "0.240"
+          },
+          {
+            "id": 53,
+            "title": "Band 053 Frequency / Gain Control",
+            "shortTitle": "P53",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.61,
+            "display": "61.0"
+          },
+          {
+            "id": 54,
+            "title": "Band 054 Frequency / Gain Control",
+            "shortTitle": "P54",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.98,
+            "display": "17660"
+          },
+          {
+            "id": 55,
+            "title": "Band 055 Frequency / Gain Control",
+            "shortTitle": "P55",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.35,
+            "display": "0.350"
+          },
+          {
+            "id": 56,
+            "title": "Band 056 Frequency / Gain Control",
+            "shortTitle": "P56",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.72,
+            "display": "0.720"
+          },
+          {
+            "id": 57,
+            "title": "Band 057 Frequency / Gain Control",
+            "shortTitle": "P57",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.09,
+            "display": "1640"
+          },
+          {
+            "id": 58,
+            "title": "Band 058 Frequency / Gain Control",
+            "shortTitle": "P58",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.46,
+            "display": "46.0"
+          },
+          {
+            "id": 59,
+            "title": "Band 059 Frequency / Gain Control",
+            "shortTitle": "P59",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.83,
+            "display": "0.830"
+          },
+          {
+            "id": 60,
+            "title": "Band 060 Frequency / Gain Control",
+            "shortTitle": "P60",
+            "units": "dB",
+            "stepCount": 1,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.2,
+            "display": "3620"
+          },
+          {
+            "id": 61,
+            "title": "Band 01 Dynamic Threshold Envelope Follower Attack Sensitivity (Stereo Linked) #061",
+            "shortTitle": "P61",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.57,
+            "display": "0.570"
+          },
+          {
+            "id": 62,
+            "title": "Band 062 Frequency / Gain Control",
+            "shortTitle": "P62",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.94,
+            "display": "0.940"
+          },
+          {
+            "id": 63,
+            "title": "Band 063 Frequency / Gain Control",
+            "shortTitle": "P63",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.31,
+            "display": "31.0"
+          },
+          {
+            "id": 64,
+            "title": "Band 064 Frequency / Gain Control",
+            "shortTitle": "P64",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.68,
+            "display": "0.680"
+          },
+          {
+            "id": 65,
+            "title": "Band 065 Frequency / Gain Control",
+            "shortTitle": "P65",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.05,
+            "display": "0.050"
+          },
+          {
+            "id": 66,
+            "title": "Band 066 Frequency / Gain Control",
+            "shortTitle": "P66",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.42,
+            "display": "7580"
+          },
+          {
+            "id": 67,
+            "title": "Band 067 Frequency / Gain Control",
+            "shortTitle": "P67",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.79,
+            "display": "0.790"
+          },
+          {
+            "id": 68,
+            "title": "Band 068 Frequency / Gain Control",
+            "shortTitle": "P68",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.16,
+            "display": "16.0"
+          },
+          {
+            "id": 69,
+            "title": "Band 069 Frequency / Gain Control",
+            "shortTitle": "P69",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.53,
+            "display": "9560"
+          },
+          {
+            "id": 70,
+            "title": "Band 070 Frequency / Gain Control",
+            "shortTitle": "P70",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.9,
+            "display": "0.900"
+          },
+          {
+            "id": 71,
+            "title": "Master Output Peak Limiter Lookahead Release Time Constant (Auto Adaptive) #071",
+            "shortTitle": "P71",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.27,
+            "display": "0.270"
+          },
+          {
+            "id": 72,
+            "title": "Band 072 Frequency / Gain Control",
+            "shortTitle": "P72",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.64,
+            "display": "11540"
+          },
+          {
+            "id": 73,
+            "title": "Band 073 Frequency / Gain Control",
+            "shortTitle": "P73",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.01,
+            "display": "1.0"
+          },
+          {
+            "id": 74,
+            "title": "Band 074 Frequency / Gain Control",
+            "shortTitle": "P74",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.38,
+            "display": "0.380"
+          },
+          {
+            "id": 75,
+            "title": "Band 075 Frequency / Gain Control",
+            "shortTitle": "P75",
+            "units": "dB",
+            "stepCount": 1,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.75,
+            "display": "13520"
+          },
+          {
+            "id": 76,
+            "title": "Band 076 Frequency / Gain Control",
+            "shortTitle": "P76",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.12,
+            "display": "0.120"
+          },
+          {
+            "id": 77,
+            "title": "Band 077 Frequency / Gain Control",
+            "shortTitle": "P77",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.49,
+            "display": "0.490"
+          },
+          {
+            "id": 78,
+            "title": "Band 078 Frequency / Gain Control",
+            "shortTitle": "P78",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.86,
+            "display": "86.0"
+          },
+          {
+            "id": 79,
+            "title": "Band 079 Frequency / Gain Control",
+            "shortTitle": "P79",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.23,
+            "display": "0.230"
+          },
+          {
+            "id": 80,
+            "title": "Band 080 Frequency / Gain Control",
+            "shortTitle": "P80",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.6,
+            "display": "0.600"
+          },
+          {
+            "id": 81,
+            "title": "Band 01 Dynamic Threshold Envelope Follower Attack Sensitivity (Stereo Linked) #081",
+            "shortTitle": "P81",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.97,
+            "display": "17480"
+          },
+          {
+            "id": 82,
+            "title": "Band 082 Frequency / Gain Control",
+            "shortTitle": "P82",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.34,
+            "display": "0.340"
+          },
+          {
+            "id": 83,
+            "title": "Band 083 Frequency / Gain Control",
+            "shortTitle": "P83",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.71,
+            "display": "71.0"
+          },
+          {
+            "id": 84,
+            "title": "Band 084 Frequency / Gain Control",
+            "shortTitle": "P84",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.08,
+            "display": "1460"
+          },
+          {
+            "id": 85,
+            "title": "Band 085 Frequency / Gain Control",
+            "shortTitle": "P85",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.45,
+            "display": "0.450"
+          },
+          {
+            "id": 86,
+            "title": "Band 086 Frequency / Gain Control",
+            "shortTitle": "P86",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.82,
+            "display": "0.820"
+          },
+          {
+            "id": 87,
+            "title": "Band 087 Frequency / Gain Control",
+            "shortTitle": "P87",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.19,
+            "display": "3440"
+          },
+          {
+            "id": 88,
+            "title": "Band 088 Frequency / Gain Control",
+            "shortTitle": "P88",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.56,
+            "display": "56.0"
+          },
+          {
+            "id": 89,
+            "title": "Band 089 Frequency / Gain Control",
+            "shortTitle": "P89",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.93,
+            "display": "0.930"
+          },
+          {
+            "id": 90,
+            "title": "Band 090 Frequency / Gain Control",
+            "shortTitle": "P90",
+            "units": "dB",
+            "stepCount": 1,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.3,
+            "display": "5420"
+          },
+          {
+            "id": 91,
+            "title": "Master Output Peak Limiter Lookahead Release Time Constant (Auto Adaptive) #091",
+            "shortTitle": "P91",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.67,
+            "display": "0.670"
+          },
+          {
+            "id": 92,
+            "title": "Band 092 Frequency / Gain Control",
+            "shortTitle": "P92",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.04,
+            "display": "0.040"
+          },
+          {
+            "id": 93,
+            "title": "Band 093 Frequency / Gain Control",
+            "shortTitle": "P93",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.41,
+            "display": "41.0"
+          },
+          {
+            "id": 94,
+            "title": "Band 094 Frequency / Gain Control",
+            "shortTitle": "P94",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.78,
+            "display": "0.780"
+          },
+          {
+            "id": 95,
+            "title": "Band 095 Frequency / Gain Control",
+            "shortTitle": "P95",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.15,
+            "display": "0.150"
+          },
+          {
+            "id": 96,
+            "title": "Band 096 Frequency / Gain Control",
+            "shortTitle": "P96",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.52,
+            "display": "9380"
+          },
+          {
+            "id": 97,
+            "title": "Band 097 Frequency / Gain Control",
+            "shortTitle": "P97",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.89,
+            "display": "0.890"
+          },
+          {
+            "id": 98,
+            "title": "Band 098 Frequency / Gain Control",
+            "shortTitle": "P98",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.26,
+            "display": "26.0"
+          },
+          {
+            "id": 99,
+            "title": "Band 099 Frequency / Gain Control",
+            "shortTitle": "P99",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.63,
+            "display": "11360"
+          },
+          {
+            "id": 100,
+            "title": "Band 100 Frequency / Gain Control",
+            "shortTitle": "P100",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 2,
+            "value": 0.0,
+            "display": "0.000"
+          },
+          {
+            "id": 101,
+            "title": "Band 01 Dynamic Threshold Envelope Follower Attack Sensitivity (Stereo Linked) #101",
+            "shortTitle": "P101",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.37,
+            "display": "0.370"
+          },
+          {
+            "id": 102,
+            "title": "Band 102 Frequency / Gain Control",
+            "shortTitle": "P102",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.74,
+            "display": "13340"
+          },
+          {
+            "id": 103,
+            "title": "Band 103 Frequency / Gain Control",
+            "shortTitle": "P103",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.11,
+            "display": "11.0"
+          },
+          {
+            "id": 104,
+            "title": "Band 104 Frequency / Gain Control",
+            "shortTitle": "P104",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.48,
+            "display": "0.480"
+          },
+          {
+            "id": 105,
+            "title": "Band 105 Frequency / Gain Control",
+            "shortTitle": "P105",
+            "units": "dB",
+            "stepCount": 1,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.85,
+            "display": "15320"
+          },
+          {
+            "id": 106,
+            "title": "Band 106 Frequency / Gain Control",
+            "shortTitle": "P106",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.22,
+            "display": "0.220"
+          },
+          {
+            "id": 107,
+            "title": "Band 107 Frequency / Gain Control",
+            "shortTitle": "P107",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.59,
+            "display": "0.590"
+          },
+          {
+            "id": 108,
+            "title": "Band 108 Frequency / Gain Control",
+            "shortTitle": "P108",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.96,
+            "display": "96.0"
+          },
+          {
+            "id": 109,
+            "title": "Band 109 Frequency / Gain Control",
+            "shortTitle": "P109",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.33,
+            "display": "0.330"
+          },
+          {
+            "id": 110,
+            "title": "Band 110 Frequency / Gain Control",
+            "shortTitle": "P110",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.7,
+            "display": "0.700"
+          },
+          {
+            "id": 111,
+            "title": "Master Output Peak Limiter Lookahead Release Time Constant (Auto Adaptive) #111",
+            "shortTitle": "P111",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.07,
+            "display": "1280"
+          },
+          {
+            "id": 112,
+            "title": "Band 112 Frequency / Gain Control",
+            "shortTitle": "P112",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.44,
+            "display": "0.440"
+          },
+          {
+            "id": 113,
+            "title": "Band 113 Frequency / Gain Control",
+            "shortTitle": "P113",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.81,
+            "display": "81.0"
+          },
+          {
+            "id": 114,
+            "title": "Band 114 Frequency / Gain Control",
+            "shortTitle": "P114",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.18,
+            "display": "3260"
+          },
+          {
+            "id": 115,
+            "title": "Band 115 Frequency / Gain Control",
+            "shortTitle": "P115",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.55,
+            "display": "0.550"
+          },
+          {
+            "id": 116,
+            "title": "Band 116 Frequency / Gain Control",
+            "shortTitle": "P116",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.92,
+            "display": "0.920"
+          },
+          {
+            "id": 117,
+            "title": "Band 117 Frequency / Gain Control",
+            "shortTitle": "P117",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.29,
+            "display": "5240"
+          },
+          {
+            "id": 118,
+            "title": "Band 118 Frequency / Gain Control",
+            "shortTitle": "P118",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.66,
+            "display": "66.0"
+          },
+          {
+            "id": 119,
+            "title": "Band 119 Frequency / Gain Control",
+            "shortTitle": "P119",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.03,
+            "display": "0.030"
+          },
+          {
+            "id": 120,
+            "title": "Band 120 Frequency / Gain Control",
+            "shortTitle": "P120",
+            "units": "dB",
+            "stepCount": 1,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.4,
+            "display": "7220"
+          },
+          {
+            "id": 121,
+            "title": "Band 01 Dynamic Threshold Envelope Follower Attack Sensitivity (Stereo Linked) #121",
+            "shortTitle": "P121",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.77,
+            "display": "0.770"
+          },
+          {
+            "id": 122,
+            "title": "Band 122 Frequency / Gain Control",
+            "shortTitle": "P122",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.14,
+            "display": "0.140"
+          },
+          {
+            "id": 123,
+            "title": "Band 123 Frequency / Gain Control",
+            "shortTitle": "P123",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.51,
+            "display": "51.0"
+          },
+          {
+            "id": 124,
+            "title": "Band 124 Frequency / Gain Control",
+            "shortTitle": "P124",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.88,
+            "display": "0.880"
+          },
+          {
+            "id": 125,
+            "title": "Band 125 Frequency / Gain Control",
+            "shortTitle": "P125",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.25,
+            "display": "0.250"
+          },
+          {
+            "id": 126,
+            "title": "Band 126 Frequency / Gain Control",
+            "shortTitle": "P126",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.62,
+            "display": "11180"
+          },
+          {
+            "id": 127,
+            "title": "Band 127 Frequency / Gain Control",
+            "shortTitle": "P127",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.99,
+            "display": "0.990"
+          },
+          {
+            "id": 128,
+            "title": "Band 128 Frequency / Gain Control",
+            "shortTitle": "P128",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.36,
+            "display": "36.0"
+          },
+          {
+            "id": 129,
+            "title": "Band 129 Frequency / Gain Control",
+            "shortTitle": "P129",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.73,
+            "display": "13160"
+          },
+          {
+            "id": 130,
+            "title": "Band 130 Frequency / Gain Control",
+            "shortTitle": "P130",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.1,
+            "display": "0.100"
+          },
+          {
+            "id": 131,
+            "title": "Master Output Peak Limiter Lookahead Release Time Constant (Auto Adaptive) #131",
+            "shortTitle": "P131",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.47,
+            "display": "0.470"
+          },
+          {
+            "id": 132,
+            "title": "Band 132 Frequency / Gain Control",
+            "shortTitle": "P132",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.84,
+            "display": "15140"
+          },
+          {
+            "id": 133,
+            "title": "Band 133 Frequency / Gain Control",
+            "shortTitle": "P133",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.21,
+            "display": "21.0"
+          },
+          {
+            "id": 134,
+            "title": "Band 134 Frequency / Gain Control",
+            "shortTitle": "P134",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.58,
+            "display": "0.580"
+          },
+          {
+            "id": 135,
+            "title": "Band 135 Frequency / Gain Control",
+            "shortTitle": "P135",
+            "units": "dB",
+            "stepCount": 1,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.95,
+            "display": "17120"
+          },
+          {
+            "id": 136,
+            "title": "Band 136 Frequency / Gain Control",
+            "shortTitle": "P136",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.32,
+            "display": "0.320"
+          },
+          {
+            "id": 137,
+            "title": "Band 137 Frequency / Gain Control",
+            "shortTitle": "P137",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.69,
+            "display": "0.690"
+          },
+          {
+            "id": 138,
+            "title": "Band 138 Frequency / Gain Control",
+            "shortTitle": "P138",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.06,
+            "display": "6.0"
+          },
+          {
+            "id": 139,
+            "title": "Band 139 Frequency / Gain Control",
+            "shortTitle": "P139",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.43,
+            "display": "0.430"
+          },
+          {
+            "id": 140,
+            "title": "Band 140 Frequency / Gain Control",
+            "shortTitle": "P140",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.8,
+            "display": "0.800"
+          },
+          {
+            "id": 141,
+            "title": "Band 01 Dynamic Threshold Envelope Follower Attack Sensitivity (Stereo Linked) #141",
+            "shortTitle": "P141",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.17,
+            "display": "3080"
+          },
+          {
+            "id": 142,
+            "title": "Band 142 Frequency / Gain Control",
+            "shortTitle": "P142",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.54,
+            "display": "0.540"
+          },
+          {
+            "id": 143,
+            "title": "Band 143 Frequency / Gain Control",
+            "shortTitle": "P143",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.91,
+            "display": "91.0"
+          },
+          {
+            "id": 144,
+            "title": "Band 144 Frequency / Gain Control",
+            "shortTitle": "P144",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.28,
+            "display": "5060"
+          },
+          {
+            "id": 145,
+            "title": "Band 145 Frequency / Gain Control",
+            "shortTitle": "P145",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.65,
+            "display": "0.650"
+          },
+          {
+            "id": 146,
+            "title": "Band 146 Frequency / Gain Control",
+            "shortTitle": "P146",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.02,
+            "display": "0.020"
+          },
+          {
+            "id": 147,
+            "title": "Band 147 Frequency / Gain Control",
+            "shortTitle": "P147",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.39,
+            "display": "7040"
+          },
+          {
+            "id": 148,
+            "title": "Band 148 Frequency / Gain Control",
+            "shortTitle": "P148",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.76,
+            "display": "76.0"
+          },
+          {
+            "id": 149,
+            "title": "Band 149 Frequency / Gain Control",
+            "shortTitle": "P149",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.13,
+            "display": "0.130"
+          },
+          {
+            "id": 150,
+            "title": "Band 150 Frequency / Gain Control",
+            "shortTitle": "P150",
+            "units": "dB",
+            "stepCount": 1,
+            "default": 0.5,
+            "flags": 2,
+            "value": 0.5,
+            "display": "9020"
+          },
+          {
+            "id": 151,
+            "title": "Master Output Peak Limiter Lookahead Release Time Constant (Auto Adaptive) #151",
+            "shortTitle": "P151",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.87,
+            "display": "0.870"
+          },
+          {
+            "id": 152,
+            "title": "Band 152 Frequency / Gain Control",
+            "shortTitle": "P152",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.24,
+            "display": "0.240"
+          },
+          {
+            "id": 153,
+            "title": "Band 153 Frequency / Gain Control",
+            "shortTitle": "P153",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.61,
+            "display": "61.0"
+          },
+          {
+            "id": 154,
+            "title": "Band 154 Frequency / Gain Control",
+            "shortTitle": "P154",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.98,
+            "display": "0.980"
+          },
+          {
+            "id": 155,
+            "title": "Band 155 Frequency / Gain Control",
+            "shortTitle": "P155",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.35,
+            "display": "0.350"
+          },
+          {
+            "id": 156,
+            "title": "Band 156 Frequency / Gain Control",
+            "shortTitle": "P156",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.72,
+            "display": "12980"
+          },
+          {
+            "id": 157,
+            "title": "Band 157 Frequency / Gain Control",
+            "shortTitle": "P157",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.09,
+            "display": "0.090"
+          },
+          {
+            "id": 158,
+            "title": "Band 158 Frequency / Gain Control",
+            "shortTitle": "P158",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.46,
+            "display": "46.0"
+          },
+          {
+            "id": 159,
+            "title": "Band 159 Frequency / Gain Control",
+            "shortTitle": "P159",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.83,
+            "display": "14960"
+          },
+          {
+            "id": 160,
+            "title": "Band 160 Frequency / Gain Control",
+            "shortTitle": "P160",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.2,
+            "display": "0.200"
+          },
+          {
+            "id": 161,
+            "title": "Band 01 Dynamic Threshold Envelope Follower Attack Sensitivity (Stereo Linked) #161",
+            "shortTitle": "P161",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.57,
+            "display": "0.570"
+          },
+          {
+            "id": 162,
+            "title": "Band 162 Frequency / Gain Control",
+            "shortTitle": "P162",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.94,
+            "display": "16940"
+          },
+          {
+            "id": 163,
+            "title": "Band 163 Frequency / Gain Control",
+            "shortTitle": "P163",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.31,
+            "display": "31.0"
+          },
+          {
+            "id": 164,
+            "title": "Band 164 Frequency / Gain Control",
+            "shortTitle": "P164",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.68,
+            "display": "0.680"
+          },
+          {
+            "id": 165,
+            "title": "Band 165 Frequency / Gain Control",
+            "shortTitle": "P165",
+            "units": "dB",
+            "stepCount": 1,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.05,
+            "display": "920"
+          },
+          {
+            "id": 166,
+            "title": "Band 166 Frequency / Gain Control",
+            "shortTitle": "P166",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.42,
+            "display": "0.420"
+          },
+          {
+            "id": 167,
+            "title": "Band 167 Frequency / Gain Control",
+            "shortTitle": "P167",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.79,
+            "display": "0.790"
+          },
+          {
+            "id": 168,
+            "title": "Band 168 Frequency / Gain Control",
+            "shortTitle": "P168",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.16,
+            "display": "16.0"
+          },
+          {
+            "id": 169,
+            "title": "Band 169 Frequency / Gain Control",
+            "shortTitle": "P169",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.53,
+            "display": "0.530"
+          },
+          {
+            "id": 170,
+            "title": "Band 170 Frequency / Gain Control",
+            "shortTitle": "P170",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.9,
+            "display": "0.900"
+          },
+          {
+            "id": 171,
+            "title": "Master Output Peak Limiter Lookahead Release Time Constant (Auto Adaptive) #171",
+            "shortTitle": "P171",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.27,
+            "display": "4880"
+          },
+          {
+            "id": 172,
+            "title": "Band 172 Frequency / Gain Control",
+            "shortTitle": "P172",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.64,
+            "display": "0.640"
+          },
+          {
+            "id": 173,
+            "title": "Band 173 Frequency / Gain Control",
+            "shortTitle": "P173",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.01,
+            "display": "1.0"
+          },
+          {
+            "id": 174,
+            "title": "Band 174 Frequency / Gain Control",
+            "shortTitle": "P174",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.38,
+            "display": "6860"
+          },
+          {
+            "id": 175,
+            "title": "Band 175 Frequency / Gain Control",
+            "shortTitle": "P175",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.75,
+            "display": "0.750"
+          },
+          {
+            "id": 176,
+            "title": "Band 176 Frequency / Gain Control",
+            "shortTitle": "P176",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.12,
+            "display": "0.120"
+          },
+          {
+            "id": 177,
+            "title": "Band 177 Frequency / Gain Control",
+            "shortTitle": "P177",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.49,
+            "display": "8840"
+          },
+          {
+            "id": 178,
+            "title": "Band 178 Frequency / Gain Control",
+            "shortTitle": "P178",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.86,
+            "display": "86.0"
+          },
+          {
+            "id": 179,
+            "title": "Band 179 Frequency / Gain Control",
+            "shortTitle": "P179",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.23,
+            "display": "0.230"
+          },
+          {
+            "id": 180,
+            "title": "Band 180 Frequency / Gain Control",
+            "shortTitle": "P180",
+            "units": "dB",
+            "stepCount": 1,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.6,
+            "display": "10820"
+          },
+          {
+            "id": 181,
+            "title": "Band 01 Dynamic Threshold Envelope Follower Attack Sensitivity (Stereo Linked) #181",
+            "shortTitle": "P181",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.97,
+            "display": "0.970"
+          },
+          {
+            "id": 182,
+            "title": "Band 182 Frequency / Gain Control",
+            "shortTitle": "P182",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.34,
+            "display": "0.340"
+          },
+          {
+            "id": 183,
+            "title": "Band 183 Frequency / Gain Control",
+            "shortTitle": "P183",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.71,
+            "display": "71.0"
+          },
+          {
+            "id": 184,
+            "title": "Band 184 Frequency / Gain Control",
+            "shortTitle": "P184",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.08,
+            "display": "0.080"
+          },
+          {
+            "id": 185,
+            "title": "Band 185 Frequency / Gain Control",
+            "shortTitle": "P185",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.45,
+            "display": "0.450"
+          },
+          {
+            "id": 186,
+            "title": "Band 186 Frequency / Gain Control",
+            "shortTitle": "P186",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.82,
+            "display": "14780"
+          },
+          {
+            "id": 187,
+            "title": "Band 187 Frequency / Gain Control",
+            "shortTitle": "P187",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.19,
+            "display": "0.190"
+          },
+          {
+            "id": 188,
+            "title": "Band 188 Frequency / Gain Control",
+            "shortTitle": "P188",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.56,
+            "display": "56.0"
+          },
+          {
+            "id": 189,
+            "title": "Band 189 Frequency / Gain Control",
+            "shortTitle": "P189",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.93,
+            "display": "16760"
+          },
+          {
+            "id": 190,
+            "title": "Band 190 Frequency / Gain Control",
+            "shortTitle": "P190",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.3,
+            "display": "0.300"
+          },
+          {
+            "id": 191,
+            "title": "Master Output Peak Limiter Lookahead Release Time Constant (Auto Adaptive) #191",
+            "shortTitle": "P191",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.67,
+            "display": "0.670"
+          },
+          {
+            "id": 192,
+            "title": "Band 192 Frequency / Gain Control",
+            "shortTitle": "P192",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.04,
+            "display": "740"
+          },
+          {
+            "id": 193,
+            "title": "Band 193 Frequency / Gain Control",
+            "shortTitle": "P193",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.41,
+            "display": "41.0"
+          },
+          {
+            "id": 194,
+            "title": "Band 194 Frequency / Gain Control",
+            "shortTitle": "P194",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.78,
+            "display": "0.780"
+          },
+          {
+            "id": 195,
+            "title": "Band 195 Frequency / Gain Control",
+            "shortTitle": "P195",
+            "units": "dB",
+            "stepCount": 1,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.15,
+            "display": "2720"
+          },
+          {
+            "id": 196,
+            "title": "Band 196 Frequency / Gain Control",
+            "shortTitle": "P196",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.52,
+            "display": "0.520"
+          },
+          {
+            "id": 197,
+            "title": "Band 197 Frequency / Gain Control",
+            "shortTitle": "P197",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.89,
+            "display": "0.890"
+          },
+          {
+            "id": 198,
+            "title": "Band 198 Frequency / Gain Control",
+            "shortTitle": "P198",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.26,
+            "display": "26.0"
+          },
+          {
+            "id": 199,
+            "title": "Band 199 Frequency / Gain Control",
+            "shortTitle": "P199",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.63,
+            "display": "0.630"
+          },
+          {
+            "id": 200,
+            "title": "Band 200 Frequency / Gain Control",
+            "shortTitle": "P200",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 2,
+            "value": 0.0,
+            "display": "0.000"
+          },
+          {
+            "id": 201,
+            "title": "Band 01 Dynamic Threshold Envelope Follower Attack Sensitivity (Stereo Linked) #201",
+            "shortTitle": "P201",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.37,
+            "display": "6680"
+          },
+          {
+            "id": 202,
+            "title": "Band 202 Frequency / Gain Control",
+            "shortTitle": "P202",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.74,
+            "display": "0.740"
+          },
+          {
+            "id": 203,
+            "title": "Band 203 Frequency / Gain Control",
+            "shortTitle": "P203",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.11,
+            "display": "11.0"
+          },
+          {
+            "id": 204,
+            "title": "Band 204 Frequency / Gain Control",
+            "shortTitle": "P204",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.48,
+            "display": "8660"
+          },
+          {
+            "id": 205,
+            "title": "Band 205 Frequency / Gain Control",
+            "shortTitle": "P205",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.85,
+            "display": "0.850"
+          },
+          {
+            "id": 206,
+            "title": "Band 206 Frequency / Gain Control",
+            "shortTitle": "P206",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.22,
+            "display": "0.220"
+          },
+          {
+            "id": 207,
+            "title": "Band 207 Frequency / Gain Control",
+            "shortTitle": "P207",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.59,
+            "display": "10640"
+          },
+          {
+            "id": 208,
+            "title": "Band 208 Frequency / Gain Control",
+            "shortTitle": "P208",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.96,
+            "display": "96.0"
+          },
+          {
+            "id": 209,
+            "title": "Band 209 Frequency / Gain Control",
+            "shortTitle": "P209",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.33,
+            "display": "0.330"
+          },
+          {
+            "id": 210,
+            "title": "Band 210 Frequency / Gain Control",
+            "shortTitle": "P210",
+            "units": "dB",
+            "stepCount": 1,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.7,
+            "display": "12620"
+          },
+          {
+            "id": 211,
+            "title": "Master Output Peak Limiter Lookahead Release Time Constant (Auto Adaptive) #211",
+            "shortTitle": "P211",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.07,
+            "display": "0.070"
+          },
+          {
+            "id": 212,
+            "title": "Band 212 Frequency / Gain Control",
+            "shortTitle": "P212",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.44,
+            "display": "0.440"
+          },
+          {
+            "id": 213,
+            "title": "Band 213 Frequency / Gain Control",
+            "shortTitle": "P213",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.81,
+            "display": "81.0"
+          },
+          {
+            "id": 214,
+            "title": "Band 214 Frequency / Gain Control",
+            "shortTitle": "P214",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.18,
+            "display": "0.180"
+          },
+          {
+            "id": 215,
+            "title": "Band 215 Frequency / Gain Control",
+            "shortTitle": "P215",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.55,
+            "display": "0.550"
+          },
+          {
+            "id": 216,
+            "title": "Band 216 Frequency / Gain Control",
+            "shortTitle": "P216",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.92,
+            "display": "16580"
+          },
+          {
+            "id": 217,
+            "title": "Band 217 Frequency / Gain Control",
+            "shortTitle": "P217",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.29,
+            "display": "0.290"
+          },
+          {
+            "id": 218,
+            "title": "Band 218 Frequency / Gain Control",
+            "shortTitle": "P218",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.66,
+            "display": "66.0"
+          },
+          {
+            "id": 219,
+            "title": "Band 219 Frequency / Gain Control",
+            "shortTitle": "P219",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.03,
+            "display": "560"
+          },
+          {
+            "id": 220,
+            "title": "Band 220 Frequency / Gain Control",
+            "shortTitle": "P220",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.4,
+            "display": "0.400"
+          },
+          {
+            "id": 221,
+            "title": "Band 01 Dynamic Threshold Envelope Follower Attack Sensitivity (Stereo Linked) #221",
+            "shortTitle": "P221",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.77,
+            "display": "0.770"
+          },
+          {
+            "id": 222,
+            "title": "Band 222 Frequency / Gain Control",
+            "shortTitle": "P222",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.14,
+            "display": "2540"
+          },
+          {
+            "id": 223,
+            "title": "Band 223 Frequency / Gain Control",
+            "shortTitle": "P223",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.51,
+            "display": "51.0"
+          },
+          {
+            "id": 224,
+            "title": "Band 224 Frequency / Gain Control",
+            "shortTitle": "P224",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.88,
+            "display": "0.880"
+          },
+          {
+            "id": 225,
+            "title": "Band 225 Frequency / Gain Control",
+            "shortTitle": "P225",
+            "units": "dB",
+            "stepCount": 1,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.25,
+            "display": "4520"
+          },
+          {
+            "id": 226,
+            "title": "Band 226 Frequency / Gain Control",
+            "shortTitle": "P226",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.62,
+            "display": "0.620"
+          },
+          {
+            "id": 227,
+            "title": "Band 227 Frequency / Gain Control",
+            "shortTitle": "P227",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.99,
+            "display": "0.990"
+          },
+          {
+            "id": 228,
+            "title": "Band 228 Frequency / Gain Control",
+            "shortTitle": "P228",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.36,
+            "display": "36.0"
+          },
+          {
+            "id": 229,
+            "title": "Band 229 Frequency / Gain Control",
+            "shortTitle": "P229",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.73,
+            "display": "0.730"
+          },
+          {
+            "id": 230,
+            "title": "Band 230 Frequency / Gain Control",
+            "shortTitle": "P230",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.1,
+            "display": "0.100"
+          },
+          {
+            "id": 231,
+            "title": "Master Output Peak Limiter Lookahead Release Time Constant (Auto Adaptive) #231",
+            "shortTitle": "P231",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.47,
+            "display": "8480"
+          },
+          {
+            "id": 232,
+            "title": "Band 232 Frequency / Gain Control",
+            "shortTitle": "P232",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.84,
+            "display": "0.840"
+          },
+          {
+            "id": 233,
+            "title": "Band 233 Frequency / Gain Control",
+            "shortTitle": "P233",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.21,
+            "display": "21.0"
+          },
+          {
+            "id": 234,
+            "title": "Band 234 Frequency / Gain Control",
+            "shortTitle": "P234",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.58,
+            "display": "10460"
+          },
+          {
+            "id": 235,
+            "title": "Band 235 Frequency / Gain Control",
+            "shortTitle": "P235",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.95,
+            "display": "0.950"
+          },
+          {
+            "id": 236,
+            "title": "Band 236 Frequency / Gain Control",
+            "shortTitle": "P236",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.32,
+            "display": "0.320"
+          },
+          {
+            "id": 237,
+            "title": "Band 237 Frequency / Gain Control",
+            "shortTitle": "P237",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.69,
+            "display": "12439"
+          },
+          {
+            "id": 238,
+            "title": "Band 238 Frequency / Gain Control",
+            "shortTitle": "P238",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.06,
+            "display": "6.0"
+          },
+          {
+            "id": 239,
+            "title": "Band 239 Frequency / Gain Control",
+            "shortTitle": "P239",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.43,
+            "display": "0.430"
+          },
+          {
+            "id": 240,
+            "title": "Band 240 Frequency / Gain Control",
+            "shortTitle": "P240",
+            "units": "dB",
+            "stepCount": 1,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.8,
+            "display": "14420"
+          },
+          {
+            "id": 241,
+            "title": "Band 01 Dynamic Threshold Envelope Follower Attack Sensitivity (Stereo Linked) #241",
+            "shortTitle": "P241",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.17,
+            "display": "0.170"
+          },
+          {
+            "id": 242,
+            "title": "Band 242 Frequency / Gain Control",
+            "shortTitle": "P242",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.54,
+            "display": "0.540"
+          },
+          {
+            "id": 243,
+            "title": "Band 243 Frequency / Gain Control",
+            "shortTitle": "P243",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.91,
+            "display": "91.0"
+          },
+          {
+            "id": 244,
+            "title": "Band 244 Frequency / Gain Control",
+            "shortTitle": "P244",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.28,
+            "display": "0.280"
+          },
+          {
+            "id": 245,
+            "title": "Band 245 Frequency / Gain Control",
+            "shortTitle": "P245",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.65,
+            "display": "0.650"
+          },
+          {
+            "id": 246,
+            "title": "Band 246 Frequency / Gain Control",
+            "shortTitle": "P246",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.02,
+            "display": "380"
+          },
+          {
+            "id": 247,
+            "title": "Band 247 Frequency / Gain Control",
+            "shortTitle": "P247",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.39,
+            "display": "0.390"
+          },
+          {
+            "id": 248,
+            "title": "Band 248 Frequency / Gain Control",
+            "shortTitle": "P248",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.76,
+            "display": "76.0"
+          },
+          {
+            "id": 249,
+            "title": "Band 249 Frequency / Gain Control",
+            "shortTitle": "P249",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.13,
+            "display": "2360"
+          },
+          {
+            "id": 250,
+            "title": "Band 250 Frequency / Gain Control",
+            "shortTitle": "P250",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 2,
+            "value": 0.5,
+            "display": "0.500"
+          },
+          {
+            "id": 251,
+            "title": "Master Output Peak Limiter Lookahead Release Time Constant (Auto Adaptive) #251",
+            "shortTitle": "P251",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.87,
+            "display": "0.870"
+          },
+          {
+            "id": 252,
+            "title": "Band 252 Frequency / Gain Control",
+            "shortTitle": "P252",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.24,
+            "display": "4340"
+          },
+          {
+            "id": 253,
+            "title": "Band 253 Frequency / Gain Control",
+            "shortTitle": "P253",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.61,
+            "display": "61.0"
+          },
+          {
+            "id": 254,
+            "title": "Band 254 Frequency / Gain Control",
+            "shortTitle": "P254",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.98,
+            "display": "0.980"
+          },
+          {
+            "id": 255,
+            "title": "Band 255 Frequency / Gain Control",
+            "shortTitle": "P255",
+            "units": "dB",
+            "stepCount": 1,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.35,
+            "display": "6320"
+          },
+          {
+            "id": 256,
+            "title": "Band 256 Frequency / Gain Control",
+            "shortTitle": "P256",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.72,
+            "display": "0.720"
+          },
+          {
+            "id": 257,
+            "title": "Band 257 Frequency / Gain Control",
+            "shortTitle": "P257",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.09,
+            "display": "0.090"
+          },
+          {
+            "id": 258,
+            "title": "Band 258 Frequency / Gain Control",
+            "shortTitle": "P258",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.46,
+            "display": "46.0"
+          },
+          {
+            "id": 259,
+            "title": "Band 259 Frequency / Gain Control",
+            "shortTitle": "P259",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.83,
+            "display": "0.830"
+          },
+          {
+            "id": 260,
+            "title": "Band 260 Frequency / Gain Control",
+            "shortTitle": "P260",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.2,
+            "display": "0.200"
+          },
+          {
+            "id": 261,
+            "title": "Band 01 Dynamic Threshold Envelope Follower Attack Sensitivity (Stereo Linked) #261",
+            "shortTitle": "P261",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.57,
+            "display": "10280"
+          },
+          {
+            "id": 262,
+            "title": "Band 262 Frequency / Gain Control",
+            "shortTitle": "P262",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.94,
+            "display": "0.940"
+          },
+          {
+            "id": 263,
+            "title": "Band 263 Frequency / Gain Control",
+            "shortTitle": "P263",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.31,
+            "display": "31.0"
+          },
+          {
+            "id": 264,
+            "title": "Band 264 Frequency / Gain Control",
+            "shortTitle": "P264",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.68,
+            "display": "12260"
+          },
+          {
+            "id": 265,
+            "title": "Band 265 Frequency / Gain Control",
+            "shortTitle": "P265",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.05,
+            "display": "0.050"
+          },
+          {
+            "id": 266,
+            "title": "Band 266 Frequency / Gain Control",
+            "shortTitle": "P266",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.42,
+            "display": "0.420"
+          },
+          {
+            "id": 267,
+            "title": "Band 267 Frequency / Gain Control",
+            "shortTitle": "P267",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.79,
+            "display": "14240"
+          },
+          {
+            "id": 268,
+            "title": "Band 268 Frequency / Gain Control",
+            "shortTitle": "P268",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.16,
+            "display": "16.0"
+          },
+          {
+            "id": 269,
+            "title": "Band 269 Frequency / Gain Control",
+            "shortTitle": "P269",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.53,
+            "display": "0.530"
+          },
+          {
+            "id": 270,
+            "title": "Band 270 Frequency / Gain Control",
+            "shortTitle": "P270",
+            "units": "dB",
+            "stepCount": 1,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.9,
+            "display": "16220"
+          },
+          {
+            "id": 271,
+            "title": "Master Output Peak Limiter Lookahead Release Time Constant (Auto Adaptive) #271",
+            "shortTitle": "P271",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.27,
+            "display": "0.270"
+          },
+          {
+            "id": 272,
+            "title": "Band 272 Frequency / Gain Control",
+            "shortTitle": "P272",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.64,
+            "display": "0.640"
+          },
+          {
+            "id": 273,
+            "title": "Band 273 Frequency / Gain Control",
+            "shortTitle": "P273",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.01,
+            "display": "1.0"
+          },
+          {
+            "id": 274,
+            "title": "Band 274 Frequency / Gain Control",
+            "shortTitle": "P274",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.38,
+            "display": "0.380"
+          },
+          {
+            "id": 275,
+            "title": "Band 275 Frequency / Gain Control",
+            "shortTitle": "P275",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.75,
+            "display": "0.750"
+          },
+          {
+            "id": 276,
+            "title": "Band 276 Frequency / Gain Control",
+            "shortTitle": "P276",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.12,
+            "display": "2180"
+          },
+          {
+            "id": 277,
+            "title": "Band 277 Frequency / Gain Control",
+            "shortTitle": "P277",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.49,
+            "display": "0.490"
+          },
+          {
+            "id": 278,
+            "title": "Band 278 Frequency / Gain Control",
+            "shortTitle": "P278",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.86,
+            "display": "86.0"
+          },
+          {
+            "id": 279,
+            "title": "Band 279 Frequency / Gain Control",
+            "shortTitle": "P279",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.23,
+            "display": "4160"
+          },
+          {
+            "id": 280,
+            "title": "Band 280 Frequency / Gain Control",
+            "shortTitle": "P280",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.6,
+            "display": "0.600"
+          },
+          {
+            "id": 281,
+            "title": "Band 01 Dynamic Threshold Envelope Follower Attack Sensitivity (Stereo Linked) #281",
+            "shortTitle": "P281",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.97,
+            "display": "0.970"
+          },
+          {
+            "id": 282,
+            "title": "Band 282 Frequency / Gain Control",
+            "shortTitle": "P282",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.34,
+            "display": "6140"
+          },
+          {
+            "id": 283,
+            "title": "Band 283 Frequency / Gain Control",
+            "shortTitle": "P283",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.71,
+            "display": "71.0"
+          },
+          {
+            "id": 284,
+            "title": "Band 284 Frequency / Gain Control",
+            "shortTitle": "P284",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.08,
+            "display": "0.080"
+          },
+          {
+            "id": 285,
+            "title": "Band 285 Frequency / Gain Control",
+            "shortTitle": "P285",
+            "units": "dB",
+            "stepCount": 1,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.45,
+            "display": "8120"
+          },
+          {
+            "id": 286,
+            "title": "Band 286 Frequency / Gain Control",
+            "shortTitle": "P286",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.82,
+            "display": "0.820"
+          },
+          {
+            "id": 287,
+            "title": "Band 287 Frequency / Gain Control",
+            "shortTitle": "P287",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.19,
+            "display": "0.190"
+          },
+          {
+            "id": 288,
+            "title": "Band 288 Frequency / Gain Control",
+            "shortTitle": "P288",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.56,
+            "display": "56.0"
+          },
+          {
+            "id": 289,
+            "title": "Band 289 Frequency / Gain Control",
+            "shortTitle": "P289",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.93,
+            "display": "0.930"
+          },
+          {
+            "id": 290,
+            "title": "Band 290 Frequency / Gain Control",
+            "shortTitle": "P290",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.3,
+            "display": "0.300"
+          },
+          {
+            "id": 291,
+            "title": "Master Output Peak Limiter Lookahead Release Time Constant (Auto Adaptive) #291",
+            "shortTitle": "P291",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.67,
+            "display": "12080"
+          },
+          {
+            "id": 292,
+            "title": "Band 292 Frequency / Gain Control",
+            "shortTitle": "P292",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.04,
+            "display": "0.040"
+          },
+          {
+            "id": 293,
+            "title": "Band 293 Frequency / Gain Control",
+            "shortTitle": "P293",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.41,
+            "display": "41.0"
+          },
+          {
+            "id": 294,
+            "title": "Band 294 Frequency / Gain Control",
+            "shortTitle": "P294",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.78,
+            "display": "14060"
+          },
+          {
+            "id": 295,
+            "title": "Band 295 Frequency / Gain Control",
+            "shortTitle": "P295",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.15,
+            "display": "0.150"
+          },
+          {
+            "id": 296,
+            "title": "Band 296 Frequency / Gain Control",
+            "shortTitle": "P296",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.52,
+            "display": "0.520"
+          },
+          {
+            "id": 297,
+            "title": "Band 297 Frequency / Gain Control",
+            "shortTitle": "P297",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.89,
+            "display": "16040"
+          },
+          {
+            "id": 298,
+            "title": "Band 298 Frequency / Gain Control",
+            "shortTitle": "P298",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.26,
+            "display": "26.0"
+          },
+          {
+            "id": 299,
+            "title": "Band 299 Frequency / Gain Control",
+            "shortTitle": "P299",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.63,
+            "display": "0.630"
+          },
+          {
+            "id": 300,
+            "title": "Band 300 Frequency / Gain Control",
+            "shortTitle": "P300",
+            "units": "dB",
+            "stepCount": 1,
+            "default": 0.5,
+            "flags": 2,
+            "value": 0.0,
+            "display": "20"
+          }
+        ]
+      },
+      {
+        "slot": 2,
+        "name": "Vintage Analog Tape Saturation & Wow/Flutter Modulator",
+        "active": true,
+        "bypassed": true,
+        "editorShown": false,
+        "params": [
+          {
+            "id": 1,
+            "title": "Input Drive Saturation Level",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.3,
+            "flags": 0,
+            "value": 0.62,
+            "display": "+4.8"
+          },
+          {
+            "id": 2,
+            "title": "Tape Speed IPS Selector",
+            "units": "",
+            "stepCount": 2,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.5,
+            "display": "15 ips"
+          },
+          {
+            "id": 3,
+            "title": "Wow and Flutter Depth",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.1,
+            "flags": 0,
+            "value": 0.18,
+            "display": "18.0"
+          },
+          {
+            "id": 4,
+            "title": "High Frequency Bias Trim",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.45,
+            "display": "-0.5"
+          },
+          {
+            "id": 5,
+            "title": "Output Makeup Gain",
+            "units": "dB",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.48,
+            "display": "-0.2"
+          }
+        ]
+      },
+      {
+        "slot": 5,
+        "name": "Algorithmic Cathedral & Concert Hall Convolution Reverb (Deactivated)",
+        "active": false,
+        "bypassed": false,
+        "editorShown": false,
+        "params": [
+          {
+            "id": 1,
+            "title": "Decay Time",
+            "units": "s",
+            "stepCount": 0,
+            "default": 0.4,
+            "flags": 0,
+            "value": 0.55,
+            "display": "2.40"
+          },
+          {
+            "id": 2,
+            "title": "Pre-Delay",
+            "units": "ms",
+            "stepCount": 0,
+            "default": 0.2,
+            "flags": 0,
+            "value": 0.25,
+            "display": "35.0"
+          },
+          {
+            "id": 3,
+            "title": "Early Reflections Level",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.4,
+            "display": "40.0"
+          },
+          {
+            "id": 4,
+            "title": "High Frequency Damping",
+            "units": "Hz",
+            "stepCount": 0,
+            "default": 0.6,
+            "flags": 0,
+            "value": 0.65,
+            "display": "5.2k"
+          },
+          {
+            "id": 5,
+            "title": "Wet / Dry Balance",
+            "units": "%",
+            "stepCount": 0,
+            "default": 0.3,
+            "flags": 0,
+            "value": 0.22,
+            "display": "22.0"
+          }
+        ]
+      }
+    ]
+  },
+  "script": [
+    {
+      "shot": "01-initial"
+    },
+    {
+      "move": [
+        60,
+        312.5
+      ]
+    },
+    {
+      "shot": "02-hover-thumb"
+    },
+    {
+      "down": [
+        996,
+        312.5
+      ],
+      "button": "left"
+    },
+    {
+      "up": [
+        996,
+        312.5
+      ],
+      "button": "left"
+    },
+    {
+      "move": [
+        0,
+        0
+      ]
+    },
+    {
+      "shot": "03-arrow-step-right"
+    },
+    {
+      "down": [
+        8,
+        312.5
+      ],
+      "button": "left"
+    },
+    {
+      "up": [
+        8,
+        312.5
+      ],
+      "button": "left"
+    },
+    {
+      "shot": "04-arrow-step-left"
+    },
+    {
+      "down": [
+        900,
+        312.5
+      ],
+      "button": "left"
+    },
+    {
+      "up": [
+        900,
+        312.5
+      ],
+      "button": "left"
+    },
+    {
+      "shot": "05-track-page-right"
+    },
+    {
+      "down": [
+        150,
+        312.5
+      ],
+      "button": "left"
+    },
+    {
+      "up": [
+        150,
+        312.5
+      ],
+      "button": "left"
+    },
+    {
+      "shot": "06-track-page-left"
+    },
+    {
+      "move": [
+        60,
+        312.5
+      ]
+    },
+    {
+      "down": [
+        60,
+        312.5
+      ],
+      "button": "left"
+    },
+    {
+      "move": [
+        260,
+        312.5
+      ]
+    },
+    {
+      "up": [
+        260,
+        312.5
+      ],
+      "button": "left"
+    },
+    {
+      "move": [
+        0,
+        0
+      ]
+    },
+    {
+      "shot": "07-thumb-drag"
+    }
+  ]
+}

@@ -20,6 +20,8 @@ mod 未經審查也可以照常發布。沒有紀錄不代表作品有問題。�
 
 **你的作品由你管理。** 獨立 mod 若僅透過 Cubays mod SDK 的 C 介面與 Cubays 互動，就可以自行選擇授權條款，包括專有授權。複製或連結核心程式碼的行為若超出 SDK 授權例外的範圍，就不適用這項例外。詳見 Cubays 儲存庫中的 `LICENSE-EXCEPTION` 和 `sdk/LICENSE`。
 
+第一次撰寫 mod？請從 [mod 範本](https://github.com/Cubays/cubays-mod-template) 及其[入門指南](https://github.com/Cubays/cubays-mod-template/blob/main/GETTING-STARTED.zh-TW.md)開始。
+
 請遵守目標版本的 `docs/MODS.md` 所列的技術要求。社群 mod 也請遵守以下規範。
 
 - **保護使用者。** 不得夾帶惡意程式碼、竊取資料、破壞專案或干擾其他 mod。需要蒐集或上傳使用者資料時，請先說明用途並取得同意。
@@ -43,6 +45,7 @@ Cubays 鼓勵大家免費分享作品，也理解網路中繼、雲端儲存等�
 | 回報某個 mod 的問題 | 到該 mod 的儲存庫聯絡作者。 |
 | 回報安全問題 | 請私下回報，不要開公開的 Issue。詳見 [SECURITY.zh-TW.md](SECURITY.zh-TW.md)。 |
 | 提議新增或擴充核心服務 | 先查看現有服務、核心已掛鉤的函式及尚未結案的提案，再使用 **Service proposal** 表單。 |
+| 提出 Cubays 可以做的事，或說說接下來該做什麼 | 使用 **Idea** 表單。請先看看現有的想法（標籤 `idea`），若有和你相同的，請幫它按個讚。 |
 | 提交 PR | 公開儲存庫是發行版本的鏡像。維護者會將外部 PR 當作提案審閱，採納後自行整合變更，並在發布後附上對應版本的連結。 |
 
 ### 當你的 mod 需要存取 Cubase 內部功能

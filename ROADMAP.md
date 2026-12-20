@@ -8,7 +8,8 @@ For what is already shipped, see [CHANGELOG](CHANGELOG.md).
 
 ## Next
 
-- **1.3.0 (exploring): Cunity or Cunductor**: one of two ideas, chosen by what users ask for. Cunity: work on one Cubase project together, live. Cunductor: let AI assistants work with Cubase through MCP (the Model Context Protocol).
+- **1.3.0 (in progress): Cunductor**: let AI assistants work with Cubase through MCP (the Model Context Protocol).
+- **1.4.0 (exploring): Cunity, or another idea**: Cunity: work on one Cubase project together, live. Which one comes is chosen by what users ask for.
 - Investigate and fix UI stalls when switching or opening projects.
 
 ## Planned

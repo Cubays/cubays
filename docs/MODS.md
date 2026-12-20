@@ -1,5 +1,7 @@
 # Writing Cubays mods
 
+New to mods? Start with the [getting-started guide](https://github.com/Cubays/cubays-mod-template/blob/main/GETTING-STARTED.md) in the mod template: from the template to a mod loaded in Cubase, then the practices for every mod and for Cubase internals, a checklist before publishing and what to do when a mod does not load.
+
 A mod is a folder in `%APPDATA%\Cubays\mods\<id>\`. The folder name must equal `id` in
 `mod.json`. A release is a zip with that one top folder (same rule as Patchbay), installable
 from **Settings > Mods** ("Install .zip"; the **Mods** tab in the Lower Zone shows the same page) or by unpacking it into `mods\`.
@@ -65,10 +67,11 @@ which opens that file in the default web browser, offline and always the page of
 
 | key | meaning |
 |---|---|
+| `id` | the mod's id: the name of its folder in `mods\`, the tag of its log lines and the prefix of its command ids. At most 64 characters of letters, digits, `-`, `_` and `.`; starts with a letter or digit, does not end with `.`; the part before the first `.` is no Windows device name (`con`, `nul`, `com1`, ...); never `cubays` or `cubays.<anything>`, in any case. Install .zip and updates refuse an id outside these rules, and the loader skips a folder whose id is `cubays` or `cubays.<anything>`. It never changes once published (see *Key commands*). |
 | `name` | display name: a plain string (English) or `{ "en": "...", "zh": "..." }`; a missing `zh` falls back to `en` (and an empty name falls back to `id`). Settings > Mods, Lower Zone placeholders and notices show the name for Cubase's UI language. |
 | `description` | one line: a plain string (English) or `{ "en": "...", "zh": "..." }`; a missing `zh` shows `en`. Settings > Mods shows the text for Cubase's UI language. |
 | `repo` | optional `"owner/name"` of the GitHub repository whose releases carry this mod (see *Updates and the changelog*). Without it the update check skips the mod. |
-| `minCubays` | optional minimum Cubays version this mod needs (`"0.3.0"`: the core that has the API the mod calls without a `CU_HOST_HAS_FN` guard). Installing a zip (or an update) that needs a newer core is refused with a message that names both versions; the same check runs for updates found by the update check. Empty = any. |
+| `minCubays` | optional: the oldest Cubays the mod runs on (`"1.2.0"`). Installing a zip (or an update) that needs a newer core is refused with a message that names both versions; the same check runs for updates found by the update check. A mod folder copied into `mods\` by hand is not checked, so a mod still checks every function it calls with `CU_HOST_HAS_FN` before it registers anything. Empty = any. |
 | `cubase` | Cubase builds the mod's own internals were verified on: only a mod with a touchpoint table (see [Rules for a mod's own internals](#rules-for-a-mods-own-internals)) lists them. `16.0.10` matches Cubase 16.0.10 (file version `16.0.10.<build>`) and nothing else; `16.0.10.208` pins one build. A mod that reaches Cubase only through core services leaves it empty and sets `minCubays`: the core runs no mod on a Cubase build without a verified map, and a core update that adds the map runs the mod unchanged. Empty = any. A mismatch keeps the mod off and Settings > Mods says why. |
 | `dll` | native part. The loader runs a **shadow copy** of it (`%LOCALAPPDATA%\Cubays\shadow`), with the mod folder on the DLL search path for its own dependencies. Use `H->modDir` to find your files, never the DLL's own path. |
 | `skin` | XML files merged into Cubase's live skin before mods start. Use unique template names (prefix with your id); existing templates are not replaced. |
@@ -79,7 +82,7 @@ which opens that file in the default web browser, offline and always the page of
 | `zones` | optional array of supported zones (`"lower"`, `"right"`, `"left"`, `"channel"`, e.g. `["lower", "right"]`). Lets Settings > Mods display the **Location** selector even while the mod is disabled. Runtime calls to `zoneTabRegisterIn` also declare supported zones. |
 | `defaultZone` | optional `"lower"` (default), `"right"`, `"left"` or `"channel"`: initial zone when a multi-zone mod has no saved user choice in `mods.json`. |
 
-The id `cubays` is reserved. Enable/disable state and per-mod zone placement live in
+The ids `cubays` and `cubays.<anything>` are reserved (see the `id` row). Enable/disable state and per-mod zone placement live in
 `%APPDATA%\Cubays\mods.json` (`{"disabled": ["id"], "zones": {"id": "right"}}`), written by
 **Settings > Mods** (and the Lower Zone Mods tab). Toggling a mod or switching its Location there applies live without
 restarting Cubase.
@@ -95,8 +98,9 @@ restarting Cubase.
 - Keep the mod's name in English in every language: in `name`, its zone tab title and its window titles. A translated name
   is still allowed. Cubays' own mods always use the English name.
 - Write the mod's text in English first; every other language is a translation of the English text.
-- Offer the mod's other text (labels, tooltips, messages, settings, `description`) in the languages Cubase offers. Use
-  Cubase's own wording for Cubase's terms (see [Cubase localization](#cubase-localization)).
+- Offer the mod's other text (labels, tooltips, messages, settings, `description`) in the languages Cubase offers that
+  Cubays can show (today `en` and `zh`: `mod.json` text takes these two, and `uiLanguage()` answers `"zh"` or `"en"`).
+  Use Cubase's own wording for Cubase's terms (see [Cubase localization](#cubase-localization)).
 
 **Mods tab.** Cubays' own **Mods** tab is a Lower Zone tab of its own (beside MixConsole) showing the same page as
 Settings > Mods, with its own search. **Settings > Mods > Cubays > Mods tab** puts it in the Lower Zone (default) or
@@ -157,8 +161,8 @@ A release of a mod is a GitHub release whose tag is its version (`v1.2.0` or `1.
 `<digest>  <zip name>`). The download is checked against the `.sha256` before anything is installed; a release without it
 cannot be installed from the page. The zip goes through the normal install path: the mod must be the one that asked, it
 must run on this core (`minCubays`), a mod the user switched off stays off, and one that cannot reload applies at the next
-Cubase restart. `tools/publish_mod.py <id> --zip <dist>` writes the zip and its `.sha256` and refuses a zip without the
-CHANGELOG files. Cubays itself updates through its setup (`Cubays-Setup-<version>.exe` and `.sha256`): **Install Update**
+Cubase restart. The [mod template](https://github.com/Cubays/cubays-mod-template)'s `build.ps1` writes the zip (with the
+CHANGELOG files) and its `.sha256`. Cubays itself updates through its setup (`Cubays-Setup-<version>.exe` and `.sha256`): **Install Update**
 downloads it, checks it and starts it, and the setup asks for Cubase to be closed; the page says "Setup started" until Cubase has been restarted (a cancelled setup is offered again by **Check for updates**).
 
 **Changelog.** **Changelog** in a mod's row (and in the **Cubays** section for the core) shows what changed in each version,
@@ -294,6 +298,15 @@ named in `mod.json` (other files in the folder are ignored):
 - nothing is unloaded while one of your callbacks is on the stack (for example while a dialog you
   opened is showing); the reload waits.
 
+Who undoes what, at unload and after a failed start (see *Native entry points*):
+
+| The core drops | `CubaysModExit` (and the mod's own failure path) undoes |
+|---|---|
+| event and setting subscriptions, key command handlers, service registrations, tab and Inspector section views (they show a placeholder until the same id is registered again), top-bar popups, embedded GUIs and child views it hosts for the mod, `postToUi` work that has not run, the mod's code patches | worker threads, Win32 timers, windows and other resources the mod created itself, hooks it placed in other DLLs, Cubase objects it changed through a touchpoint, and its own state |
+
+Work queued with `postToUi` that is dropped is never called, so a context allocated for it must be freed by the mod's
+teardown too, not only by the task.
+
 ## Native entry points
 
 ```cpp
@@ -337,6 +350,22 @@ or declines. `CU_HOST_HAS` / `CU_HOST_HAS_FN` also compare `apiVersion` with the
 reuses a slot, or grows the table, bumps `CUBAYS_API_VERSION` and, in the same commit, extends `CU_HOST_COMMON_SIZE_GEN` and
 `CU_HOST_FIELD_GEN` in `cubays.h` with a row for the new generation (`makeHostTable` applies them, nothing there changes).
 
+**Start order and a failed start.** Check first what changes nothing: every post-1.0 function the mod calls
+(`CU_HOST_HAS_FN`), the services it needs, and, for a mod with internals, the trust check and every touchpoint resolved.
+Then register. Hooks and code patches go in last, after everything that can fail, and every detour starts with a live
+gate (set when the start succeeded, cleared first in the teardown) so that it calls straight through while the mod is
+inactive or stopping. A non-zero return keeps the mod inactive: Settings > Mods shows that it did not start, the mod's
+own log line says why. Then:
+
+- A mod that never called `hook` or `hookSymbol` and has no code patch left: the core drops what it registered, calls
+  `CubaysModExit` and unloads the DLL. Code patches are reverted first; if one cannot be, the mod is treated as below.
+- A mod that called `hook` or `hookSymbol` (even one that failed): a hook cannot be removed, so the DLL stays mapped until
+  Cubase exits and `CubaysModExit` is **not** called; the core drops what the mod registered and calls it no more. The
+  mod's failure path runs its own teardown before it returns, and its detours stay in place behind the closed gate.
+- A zone tab or Inspector section registered by the failed start for the first time is removed; one that existed before
+  keeps its place and shows a placeholder until a start registers the same id again. A mod does not unregister its tabs
+  on a failure.
+
 Build with MSVC x64, `/MD`, release STL (`_ITERATOR_DEBUG_LEVEL=0`), and `NOMINMAX` if you include
 `<windows.h>`. `CubaysModMain` runs on the UI thread right after Cubase started its services: the skin
 is loaded, no project window exists yet.
@@ -359,12 +388,14 @@ here that explains them.
 | Skin | skin XML templates, controllers and values, template extensions |
 | Tracks and plug-ins | tracks, inserts, parameters, Quick Controls, modulators |
 | Project | project folder, per-project data, Edit History |
-| Editing | events, selection, colour (no API yet) |
+| Editing | colour (services); events and selection (no API yet) |
 | Commands | key commands |
-| Internals | symbols, hooks, code patches, services |
+| Services | the service tables: how to get one and guard its functions; each service belongs to the category it serves |
+| Internals | symbols, hooks, code patches, the `cubays.internals` checks, a mod's own internals |
 
 The older layer names still appear in the text: layer 1 is skin XML (*Skin*), layer 2 is the services (every category
-except *Skin* and *Internals*), layer 3 is *Internals*. Prefer layer 2.
+except *Skin* and *Internals*, the core services included), layer 3 is *Internals*. Prefer layer 2. A mod that uses
+core services but no internals needs no adapter, no touchpoint table and no `cubase` list.
 
 ## Basics
 
@@ -377,6 +408,8 @@ see the `dll` row of *mod.json*).
 
 - `log(self, level, fmt, ...)` writes one printf-style line to the Cubays log, tagged with the mod id. Levels:
   `CU_LOG_DEBUG`, `CU_LOG_INFO`, `CU_LOG_WARN`, `CU_LOG_ERROR` (any other value is logged as INFO). Any thread.
+  DEBUG lines are written only when the log level is `debug`: the environment variable `CUBAYS_LOG_LEVEL=debug` set
+  before Cubase starts, or `"logLevel": "debug"` in `style.json` (see *Loader configuration*); the variable wins.
 - `postToUi(self, fn, ctx)` runs `fn(ctx)` later on Cubase's UI thread. Any thread. It never runs inside the call (see
   *Callback and event delivery*), and work that has not run when the mod unloads is dropped.
 - `settingGet`, `settingSet`, `settingGetInt`, `settingSetInt`, `settingGetBool`, `settingSetBool`, `settingSubscribe` and
@@ -417,7 +450,7 @@ subscriptions are also dropped when it unloads (the first step of the unload ord
   `insertTopbarState`, ...) or while any mod callback (`paint`, `mouse`, `key`, `timer`, `onEvent`,
   `onEmbed`, `onVisibility`, ...) is on the stack. Pending model changes coalesce and fire on the UI
   thread immediately after the outermost mod callback unwinds.
-- **Model calls** follow the two-class contract in *Model* below; `cubays-preview` does too.
+- **Model calls** follow the two-class contract in *Model* below.
 - **Synchronous (lifecycle-critical):** `CuEmbedEventFn` (`CU_EMBED_CLOSED_*`, `CU_EMBED_RESIZED`),
   `CuCanvasVisibilityFn`, `CuCanvasClass.resized` / `detached` / `destroyed`, and `CU_EVENT_SHUTDOWN`
   run synchronously so mods release handles and views before Cubase destroys or persists native
@@ -510,7 +543,8 @@ if (CU_HOST_HAS_FN(H, inspectorSectionRegister))
 - **Ids:** section ids and zone tab ids are one namespace (both live under `project:leftzone:<id>`
   in Cubase's zone registry), whichever zone the tab is in: a section cannot take a registered tab's
   id (-5), a tab cannot take a section's (`zoneTabRegisterIn` -7), and `inspectoraudio` (Cubase's
-  section list) is neither. Prefix ids with the mod id.
+  section list) is neither. Start ids with the mod id or name, and never change one once published: Cubase keeps a
+  tab's and a section's place under it.
 - **Track types:** `trackTypes` is a `CuTrackType` mask; the section is hidden for the others
   (Cubase's own item condition). A change applies when Cubase next builds the Inspector (track
   selection). A folder track's Inspector has no section list, so `CU_TRACK_FOLDER` never shows one.
@@ -714,7 +748,6 @@ indicator. Power and bypass continue to use `insertActive`/`setInsertActive` and
 Check `CU_HOST_HAS_FN(H, insertTopbarState)` (or `CU_HOST_HAS_FN(H, insertQcFocusLockedName)` —
 checks `host->structSize` before reading the pointer so older 840-byte cores are never read past
 their end; NULL when top-bar symbols are unmapped or Cubase's listeners cannot be detached again).
-`cubays-preview` also provides scene-backed mocks for offline visual testing.
 
 - **State & change notifications:** Call `H->insertTopbarState(ins, &st)` to read both capabilities
   (`hasAutomation`, `hasAB`, `hasSidechain`, `hasMidiInput`, `multiProgram`, `supportsModulation`,
@@ -980,6 +1013,8 @@ Guard both new calls with `CU_HOST_HAS_FN(H, floatWindowCanvas)` / `canvasFloatW
 A canvas (`CuCanvas`) is the drawing surface of a zone tab, a track Inspector section, a floating window or a popup. Your
 `CuCanvasClass` callbacks receive it, and one class can back several live canvases (one per project window). Everything
 below is in canvas DIPs (device-independent pixels); colours are `0xAARRGGBB`.
+
+To look at a canvas without Cubase, build `cubays-preview` from the [Cubays repository](https://github.com/Cubays/cubays/blob/main/tools/preview/README.md): it draws your mod's canvas from a scene file, as PNG files or in a live window.
 
 ### Canvas state and input
 
@@ -1584,8 +1619,7 @@ int len = CU_HOST_HAS_FN(H, projectDir) ? H->projectDir(dir, sizeof(dir)) : 0;
 
 Copies the folder containing the active Cubase project (UTF-8, no trailing backslash unless drive
 root like `C:\`) into `buf` and returns the full UTF-8 byte length, or `0` when no saved project
-path is available. Works in both Lower Zone and Right Zone (and in `cubays-preview` via scene
-`"projectDir"`).
+path is available. Works in both Lower Zone and Right Zone.
 
 ### Per-project data (check `CU_HOST_HAS_FN`)
 
@@ -1822,6 +1856,116 @@ if (CU_HOST_HAS_FN(H, commandSetHandler)) H->commandSetHandler(H, "togglePitchLo
   Cubase). A disabled mod that cannot unload before the restart (hooks) still runs and still gets its keys. The core
   drops your callbacks before `CubaysModExit`; after a hot reload, set them again in `CubaysModMain`.
 
+## Services (service tables)
+
+New Cubase functions for mods come as core services (Cubays 1.0.0): named function tables, one per category, each with
+its own version and its own header in `cubays/`. One `CuHost` slot serves every category, and a category grows without
+touching `CuHost`. Check `CU_HOST_HAS_FN(H, service)` before using it; on an older core the typed getter returns `NULL`.
+
+```cpp
+#include <cubays/service_color.h>
+
+const CuColorApi* color = cuGetColorApi(H);         // in CubaysModMain; NULL without the service
+if (CU_SVC_HAS_FN(CuColorApi, color, trackColorGet)) {
+    CuColorTrackInfo ci{};
+    ci.structSize = sizeof ci;
+    if (color->trackColorGet(track, &ci) == CU_COLOR_OK) { /* ci.mode, ci.slot, ci.resolvedArgb */ }
+}
+```
+
+Each service belongs to the category it serves (*Editing* for the colour services, *Skin* for `cubays.exp.skin`) and is
+layer 2; `cubays.internals`, the checks for a mod's own internals, is described under [Internals](#internals-layer-3).
+
+- `service(self, name, abiVersion)` returns the table of the service `name` for exactly that ABI version, or `NULL`:
+  `self` is not your live table, you are not on the UI thread, Cubays is shutting down (from the start of Cubase's
+  exit, also during `CubaysModExit`), the name or that version is unknown, or the service is not available on this
+  Cubase build (symbols missing, symbol map not trusted, a failed check). A service starts on its first request and is
+  tried once per session: when it is not available, every later request answers `NULL` too (logged once per mod).
+  Use the typed getter of the service's header (`cuGet<Category>Api`) instead of calling `service` yourself.
+- A table lives until Cubase exits and never changes once returned: keep the pointer, also across your own
+  `CubaysModExit`. Every table starts with the same 16 bytes (`abiVersion`, `structSize`, `flags`, `reserved`), then
+  only function pointers. Guard every call with `CU_SVC_HAS_FN(Type, table, function)`: a function a newer header has
+  but the running core lacks lies past `structSize`, one not available on this Cubase build is `NULL`.
+- Versions: within one `abiVersion` functions are only ever appended (never reordered, removed or retyped). A breaking
+  change is a new `abiVersion`, served beside the old one, so a built mod keeps working.
+- Struct sizes: a struct you pass to a service or get back from one starts with `structSize`: set it to `sizeof` of the
+  struct you were built with. The core reads or writes only the part inside both that size and its own struct, so a
+  struct can grow at its end in a later 1.x release without breaking a built mod (a field your struct lacks reads as
+  zero). In a struct the core fills, a field the running core does not know keeps what you put there (start from
+  `{0}`), and `structSize` is not changed. A size below the first version's, and 0, is refused (`readState` skips such a
+  `metaOut` and still reads the state). A struct the core passes to a callback carries its
+  `structSize` too: check it before you read a field added after 1.2.0 (there is none yet). Plain values of fixed layout
+  (`CuPluginListEntry`, `CuMixerValueKey`) have none. The service headers pin the size and every field offset of each
+  struct with `CU_SERVICE_LAYOUT_CHECK`.
+- Names: `cubays.<category>` (stable) and `cubays.exp.<category>` (experimental, may change before it graduates) are
+  the core's; a fork of the core that adds its own uses `<vendor>.<category>`. Names are `[a-z0-9._-]`, at most 64.
+- Experimental services: within one `abiVersion` functions are still only appended, and a breaking change is a new
+  `abiVersion`; unlike stable `cubays.*`, the core may stop serving an old `abiVersion` of `cubays.exp.*`, so an old
+  mod gets `NULL` and stays inactive instead of crashing.
+- Threads: request on the UI thread. A service's functions are UI thread only unless its header marks them "any thread".
+- A mod that uses services but installs no hooks itself still hot-reloads: whatever it registered with a service is
+  dropped by the core before its DLL is unloaded.
+
+### `cubays.exp.plugins` v1 (`cubays/service_plugins.h`, experimental)
+
+New in Cubays 1.2.0 (`NULL` on a 1.0.0 core). UI-thread-only (except `inSynthSetFx`, any thread). Requires a trusted symbol map and all plug-in symbols/vtables/hooks; returns `NULL` on any miss. Use `cuGetPluginsApi(H)`.
+
+| Function | Answers |
+|---|---|
+| `exists(id)` | 1 if `id` resolves to a live Cubase device node |
+| `describe(id, out)` | fills `kind` (track instrument, F11 rack instrument regardless of output state, insert, or none), `editorOpen` (`"ActionFlags"` bit 2), `rackOutputActive`, and `classId` |
+| `list(filterFlags, out, cap)` | count-or-fill enumeration matching `CU_PLIST_TRACK_INSTRUMENTS`, `CU_PLIST_RACK_INSTRUMENTS` (bound), `CU_PLIST_UNBOUND_RACK` (unbound, standalone or OR'd), and `CU_PLIST_OPEN_INSERTS` |
+| `editorOpen(id)` | 1 if `"ActionFlags"` bit 2 is set (windowized plug-in window; distinct from `insertEditorShown`) |
+| `deviceIdOfInsert(ins)` | maps a live `CuInsert` handle to its `CuDeviceId` |
+| `paramTagBase()` | Cubase's VST3 parameter tag base (`0x1069` on 16.0.5; the built-in map for 16.0.10.208 holds the same value, not yet probed) |
+| `inSynthSetFx()` | 1 iff the calling thread is inside `ASynthSlot::setFx` (any thread) |
+| `readState(id, maxBytes, onState, user, metaOut)` | reads component + controller state + preset name synchronously into `onState` |
+| `writeState(id, state, onRestoredParam, paramUser, msOut)` | restores component + controller state + preset name, resyncs Cubase, and reports restored params |
+| `pickAutomatableParam(id, fromEnd, out)` | finds the first or last automatable, non-readonly VST3 parameter (`tag`, `normalized`, `titleUtf8`: 512 bytes, holds any VST3 parameter title) |
+| `subscribeEvents(self, cbs, user)` / `unsubscribeEvents(self, token)` | UI-thread `onRestartComponent`, `onLoadPresetBegin`, `onLoadPresetEnd` notifications |
+
+### `cubays.exp.mixer_history` v1 (`cubays/service_mixer_history.h`, experimental)
+
+New in Cubays 1.2.0 (`NULL` on a 1.0.0 core). UI-thread-only. Requires a trusted symbol map and all MixConsole History symbols/vtables/hooks; returns `NULL` on any miss. Use `cuGetMixerHistoryApi(H)`.
+
+| Function | Answers |
+|---|---|
+| `subscribe(self, cbs, user)` / `unsubscribe(self, token)` | UI-thread `onGate` (`CU_MH_DENY > CU_MH_ALLOW > CU_MH_PASS`), `onChangeBound`, `onCommitIdlePre`, `onCommitIdlePost`, `onUndoRedo`, `onChangeFreed`, `onFormatName`; `CU_MH_FLAG_FIXUP_CHANNEL_BIND` makes the core repair how Cubase binds an entry to its device before `onChangeBound`: an entry that Cubase binds to a channel again (Delete Track, then Project Undo) keeps the device it was recorded for, and an entry of an F11 rack instrument, which Cubase leaves without a channel, gets the instrument's active output channel |
+| `hostClockSec(outSec)` / `trackerState(out)` | reads Cubase's transport clock and active tracker `ProjectData` snapshot |
+| `readGateValueNormalized(ctx, outNorm)` | lazily reads the gated parameter's normalized float inside `onGate` |
+| `changeInfo(change, out)` | reads plain fields of a live opaque `CuMixerChangeId` (ABA-safe) |
+| `resetMergeWindow()` | clears Cubase's merge window timestamp on the active project |
+| `listPendingKeys`, `listStagedKeys`, `probeKey`, `erasePendingKey`, `eraseStagedKey`, `flushStaged` | queue inspection and pruning helpers valid inside `onCommitIdlePre` (`probeKey` fills a `CuMixerKeyStatus`: set its `structSize` first) |
+| `pushValueCarrier(devId, paramTag, paramValue, anchorTitleUtf8, suffixUtf8, titleOutUtf8, titleOutCap, diagOut)` | adds an entry to the MixConsole History that carries no value change: it names parameter `paramTag` of plug-in `devId` and stores `paramValue` as both its Undo and Redo value, so Undo / Redo of it changes nothing and exists to be noticed in `onUndoRedo`. The title is `<device> / <suffixUtf8>`: the device part is Cubase's own title for the entry with the parameter part cut off (`anchorTitleUtf8` is the parameter's title, to find where that part starts). Returns the entry's change id (the id the callbacks report; the History owns the entry, nothing to release) or 0, with `*diagOut` saying why (a `CuCarrierDiag`); the final title is copied to `titleOutUtf8` as UTF-8, cut at a code point boundary to `titleOutCap` bytes |
+| `retitleChange(change, suffixUtf8)` | renames a live entry to `<device> / <suffixUtf8>` (the device part is what its title has before the first ` / `) |
+
+`CuCarrierDiag` says why `pushValueCarrier` returned 0. `CU_CAR_OK`: it was not tried (not called on the UI thread, Cubays shutting down, `devId` 0 or `suffixUtf8` NULL). While building the entry: `CU_CAR_NO_SERVICE` and `CU_CAR_ALLOC_FAILED` (nothing was built), `CU_CAR_NO_CHANNEL` (the entry could not be bound to an output channel), `CU_CAR_FAULT_CONSTRUCT`. While adding it to the History: `CU_CAR_EMPTY_ACTION` (the entry held no change, or Cubase dropped it at once), `CU_CAR_NO_CHANNEL_AT_COMMIT` (the entry had lost its channel since building), `CU_CAR_FAULT_COMMIT`. After `CU_CAR_NO_CHANNEL`, `CU_CAR_FAULT_CONSTRUCT` and `CU_CAR_FAULT_COMMIT` Cubase objects may be left half built: do not call it again in this session. After the others no entry is left and a later call may succeed.
+
+### `cubays.exp.color` v1 (`cubays/service_color.h`)
+
+Experimental UI-thread service (Cubays 1.2.0; requires a verified symbol map; `cuGetColorApi(host)` returns `NULL` otherwise):
+
+- **Active-project palette:** `paletteInfo`, `paletteGet`, `paletteFind` (`CU_COLOR_FIND_ARGB` / `CU_COLOR_FIND_NAME`), `paletteAppend` (refuses with `CU_COLOR_SETTINGS_LOCKED` when Settings colour-set page is unreachable), `paletteReplace` (one Edit History step), `paletteDelete` (atomic project remap + slot removal in one outermost History group; refuses when an undo group is already open or Settings is unreachable).
+- **Track colours (`CuTrack`):** `trackColorGet` (reads direct `'Colr'`, palette `'Farb'`, resolved colour, and track default via live track-walk validation), `tracksColorSet` (applies `CU_COLOR_MODE_DEFAULT` or bounds-checked `CU_COLOR_MODE_SLOT` in one History step; `CU_COLOR_MODE_DIRECT` returns `CU_COLOR_UNAVAILABLE` in v1).
+- **Standalone live preview:** `trackPreviewBegin`, `previewSet`, `previewFlush`, `previewEnd` (non-undoable direct `'Colr'` preview restored losslessly on end, mod disconnect, or shutdown; rejects popup preview tokens with `CU_COLOR_BAD_ARG`).
+- **Native HSV picker:** `pickerCreate`, `pickerCreateView`, `pickerFromSite`, `pickerRead`, `pickerWrite`, `pickerRelease` (core-owned window placeholder and deferred `ViewController` release).
+
+### `cubays.exp.color_popup` v1 (`cubays/service_color_popup.h`)
+
+Experimental UI-thread service (Cubays 1.2.0) for `ColorSelectorPopupPanel` extensions (Colorize, Track, Event, and Add Track popups; includes `<cubays/service_color.h>`):
+
+- **Lifecycle & facts:** `attach`, `detach`, `info`, `readTargetColor`, `selectColorAt`, `paletteGet`, `paletteFind`, `paletteAppend`.
+- **Actions & watchers:** `applySlot`, `deleteSlot` (enforces `settingsReachable`, `paletteMatchesActive`, and no open undo group; includes Add Track `-1` reset), `raiseMaxOnOpen`, `watch` / `unwatch` (events for colorIndex, Default and the popup going away; `info` tells which values `watch` follows), `hitTest`.
+- **Popup-scoped live preview:** `previewPreflight`, `previewBegin`, `previewSet`, `previewFlush`, `previewEnd`, `previewCheck` (`CU_COLOR_PREVIEW_CHECK_ACTIVE_PROJECT`, `_POPUP_ROOT`, `_SELECTION`). All active previews, watchers, and handles are torn down deterministically on mod unload, fault disconnect, or shutdown.
+
+### `cubays.exp.skin` v1 (`cubays/service_skin.h`)
+
+Experimental UI-thread service (Cubays 1.2.0) for native skin controllers and windows:
+
+- `valueSetActive` / `valueIsActive`: validates `CuController` against live core controllers and toggles `IValue::setActive` / `isActive` on `Value`, `IntValue`, `IntDefValue`, and `StringValue`.
+- `viewWindowHwnd`: returns the Win32 `HWND` (`void*`) of a live attached `CuView`'s `UPanel` / `UPopupWindow` window, or `NULL` (any other window class, unrealized, or off the UI thread).
+- `viewCloseWindow`: closes only exact `UPanel` or `UPopupWindow` windows (never Cubase's main project window).
+
 ## Internals (layer 3)
 
 ```cpp
@@ -1917,51 +2061,26 @@ if (h > 0) {
   (`patchCode` / `patchSymbol`) are still reverted at exit, so a detour that stays enabled must keep working
   against stock bytes. At exit the core may also rewrite a kept hook's registered `original` variable (to skip non-kept hooks below it on the same function), so a kept detour must always call down through that same variable, never a copy of its value. After shutdown the core refuses every new hook install and every new `patchCode` / `patchSymbol` (`CU_PATCH_ERR_FAILED`).
 
-### Services (service tables)
+### `cubays.internals` v1 (`cubays/service_internals.h`, every function any thread)
 
-New Cubase functions for mods come as core services (Cubays 1.0.0): named function tables, one per category, each with
-its own version and its own header in `cubays/`. One `CuHost` slot serves every category, and a category grows without
-touching `CuHost`. Check `CU_HOST_HAS_FN(H, service)` before using it; on an older core the typed getter returns `NULL`.
+The checks a mod with its own internals makes before it resolves anything. The trust check has four outcomes, and each
+function is guarded on its own (the typed getter proves only the 16-byte header):
 
 ```cpp
 #include <cubays/service_internals.h>
 
 const CuInternalsApi* in = cuGetInternalsApi(H);   // in CubaysModMain; NULL on a core before 1.0.0
-if (CU_SVC_HAS_FN(CuInternalsApi, in, symbolsTrusted) && !in->symbolsTrusted())
-    H->log(H, CU_LOG_WARN, "offsets not trusted: %s", in->trustNote());
+if (!in || !CU_SVC_HAS_FN(CuInternalsApi, in, symbolsTrusted)) {   // no service, or no trust check in it: refuse
+    H->log(H, CU_LOG_ERROR, "no trust check on this core: no internals used");
+    return 1;                                       // after the mod's teardown, as on any failed start
+}
+if (!in->symbolsTrusted()) {                        // not trusted: refuse, with the reason when there is one
+    H->log(H, CU_LOG_ERROR, "offsets not trusted: %s",
+           CU_SVC_HAS_FN(CuInternalsApi, in, trustNote) ? in->trustNote() : "no reason given");
+    return 1;
+}
+// trusted: resolve every entry of the mod's own table next
 ```
-
-- `service(self, name, abiVersion)` returns the table of the service `name` for exactly that ABI version, or `NULL`:
-  `self` is not your live table, you are not on the UI thread, Cubays is shutting down (from the start of Cubase's
-  exit, also during `CubaysModExit`), the name or that version is unknown, or the service is not available on this
-  Cubase build (symbols missing, symbol map not trusted, a failed check). A service starts on its first request and is
-  tried once per session: when it is not available, every later request answers `NULL` too (logged once per mod).
-  Use the typed getter of the service's header (`cuGet<Category>Api`) instead of calling `service` yourself.
-- A table lives until Cubase exits and never changes once returned: keep the pointer, also across your own
-  `CubaysModExit`. Every table starts with the same 16 bytes (`abiVersion`, `structSize`, `flags`, `reserved`), then
-  only function pointers. Guard every call with `CU_SVC_HAS_FN(Type, table, function)`: a function a newer header has
-  but the running core lacks lies past `structSize`, one not available on this Cubase build is `NULL`.
-- Versions: within one `abiVersion` functions are only ever appended (never reordered, removed or retyped). A breaking
-  change is a new `abiVersion`, served beside the old one, so a built mod keeps working.
-- Struct sizes: a struct you pass to a service or get back from one starts with `structSize`: set it to `sizeof` of the
-  struct you were built with. The core reads or writes only the part inside both that size and its own struct, so a
-  struct can grow at its end in a later 1.x release without breaking a built mod (a field your struct lacks reads as
-  zero). In a struct the core fills, a field the running core does not know keeps what you put there (start from
-  `{0}`), and `structSize` is not changed. A size below the first version's, and 0, is refused (`readState` skips such a
-  `metaOut` and still reads the state). A struct the core passes to a callback carries its
-  `structSize` too: check it before you read a field added after 1.2.0 (there is none yet). Plain values of fixed layout
-  (`CuPluginListEntry`, `CuMixerValueKey`) have none. The service headers pin the size and every field offset of each
-  struct with `CU_SERVICE_LAYOUT_CHECK`.
-- Names: `cubays.<category>` (stable) and `cubays.exp.<category>` (experimental, may change before it graduates) are
-  the core's; a fork of the core that adds its own uses `<vendor>.<category>`. Names are `[a-z0-9._-]`, at most 64.
-- Experimental services: within one `abiVersion` functions are still only appended, and a breaking change is a new
-  `abiVersion`; unlike stable `cubays.*`, the core may stop serving an old `abiVersion` of `cubays.exp.*`, so an old
-  mod gets `NULL` and stays inactive instead of crashing.
-- Threads: request on the UI thread. A service's functions are UI thread only unless its header marks them "any thread".
-- A mod that uses services but installs no hooks itself still hot-reloads: whatever it registered with a service is
-  dropped by the core before its DLL is unloaded.
-
-#### `cubays.internals` v1 (`cubays/service_internals.h`, every function any thread)
 
 | Function | Answers |
 |---|---|
@@ -1974,66 +2093,6 @@ if (CU_SVC_HAS_FN(CuInternalsApi, in, symbolsTrusted) && !in->symbolsTrusted())
 
 Header-only helpers that need no core (`vcall`, `isTypeOf`, FString reads) are in
 [`cubays/internals.hpp`](#header-only-helpers-cubaysinternalshpp).
-
-#### `cubays.exp.plugins` v1 (`cubays/service_plugins.h`, experimental)
-
-New in Cubays 1.2.0 (`NULL` on a 1.0.0 core). UI-thread-only (except `inSynthSetFx`, any thread). Requires a trusted symbol map and all plug-in symbols/vtables/hooks; returns `NULL` on any miss. Use `cuGetPluginsApi(H)`.
-
-| Function | Answers |
-|---|---|
-| `exists(id)` | 1 if `id` resolves to a live Cubase device node |
-| `describe(id, out)` | fills `kind` (track instrument, F11 rack instrument regardless of output state, insert, or none), `editorOpen` (`"ActionFlags"` bit 2), `rackOutputActive`, and `classId` |
-| `list(filterFlags, out, cap)` | count-or-fill enumeration matching `CU_PLIST_TRACK_INSTRUMENTS`, `CU_PLIST_RACK_INSTRUMENTS` (bound), `CU_PLIST_UNBOUND_RACK` (unbound, standalone or OR'd), and `CU_PLIST_OPEN_INSERTS` |
-| `editorOpen(id)` | 1 if `"ActionFlags"` bit 2 is set (windowized plug-in window; distinct from `insertEditorShown`) |
-| `deviceIdOfInsert(ins)` | maps a live `CuInsert` handle to its `CuDeviceId` |
-| `paramTagBase()` | Cubase's VST3 parameter tag base (`0x1069` on 16.0.5; the built-in map for 16.0.10.208 holds the same value, not yet probed) |
-| `inSynthSetFx()` | 1 iff the calling thread is inside `ASynthSlot::setFx` (any thread) |
-| `readState(id, maxBytes, onState, user, metaOut)` | reads component + controller state + preset name synchronously into `onState` |
-| `writeState(id, state, onRestoredParam, paramUser, msOut)` | restores component + controller state + preset name, resyncs Cubase, and reports restored params |
-| `pickAutomatableParam(id, fromEnd, out)` | finds the first or last automatable, non-readonly VST3 parameter (`tag`, `normalized`, `titleUtf8`: 512 bytes, holds any VST3 parameter title) |
-| `subscribeEvents(self, cbs, user)` / `unsubscribeEvents(self, token)` | UI-thread `onRestartComponent`, `onLoadPresetBegin`, `onLoadPresetEnd` notifications |
-
-#### `cubays.exp.mixer_history` v1 (`cubays/service_mixer_history.h`, experimental)
-
-New in Cubays 1.2.0 (`NULL` on a 1.0.0 core). UI-thread-only. Requires a trusted symbol map and all MixConsole History symbols/vtables/hooks; returns `NULL` on any miss. Use `cuGetMixerHistoryApi(H)`.
-
-| Function | Answers |
-|---|---|
-| `subscribe(self, cbs, user)` / `unsubscribe(self, token)` | UI-thread `onGate` (`CU_MH_DENY > CU_MH_ALLOW > CU_MH_PASS`), `onChangeBound`, `onCommitIdlePre`, `onCommitIdlePost`, `onUndoRedo`, `onChangeFreed`, `onFormatName`; `CU_MH_FLAG_FIXUP_CHANNEL_BIND` makes the core repair how Cubase binds an entry to its device before `onChangeBound`: an entry that Cubase binds to a channel again (Delete Track, then Project Undo) keeps the device it was recorded for, and an entry of an F11 rack instrument, which Cubase leaves without a channel, gets the instrument's active output channel |
-| `hostClockSec(outSec)` / `trackerState(out)` | reads Cubase's transport clock and active tracker `ProjectData` snapshot |
-| `readGateValueNormalized(ctx, outNorm)` | lazily reads the gated parameter's normalized float inside `onGate` |
-| `changeInfo(change, out)` | reads plain fields of a live opaque `CuMixerChangeId` (ABA-safe) |
-| `resetMergeWindow()` | clears Cubase's merge window timestamp on the active project |
-| `listPendingKeys`, `listStagedKeys`, `probeKey`, `erasePendingKey`, `eraseStagedKey`, `flushStaged` | queue inspection and pruning helpers valid inside `onCommitIdlePre` (`probeKey` fills a `CuMixerKeyStatus`: set its `structSize` first) |
-| `pushValueCarrier(devId, paramTag, paramValue, anchorTitleUtf8, suffixUtf8, titleOutUtf8, titleOutCap, diagOut)` | adds an entry to the MixConsole History that carries no value change: it names parameter `paramTag` of plug-in `devId` and stores `paramValue` as both its Undo and Redo value, so Undo / Redo of it changes nothing and exists to be noticed in `onUndoRedo`. The title is `<device> / <suffixUtf8>`: the device part is Cubase's own title for the entry with the parameter part cut off (`anchorTitleUtf8` is the parameter's title, to find where that part starts). Returns the entry's change id (the id the callbacks report; the History owns the entry, nothing to release) or 0, with `*diagOut` saying why (a `CuCarrierDiag`); the final title is copied to `titleOutUtf8` as UTF-8, cut at a code point boundary to `titleOutCap` bytes |
-| `retitleChange(change, suffixUtf8)` | renames a live entry to `<device> / <suffixUtf8>` (the device part is what its title has before the first ` / `) |
-
-`CuCarrierDiag` says why `pushValueCarrier` returned 0. `CU_CAR_OK`: it was not tried (not called on the UI thread, Cubays shutting down, `devId` 0 or `suffixUtf8` NULL). While building the entry: `CU_CAR_NO_SERVICE` and `CU_CAR_ALLOC_FAILED` (nothing was built), `CU_CAR_NO_CHANNEL` (the entry could not be bound to an output channel), `CU_CAR_FAULT_CONSTRUCT`. While adding it to the History: `CU_CAR_EMPTY_ACTION` (the entry held no change, or Cubase dropped it at once), `CU_CAR_NO_CHANNEL_AT_COMMIT` (the entry had lost its channel since building), `CU_CAR_FAULT_COMMIT`. After `CU_CAR_NO_CHANNEL`, `CU_CAR_FAULT_CONSTRUCT` and `CU_CAR_FAULT_COMMIT` Cubase objects may be left half built: do not call it again in this session. After the others no entry is left and a later call may succeed.
-
-#### `cubays.exp.color` v1 (`cubays/service_color.h`)
-
-Experimental UI-thread service (Cubays 1.2.0; requires a verified symbol map; `cuGetColorApi(host)` returns `NULL` otherwise):
-
-- **Active-project palette:** `paletteInfo`, `paletteGet`, `paletteFind` (`CU_COLOR_FIND_ARGB` / `CU_COLOR_FIND_NAME`), `paletteAppend` (refuses with `CU_COLOR_SETTINGS_LOCKED` when Settings colour-set page is unreachable), `paletteReplace` (one Edit History step), `paletteDelete` (atomic project remap + slot removal in one outermost History group; refuses when an undo group is already open or Settings is unreachable).
-- **Track colours (`CuTrack`):** `trackColorGet` (reads direct `'Colr'`, palette `'Farb'`, resolved colour, and track default via live track-walk validation), `tracksColorSet` (applies `CU_COLOR_MODE_DEFAULT` or bounds-checked `CU_COLOR_MODE_SLOT` in one History step; `CU_COLOR_MODE_DIRECT` returns `CU_COLOR_UNAVAILABLE` in v1).
-- **Standalone live preview:** `trackPreviewBegin`, `previewSet`, `previewFlush`, `previewEnd` (non-undoable direct `'Colr'` preview restored losslessly on end, mod disconnect, or shutdown; rejects popup preview tokens with `CU_COLOR_BAD_ARG`).
-- **Native HSV picker:** `pickerCreate`, `pickerCreateView`, `pickerFromSite`, `pickerRead`, `pickerWrite`, `pickerRelease` (core-owned window placeholder and deferred `ViewController` release).
-
-#### `cubays.exp.color_popup` v1 (`cubays/service_color_popup.h`)
-
-Experimental UI-thread service (Cubays 1.2.0) for `ColorSelectorPopupPanel` extensions (Colorize, Track, Event, and Add Track popups; includes `<cubays/service_color.h>`):
-
-- **Lifecycle & facts:** `attach`, `detach`, `info`, `readTargetColor`, `selectColorAt`, `paletteGet`, `paletteFind`, `paletteAppend`.
-- **Actions & watchers:** `applySlot`, `deleteSlot` (enforces `settingsReachable`, `paletteMatchesActive`, and no open undo group; includes Add Track `-1` reset), `raiseMaxOnOpen`, `watch` / `unwatch` (events for colorIndex, Default and the popup going away; `info` tells which values `watch` follows), `hitTest`.
-- **Popup-scoped live preview:** `previewPreflight`, `previewBegin`, `previewSet`, `previewFlush`, `previewEnd`, `previewCheck` (`CU_COLOR_PREVIEW_CHECK_ACTIVE_PROJECT`, `_POPUP_ROOT`, `_SELECTION`). All active previews, watchers, and handles are torn down deterministically on mod unload, fault disconnect, or shutdown.
-
-#### `cubays.exp.skin` v1 (`cubays/service_skin.h`)
-
-Experimental UI-thread service (Cubays 1.2.0) for native skin controllers and windows:
-
-- `valueSetActive` / `valueIsActive`: validates `CuController` against live core controllers and toggles `IValue::setActive` / `isActive` on `Value`, `IntValue`, `IntDefValue`, and `StringValue`.
-- `viewWindowHwnd`: returns the Win32 `HWND` (`void*`) of a live attached `CuView`'s `UPanel` / `UPopupWindow` window, or `NULL` (any other window class, unrealized, or off the UI thread).
-- `viewCloseWindow`: closes only exact `UPanel` or `UPopupWindow` windows (never Cubase's main project window).
 
 ### Rules for a mod's own internals
 
@@ -2058,9 +2117,11 @@ Cubays included (in its probe or under a documented exception), until they move 
   4. byte patterns through `findPattern`, anchored past the prologue, with displacements as `?`;
   5. offsets or vtable slots read from code;
   6. raw numbers; a raw number carries a comment saying where it was read and for which build.
-- All or nothing: before installing anything, `CubaysModMain` checks `symbolsTrusted()` (see
-  [Services](#services-service-tables)) and resolves every table entry. The core already keeps a mod off when the
-  running build is not in its `cubase` list. On one miss the mod installs nothing, logs that entry and stays inactive.
+- All or nothing: before installing anything, `CubaysModMain` makes the trust check (see
+  [`cubays.internals` v1](#cubaysinternals-v1-cubaysservice_internalsh-every-function-any-thread)) and resolves every
+  table entry. The core already keeps a mod off when the running build is not in its `cubase` list. On one miss the mod
+  installs nothing, logs that entry and stays inactive. Hooks and code patches go in as the last step of
+  `CubaysModMain`, behind a live gate (see *Start order and a failed start* in [Native entry points](#native-entry-points)).
 
 **Location**
 
@@ -2071,7 +2132,8 @@ Cubays included (in its probe or under a documented exception), until they move 
   recommended for community mods).
 - `mod.json`: the exact `cubase` builds (see [mod.json](#modjson)). The table can also be kept as a `cubase.json` beside
   `mod.json` (see [Merge-ready internals](#merge-ready-internals)).
-- Published mod: no decompiled code, RE notes or dumps of Cubase symbols. Code that references internals is fine.
+- Published mod: what may be published is set in [CONTRIBUTING.md](../CONTRIBUTING.md#2-publishing-your-own-mod)
+  (in short: no decompiled code, RE notes or dumps of Cubase symbols; code that references internals is fine).
 
 **Forbidden**
 
@@ -2114,7 +2176,8 @@ Cubays included (in its probe or under a documented exception), until they move 
 - **Two halves.** Every mod that touches Cubase internals keeps that code in `src/cubase/` with its touchpoint table
   (see [Rules for a mod's own internals](#rules-for-a-mods-own-internals)). Put decision logic in Cubase-free units with
   offline tests under `tests/`: required for mods shipped by Cubays, recommended for community mods. A mod that needs
-  no internals (layers 1 and 2 only) has no `src/cubase/` and no probe phase.
+  no internals (layers 1 and 2 only) has no probe phase; it may keep the mod template's empty `src/cubase/` and
+  `cubase.json`, or delete them.
 - **Probing.** Verify how Cubase behaves in a probe: a throwaway probe mod (required for mods shipped by Cubays; probe
   code never becomes feature code) or, for a community mod, its own `src/cubase/`.
   - Follow all layer 3 rules (Format, Location, Forbidden). A probe may try candidate anchors and log each miss, but
@@ -2125,7 +2188,7 @@ Cubays included (in its probe or under a documented exception), until they move 
   - A probe hot-reloads while it installs no hooks or code patches (see [Hot reload](#hot-reload)); with them it reloads
     at the next Cubase start.
   - Delete a throwaway probe when done (or remove probe-only code from `src/cubase/`); never publish probe findings
-    (no decompiled code, RE notes or dumps of Cubase symbols).
+    (see [CONTRIBUTING.md](../CONTRIBUTING.md#2-publishing-your-own-mod)).
 - **Mods shipped by Cubays: decide per category.** Before the first feature code that needs a Cubase internal (version
   0.1.0, or a later feature of an existing mod), sort its touchpoints into categories and decide for each:
   - General (other mods use it or would: a building block, not this mod's feature): move it into core first, as a new
@@ -2171,8 +2234,8 @@ A proposal is how a category gets into core (**Into core** above). It lives as a
   a public mod), optionally the output of the [scanner](#cubase-functions-mods-touch) on your `cubase.json`, the behaviour
   list, the Cubase builds you verified it on, and the licence line below. Bugs of the core
   have their own form.
-- **Publish line.** Do not paste decompiled code, RE notes or dumps of Cubase symbols: the fragment lists only what your
-  code uses.
+- **Publish line.** The fragment lists only what your code uses; what may never be posted is in
+  [CONTRIBUTING.md](../CONTRIBUTING.md#2-publishing-your-own-mod).
 - **Pull requests are proposals.** The public repository gets one commit per Cubays version, so a pull request from
   outside cannot be merged. A pull request is read as a proposal: we land the change in the core ourselves and close the
   pull request with a link to the release that carries it.
@@ -2260,9 +2323,14 @@ mods in that list, and prints, in plain text:
 - a function you hook or patch that the core hooks as well.
 
 Paste that output into the optional field of the [service proposal form](https://github.com/Cubays/cubays/issues/new?template=service-proposal.yml).
-`--focus <mod id>` limits the output to what involves your mod, `--strict` makes a duplicate, a conflict or a core-hooked
-function an exit code, and `python reuse_scan.py --mods-dir <folder of mod folders> --markdown` prints the list for a
-set of mods.
+`--focus <mod id>` limits the output to what involves your mod (an id that is not in the input prints nothing, which
+looks like no overlap), `--strict` makes a duplicate, a conflict or a core-hooked function an exit code, and
+`python reuse_scan.py --mods-dir <folder of mod folders> --markdown` prints the list for a set of mods.
+
+What it compares: your table against the core's map (names and values), against the functions the core hooks, and
+against the mods of the published list, which holds names, categories and uses only, so for those mods it finds the same
+name, not the same value under another name. Give it several tables (`--mods-dir`) and it compares them in full. It
+does not see community mods that are not in the list: look at the open proposals too.
 
 **The list.** [Cubase functions the mods touch](https://github.com/Cubays/cubays/blob/main/docs/MOD-TOUCHPOINTS.md) is
 the output of the scanner for the mods shipped by Cubays now: names only, for every function, class and category, with
@@ -2274,8 +2342,9 @@ nothing else, and `--check` exits with 1 when it is stale.
 A mod with its own Cubase internals is merge-ready when we could take its touchpoints into core by copying entries and
 renaming, without finding, probing or redesigning anything. Nothing checks this: it is how the author prepares the mod,
 and the shape that makes a proposal cheap to take. After a Cubase update the core moves first; a mod with its own
-touchpoints stays off until its author re-verifies and re-releases it, and a mod on core services only needs no new
-release.
+touchpoints stays off until its author re-verifies and re-releases it, and a mod on core services only usually needs no
+new release, as long as the services and functions it needs are still served (an experimental service may stop serving
+an old version): try it after the update.
 
 - **The table is a map fragment.** Keep the touchpoint table (see [Rules for a mod's own internals](#rules-for-a-mods-own-internals))
   as `cubase.json` beside `mod.json`. `build`, `symbols` and `offsets` have the format of `maps\<version>.json` (see
@@ -2297,7 +2366,11 @@ release.
     the map (`rva`).
   - Keep the table in code and write `cubase.json` from it, with a check that fails when the two differ, so that the
     file never goes stale. (The mods shipped by Cubays do this: the table is a C++ array, and a small function that walks
-    the array writes the file. Do not parse your own source text.)
+    the array writes the file. Do not parse your own source text.) For a community mod a hand-kept `cubase.json`, changed
+    in the same commit as the code, is acceptable. The loader does not read `cubase.json` and the build does not put it
+    into the zip: it is for review and for the scanner.
+  - Keep the build lists in agreement: every build in `mod.json` `cubase` is in the `builds` of every entry, and `mod`
+    is the mod's `id`. Nothing checks this. When the last internal goes, `cubase` goes back to empty.
 
 ```json
 {
@@ -2342,6 +2415,9 @@ Optional user overrides live in `%APPDATA%\Cubays\style.json` (read at start):
 - `nativeSettingsPage` (bool, default `true`): hosts **Settings > Mods** with Cubase's native skin
   widgets (`ui.dll`); set `false` to fall back to the legacy canvas view.
 - `fontScale` (number, `0.5 < scale < 3.0`, default `1.0`): scales canvas font sizes.
+- `logLevel` (`"debug"`, `"info"`, `"warn"` or `"error"`, default `"info"`): the lowest level written to
+  `cubays.log`; `"debug"` adds the `CU_LOG_DEBUG` lines of the core and the mods. The environment variable
+  `CUBAYS_LOG_LEVEL` set before Cubase starts takes the same values and wins over it.
 - `colors` (object): per-role `#RRGGBB` / `#AARRGGBB` palette overrides keyed by camelCase role
   name (e.g. `"background"`, `"panel"`, `"panelHeader"`, `"panelBorder"`, `"field"`, `"text"`,
   `"textDim"`, `"accent"`, `"bypass"`, `"warning"`, `"button"`, `"divider"`, `"selection"`, `"glyph"`).
@@ -2358,6 +2434,14 @@ and unwinds offline after resuming the thread if the UI stops pumping for 2 s+.
 - Don't free memory Cubase allocated and vice versa, except via the API.
 - Prefer layer 2. Layer 3 mods must list exact `cubase` versions.
 - Cubase internals that no service offers yet: follow [Rules for a mod's own internals](#rules-for-a-mods-own-internals).
+
+Recommended (users expect it; the core checks nothing):
+
+- Data the mod keeps on its own (histories, caches, files) can be cleared from the mod, after a question: for the active
+  project where the data has that scope, and for all. Per-project data kept through the core needs nothing more:
+  Settings > Mods offers its Clear (see [Per-project data](#per-project-data-check-cu_host_has_fn)).
+- A message about something the user should know or act on stays until the user closes it; short feedback on an action
+  may fade by itself. The core's own notices are not open to mods yet.
 
 ## Licensing
 

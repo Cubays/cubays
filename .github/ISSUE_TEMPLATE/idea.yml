@@ -1,0 +1,39 @@
+name: Idea
+description: Suggest something Cubays could do, or vote on what comes next.
+title: "[Idea] "
+labels: ["idea"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have a look at the open ideas first ([label `idea`](https://github.com/Cubays/cubays/issues?q=label%3Aidea)). If yours is already there, add a thumbs-up to it instead of posting it again; that is how we see what you want most. What is planned is in the [ROADMAP](https://github.com/Cubays/cubays/blob/main/ROADMAP.md).
+
+        This form is for the Cubays core. An idea for a mod belongs in that mod's own repository. A problem is a Bug report, not an idea.
+
+        请先看看已有的想法（[标签 `idea`](https://github.com/Cubays/cubays/issues?q=label%3Aidea)）。如果你的想法已经有人提过，请给它点个赞，不要重复提交；我们靠这个了解大家最想要什么。已计划的内容见 [ROADMAP](https://github.com/Cubays/cubays/blob/main/ROADMAP.md)。
+
+        此表单用于 Cubays 核心；关于某个 mod 的想法请提交到该 mod 自己的仓库；遇到问题请用 Bug report 表单。
+  - type: textarea
+    id: wish
+    attributes:
+      label: What you would like Cubays to do
+      description: |
+        中文：你希望 Cubays 做什么。
+    validations:
+      required: true
+  - type: textarea
+    id: help
+    attributes:
+      label: What it would help you with
+      description: |
+        What you do in Cubase today, and where this would make it easier.
+
+        中文：你现在在 Cubase 里怎么做，这个想法会在哪里让它变得更容易。
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: |
+        Links, screenshots, how you picture it.
+
+        中文：链接、截图，或你设想的样子。

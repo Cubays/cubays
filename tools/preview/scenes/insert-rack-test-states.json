@@ -1,0 +1,299 @@
+{
+  "cubaseDir": "C:/Program Files/Steinberg/Cubase 16",
+  "mod": "../../../../cubays-insert-rack/dist/insert-rack",
+  "canvas": {
+    "w": 1250,
+    "h": 200,
+    "scale": 1.5
+  },
+  "language": "zh",
+  "track": {
+    "name": "HALion Sonic 01",
+    "slots": 16,
+    "inserts": [
+      {
+        "slot": 0,
+        "name": "Delay BRIGADE",
+        "active": true,
+        "bypassed": false,
+        "editorShown": false,
+        "params": [
+          {
+            "id": 1,
+            "title": "Blend",
+            "shortTitle": "",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.5,
+            "display": "0.500"
+          },
+          {
+            "id": 2,
+            "title": "Feedback",
+            "shortTitle": "",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.616,
+            "flags": 0,
+            "value": 0.616,
+            "display": "0.616"
+          },
+          {
+            "id": 3,
+            "title": "Echo Level",
+            "shortTitle": "",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.85,
+            "flags": 0,
+            "value": 0.85,
+            "display": "0.850"
+          }
+        ]
+      },
+      {
+        "slot": 1,
+        "name": "Delay BRIGADE",
+        "active": true,
+        "bypassed": true,
+        "editorShown": false,
+        "params": [
+          {
+            "id": 1,
+            "title": "Blend",
+            "shortTitle": "",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.5,
+            "display": "0.500"
+          },
+          {
+            "id": 2,
+            "title": "Feedback",
+            "shortTitle": "",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.616,
+            "flags": 0,
+            "value": 0.616,
+            "display": "0.616"
+          },
+          {
+            "id": 3,
+            "title": "Echo Level",
+            "shortTitle": "",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.85,
+            "flags": 0,
+            "value": 0.85,
+            "display": "0.850"
+          }
+        ]
+      },
+      {
+        "slot": 2,
+        "name": "Delay BRIGADE",
+        "active": false,
+        "bypassed": false,
+        "editorShown": false,
+        "params": [
+          {
+            "id": 1,
+            "title": "Blend",
+            "shortTitle": "",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.5,
+            "display": "0.500"
+          },
+          {
+            "id": 2,
+            "title": "Feedback",
+            "shortTitle": "",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.616,
+            "flags": 0,
+            "value": 0.616,
+            "display": "0.616"
+          },
+          {
+            "id": 3,
+            "title": "Echo Level",
+            "shortTitle": "",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.85,
+            "flags": 0,
+            "value": 0.85,
+            "display": "0.850"
+          }
+        ]
+      },
+      {
+        "slot": 3,
+        "name": "Delay BRIGADE",
+        "active": false,
+        "bypassed": true,
+        "editorShown": false,
+        "params": [
+          {
+            "id": 1,
+            "title": "Blend",
+            "shortTitle": "",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.5,
+            "flags": 0,
+            "value": 0.5,
+            "display": "0.500"
+          },
+          {
+            "id": 2,
+            "title": "Feedback",
+            "shortTitle": "",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.616,
+            "flags": 0,
+            "value": 0.616,
+            "display": "0.616"
+          },
+          {
+            "id": 3,
+            "title": "Echo Level",
+            "shortTitle": "",
+            "units": "",
+            "stepCount": 0,
+            "default": 0.85,
+            "flags": 0,
+            "value": 0.85,
+            "display": "0.850"
+          }
+        ]
+      }
+    ]
+  },
+  "script": [
+    {
+      "shot": "01-initial"
+    },
+    {
+      "move": [
+        17,
+        48
+      ]
+    },
+    {
+      "shot": "02-hover-power"
+    },
+    {
+      "move": [
+        42,
+        48
+      ]
+    },
+    {
+      "shot": "03-hover-bypass"
+    },
+    {
+      "down": [
+        17,
+        48
+      ],
+      "button": "left"
+    },
+    {
+      "up": [
+        17,
+        48
+      ],
+      "button": "left"
+    },
+    {
+      "move": [
+        0,
+        0
+      ]
+    },
+    {
+      "shot": "04-toggled-power-off"
+    },
+    {
+      "down": [
+        42,
+        48
+      ],
+      "button": "left"
+    },
+    {
+      "up": [
+        42,
+        48
+      ],
+      "button": "left"
+    },
+    {
+      "move": [
+        0,
+        0
+      ]
+    },
+    {
+      "shot": "05-toggled-bypass-on"
+    },
+    {
+      "down": [
+        17,
+        48
+      ],
+      "button": "left"
+    },
+    {
+      "up": [
+        17,
+        48
+      ],
+      "button": "left"
+    },
+    {
+      "move": [
+        0,
+        0
+      ]
+    },
+    {
+      "shot": "06-toggled-power-on"
+    },
+    {
+      "down": [
+        42,
+        48
+      ],
+      "button": "left"
+    },
+    {
+      "up": [
+        42,
+        48
+      ],
+      "button": "left"
+    },
+    {
+      "move": [
+        0,
+        0
+      ]
+    },
+    {
+      "shot": "07-toggled-bypass-off"
+    }
+  ]
+}

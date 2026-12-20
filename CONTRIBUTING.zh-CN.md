@@ -20,6 +20,8 @@
 
 **你的作品由你管理。** 独立 mod 仅通过 Cubays mod SDK 的 C 接口与 Cubays 交互时，可以自行选择许可，包括闭源许可。复制或链接 SDK 例外范围以外的核心代码不享受这一例外。具体范围见 `LICENSE-EXCEPTION` 和 `sdk/LICENSE`。
 
+第一次写 mod？从 [mod 模板](https://github.com/Cubays/cubays-mod-template) 和它的[入门指南](https://github.com/Cubays/cubays-mod-template/blob/main/GETTING-STARTED.zh-CN.md)开始。
+
 请遵守同版本 `docs/MODS.md` 中适用于你的技术要求，并守住以下底线。
 
 - **保护用户。** 不夹带恶意代码，不窃取数据，不破坏工程或干扰其他 mod。需要收集或上传用户数据时，先说明用途并取得同意。
@@ -43,6 +45,7 @@ Cubays 鼓励大家免费分享作品，也理解公网中继、云存储等服�
 | 报告某个 mod 的故障 | 到该 mod 自己的仓库联系作者。 |
 | 报告安全问题 | 请私下报告，不要开公开的 issue。参见 [SECURITY.zh-CN.md](SECURITY.zh-CN.md)。 |
 | 提议新增或扩展核心服务 | 先查现有服务、核心已挂钩的函数和已有提案，再用 Service proposal 表单。 |
+| 提出 Cubays 可以做的事，或说说接下来该做什么 | 用 Idea 表单。先看看已有的想法（标签 `idea`），如果有和你相同的，给它点个赞。 |
 | 提交 PR | 公开仓库是发布镜像。外部 PR 作为提案审阅，采纳后由维护者整合，发布后附上对应版本链接。 |
 
 ### 给需要直接访问 Cubase 内部的作者
