@@ -16,8 +16,9 @@ and what a mod can reliably observe about a completed write.
    changed mapping, inactive insert, active write, modulation or stepped
    parameter prevents starting.
 2. After confirmation call `exampleArm` once. Pass a nonzero final argument
-   only with permission to enable Write. The helper reads back W. If W was
-   already on it leaves both switches under user control.
+   only with permission to enable Read and Write. If both are off, enable
+   R and verify it before requesting W. Recheck the target and both switches
+   after arming. If W is already on, leave both switches under user control.
 3. Confirm safe playback independently. Call `exampleTick` at zero and then
    with monotonic elapsed milliseconds on UI ticks. A positive result means
    continue. Zero means the last value was sent. A negative result means stop.
@@ -29,7 +30,9 @@ and what a mod can reliably observe about a completed write.
 4. Call `exampleFinish` once on completion, cancellation, timeout or failure,
    including a failed arm. End the gesture on the same live device. Pass
    `stillOwned = 1` only with positive evidence the switch changes remain
-   yours. Restore W before R, then check both. A changed parameter generation
+   yours. Restore W before R, then check both. If the host refused W, release
+   R only if this take enabled it and no other writer is active.
+   A changed parameter generation
    blocks further values but permits switch cleanup on the same device.
    A zero result calls for manual inspection. Never retry a write.
 
@@ -47,23 +50,27 @@ The void gesture calls give no proof of saved lane points. Inspect the actual
 lane separately. The helper cannot offer atomic rollback, sample accuracy,
 transport control or persistence guarantees.
 
-The [bridge's live take](https://github.com/CartersofBarbel/cubase-codex-bridge/blob/1e31a9d5607161ca806a5c9fdb67c72553b4d1e4/cubays-timeline/src/automation.inc) and
-[parameter checks](https://github.com/CartersofBarbel/cubase-codex-bridge/blob/1e31a9d5607161ca806a5c9fdb67c72553b4d1e4/cubays-timeline/src/edits.inc) motivate the example. Its
-[SDK build](https://github.com/CartersofBarbel/cubase-codex-bridge/blob/1e31a9d5607161ca806a5c9fdb67c72553b4d1e4/cubays-timeline/cubase.json) has no private touchpoints.
+The [bridge's live take](https://github.com/CartersofBarbel/cubase-codex-bridge/blob/4b16313c3c1683f4542cd0f9515faac459776209/cubays-timeline/src/automation.inc) and
+[parameter checks](https://github.com/CartersofBarbel/cubase-codex-bridge/blob/4b16313c3c1683f4542cd0f9515faac459776209/cubays-timeline/src/edits.inc) motivate the example. Its
+[SDK build](https://github.com/CartersofBarbel/cubase-codex-bridge/blob/4b16313c3c1683f4542cd0f9515faac459776209/cubays-timeline/cubase.json) has no private touchpoints.
 The offline fixture substitutes a fake CuHost and plug-in service, including
-a remap, a replaced device, user W changes and restoration of coupled R/W.
+a remap, a replaced device, rejected R or W requests, user intervention
+and restoration of the original switch states.
 
 ## Playback observations
 
-A separate SDK bridge on Cubase Pro 16.0.10.208 with Cubays 1.2.1
+A separate SDK bridge (2.5.0) on Cubase Pro 16.0.10.208 with Cubays 1.2.1
 wrote a 3.1 s VST3 gain gesture. Reopening the saved copy and replaying
 with R on and W off reproduced the three levels and the return. The
 initial slope differed from the preview. No individual lane nodes were read.
 
 A 6.2 s ramp replayed within the same session at a later project position.
-Other trials lost write activity with W still enabled. Do not infer a
-fixed time limit or claim long-take persistence from this observation.
-The example itself is covered by the offline tests below.
+Other trials lost write activity with W still enabled. In a separate test
+mod, the [2.5.1 preview](https://github.com/CartersofBarbel/cubase-codex-bridge/releases/tag/v2.5.1)
+logic wrote and replayed 20 s and 30 s gain curves in the same session.
+The original switches were restored. These longer takes were never checked
+after reopening. The cause of the intermittent interruptions remains open.
+The updated example itself is covered by the offline tests below.
 
 ## Run the offline test
 

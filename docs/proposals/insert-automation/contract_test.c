@@ -15,6 +15,7 @@ static CuPluginsApi plugins;
 static CuDeviceId device = 1;
 static int generation = 9, active = 1, writeOn, readOn, writing, modulated, undo;
 static int begins, ends, sends, switches;
+static int rejectRead, rejectWrite, missingReadAtArm;
 static double last;
 
 static const void* service(const CuHost* self, const char* name, uint32_t version)
@@ -53,10 +54,15 @@ static void setWrite(CuInsert i, int on)
 {
     if (i != &insert) return;
     ++switches;
-    writeOn = on;
-    if (on) readOn = 1;
+    if (on && !readOn) missingReadAtArm = 1;
+    if (!on || !rejectWrite) writeOn = on;
 }
-static void setRead(CuInsert i, int on) { if (i == &insert) { ++switches; readOn = on; } }
+static void setRead(CuInsert i, int on)
+{
+    if (i != &insert) return;
+    ++switches;
+    if (!on || !rejectRead) readOn = on;
+}
 static void begin(CuInsert i, uint32_t p) { if (i == &insert && p == 8) ++begins; }
 static void sendValue(CuInsert i, uint32_t p, double v)
 {
@@ -119,13 +125,13 @@ int main(void)
     CHECK(exampleTick(&h, &g, 50) == 1 && last == 0.5);
     CHECK(exampleTick(&h, &g, 200) == 0 && last == 0.5);
     CHECK(exampleTick(&h, &g, 201) == -1 && sends == 3);
-    CHECK(exampleFinish(&h, &g, 1) && !writeOn && !readOn && switches == 3);
+    CHECK(exampleFinish(&h, &g, 1) && !writeOn && !readOn && switches == 4);
     CHECK(exampleFinish(&h, &g, 1) && ends == 1 && begins == 1);
     writeOn = readOn = 1;
     CHECK(PREVIEW() && exampleArm(&h, &g, 0) && exampleTick(&h, &g, 0) == 1);
     ++generation;
     CHECK(exampleTick(&h, &g, 50) == -1);
-    CHECK(exampleFinish(&h, &g, 1) && begins == ends && writeOn && switches == 3);
+    CHECK(exampleFinish(&h, &g, 1) && begins == ends && writeOn && switches == 4);
     CHECK(PREVIEW() && exampleArm(&h, &g, 0) && exampleTick(&h, &g, 0) == 1);
     CHECK(exampleTick(&h, &g, 80) == 1 && exampleTick(&h, &g, 40) == -1);
     CHECK(exampleFinish(&h, &g, 1) && writeOn && readOn && begins == ends);
@@ -150,6 +156,49 @@ int main(void)
     ++device;
     CHECK(exampleTick(&h, &g, 0) == -1 && !exampleFinish(&h, &g, 1));
     CHECK(switches == before + 1);
+
+    /* A refused Read must never lead to an attempt to arm Write. */
+    readOn = writeOn = 0;
+    before = switches;
+    rejectRead = 1;
+    CHECK(PREVIEW() && !exampleArm(&h, &g, 1) && !readOn && !writeOn);
+    CHECK(exampleFinish(&h, &g, 1) && switches == before + 1);
+    rejectRead = 0;
+
+    /* If Write fails, release only the Read switch acquired here. */
+    before = switches;
+    rejectWrite = 1;
+    CHECK(PREVIEW() && !exampleArm(&h, &g, 1) && readOn && !writeOn);
+    CHECK(exampleTick(&h, &g, 0) == -1);
+    CHECK(exampleFinish(&h, &g, 1) && !readOn && !writeOn && switches == before + 3);
+    CHECK(exampleFinish(&h, &g, 1) && switches == before + 3);
+    CHECK(PREVIEW() && !exampleArm(&h, &g, 1) && readOn && !writeOn);
+    before = switches;
+    writing = 1;
+    CHECK(!exampleFinish(&h, &g, 1) && readOn && switches == before);
+    writing = readOn = 0;
+    CHECK(PREVIEW() && !exampleArm(&h, &g, 1) && readOn && !writeOn);
+    before = switches;
+    CHECK(!exampleFinish(&h, &g, 0) && readOn && switches == before);
+    CHECK(PREVIEW() && !exampleArm(&h, &g, 1));
+    CHECK(exampleFinish(&h, &g, 1) && readOn && !writeOn && switches == before + 1);
+    rejectWrite = 0;
+    before = switches;
+    CHECK(PREVIEW() && exampleArm(&h, &g, 1) && readOn && writeOn);
+    CHECK(exampleFinish(&h, &g, 1) && readOn && !writeOn && switches == before + 2);
+
+    /* A switch changed by the user invalidates the approved state. */
+    readOn = 0;
+    CHECK(PREVIEW() && exampleArm(&h, &g, 1));
+    before = switches;
+    writeOn = 0;
+    CHECK(!exampleFinish(&h, &g, 1) && readOn && switches == before);
+    CHECK(PREVIEW() && exampleArm(&h, &g, 1));
+    before = switches;
+    readOn = 0;
+    CHECK(exampleTick(&h, &g, 0) == -1);
+    CHECK(!exampleFinish(&h, &g, 0) && switches == before && writeOn && !readOn);
+    CHECK(!missingReadAtArm && begins == ends);
     puts("Insert automation example passed (offline)");
     return 0;
 }

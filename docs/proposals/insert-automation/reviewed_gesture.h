@@ -19,7 +19,8 @@ typedef struct ExampleGesture {
     int slot, index, generation;
     uint32_t param, count;
     ExamplePoint points[32];
-    int readBefore, writeBefore, armedHere, open, spent, ready, writeSeen;
+    int readBefore, writeBefore, preparedRead, armedHere, writeVerified;
+    int open, spent, ready, writeSeen;
     uint32_t lastMs;
 } ExampleGesture;
 
@@ -97,28 +98,36 @@ static inline int examplePreview(const CuHost* h, CuTrack track, int slot, int i
 static inline int exampleFinish(const CuHost* h, ExampleGesture* g, int stillOwned)
 {
     CuInsertTopbarState bar;
+    const int requestedWrite = g->armedHere;
     g->ready = 0;
     g->spent = 1;
-    if (!g->open && !g->armedHere) return 1;
+    if (!g->open && !requestedWrite && !g->preparedRead) return 1;
     if (!exampleSameDevice(h, g)) return 0;
     if (g->open) {
         if (!CU_HOST_HAS_FN(h, paramEndEdit)) return 0;
         g->open = 0;
         h->paramEndEdit(g->insert, g->param);
     }
-    if (!g->armedHere) return 1;
-    g->armedHere = 0;
-    if (!stillOwned || !exampleBar(h, g, &bar) || !bar.writeEnabled ||
+    if (!requestedWrite && !g->preparedRead) return 1;
+    g->armedHere = g->preparedRead = 0;
+    if (!stillOwned || !exampleBar(h, g, &bar) ||
         !CU_HOST_HAS_FN(h, setInsertWriteEnabled) || !CU_HOST_HAS_FN(h, setInsertReadEnabled)) return 0;
-    h->setInsertWriteEnabled(g->insert, 0);
-    if (!exampleBar(h, g, &bar) || bar.writeEnabled) return 0;
+    if (bar.writeEnabled) {
+        if (!requestedWrite || (!g->writeVerified && bar.writeActive)) return 0;
+        h->setInsertWriteEnabled(g->insert, 0);
+        if (!exampleBar(h, g, &bar) || bar.writeEnabled) return 0;
+    } else if (g->writeVerified || bar.writeActive) {
+        /* W disappeared after arming, or another writer is active. */
+        return 0;
+    }
+    /* Read may have succeeded even if the host refused Write. */
     if (bar.readEnabled != g->readBefore) h->setInsertReadEnabled(g->insert, g->readBefore);
     return exampleBar(h, g, &bar) && !bar.writeEnabled && bar.readEnabled == g->readBefore;
 }
 
 /* Call once after approval. Do not start a gesture until playback is confirmed.
-   On any failure call exampleFinish, even if only the W change took effect. */
-static inline int exampleArm(const CuHost* h, ExampleGesture* g, int allowWriteSwitch)
+   On any failure call exampleFinish, even if only the R change took effect. */
+static inline int exampleArm(const CuHost* h, ExampleGesture* g, int allowSwitchChanges)
 {
     CuInsertTopbarState bar;
     if (g->spent) return 0;
@@ -126,11 +135,17 @@ static inline int exampleArm(const CuHost* h, ExampleGesture* g, int allowWriteS
     if (!exampleTarget(h, g, &bar) || bar.writeActive || bar.writeEnabled != g->writeBefore ||
         bar.readEnabled != g->readBefore) return 0;
     if (bar.writeEnabled) { g->ready = 1; return 1; }
-    if (!allowWriteSwitch || !CU_HOST_HAS_FN(h, setInsertWriteEnabled) ||
+    if (!allowSwitchChanges || !CU_HOST_HAS_FN(h, setInsertWriteEnabled) ||
         !CU_HOST_HAS_FN(h, setInsertReadEnabled)) return 0;
+    if (!bar.readEnabled) {
+        g->preparedRead = 1;
+        h->setInsertReadEnabled(g->insert, 1);
+        if (!exampleTarget(h, g, &bar) || !bar.readEnabled || bar.writeEnabled || bar.writeActive) return 0;
+    }
     g->armedHere = 1;
     h->setInsertWriteEnabled(g->insert, 1);
-    g->ready = exampleTarget(h, g, &bar) && bar.writeEnabled && !bar.writeActive;
+    g->ready = exampleTarget(h, g, &bar) && bar.readEnabled && bar.writeEnabled && !bar.writeActive;
+    g->writeVerified = g->ready;
     return g->ready;
 }
 
@@ -144,7 +159,8 @@ static inline int exampleTick(const CuHost* h, ExampleGesture* g, uint32_t timeM
     double value;
     if (!g->ready) return -1;
     g->ready = 0;
-    if (timeMs < g->lastMs || !exampleTarget(h, g, &bar) || !bar.writeEnabled) return -1;
+    if (timeMs < g->lastMs || !exampleTarget(h, g, &bar) || !bar.writeEnabled ||
+        bar.readEnabled != (g->writeBefore ? g->readBefore : 1)) return -1;
     /* A controller can still echo values after Cubase stops writing.
        The indicator is advisory. Treat loss as a possible partial take. */
     if (bar.writeActive) g->writeSeen = 1;
@@ -154,7 +170,8 @@ static inline int exampleTick(const CuHost* h, ExampleGesture* g, uint32_t timeM
         if (bar.writeActive || timeMs != 0) return -1;
         g->open = 1;
         h->paramBeginEdit(g->insert, g->param);
-        if (!exampleTarget(h, g, &bar) || !bar.writeEnabled) return -1;
+        if (!exampleTarget(h, g, &bar) || !bar.writeEnabled ||
+            bar.readEnabled != (g->writeBefore ? g->readBefore : 1)) return -1;
     }
     value = g->points[g->count - 1].value;
     for (i = 1; i < g->count; ++i) {
