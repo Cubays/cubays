@@ -176,6 +176,7 @@ add_library(CubaysCore SHARED
   loader/src/service_synth_setfx.cpp
   loader/src/service_plugins.cpp
   loader/src/service_mixer_history.cpp
+  loader/src/service_project_identity.cpp
   # --- Step 2 colour, popup & skin services (custom-step2) ---
   loader/src/color_logic.cpp
   loader/src/service_color.cpp
@@ -421,6 +422,15 @@ set_target_properties(cubays_service_mixer_history_selftest PROPERTIES OUTPUT_NA
 target_include_directories(cubays_service_mixer_history_selftest PRIVATE loader/src)
 target_link_libraries(cubays_service_mixer_history_selftest PRIVATE cubays_sdk)
 
+# Exercise the actual service table against a fake host and temporary local files.
+add_executable(cubays_service_project_identity_selftest
+  loader/src/projectdata_logic.cpp
+  loader/src/service_project_identity.cpp
+  loader/selftest/service_project_identity_selftest.cpp)
+set_target_properties(cubays_service_project_identity_selftest PROPERTIES OUTPUT_NAME "cubays-service-project-identity-selftest")
+target_include_directories(cubays_service_project_identity_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_project_identity_selftest PRIVATE cubays_sdk)
+
 # --- Step 2 colour logic selftest (custom-step2) ---
 add_executable(cubays_color_selftest
   loader/src/color_logic.cpp
@@ -453,6 +463,7 @@ add_custom_target(selftests ALL
   COMMAND cubays_service_selftest
   COMMAND cubays_service_plugins_selftest
   COMMAND cubays_service_mixer_history_selftest
+  COMMAND cubays_service_project_identity_selftest
   # --- Step 2 colour logic selftest (custom-step2) ---
   COMMAND cubays_color_selftest
   COMMENT "Running the selftests")

@@ -1621,6 +1621,43 @@ Copies the folder containing the active Cubase project (UTF-8, no trailing backs
 root like `C:\`) into `buf` and returns the full UTF-8 byte length, or `0` when no saved project
 path is available. Works in both Lower Zone and Right Zone.
 
+### Project identity
+
+Use [`cubays.exp.project_identity` v1](../sdk/include/cubays/service_project_identity.h) to check which saved
+project a mod is about to edit. Two versions can share a directory. On the UI thread, bind the preview to
+both the user's original absolute UTF-8 path and a snapshot. Keep them in memory for that mod and session.
+
+```cpp
+#include <cubays/service_project_identity.h>
+
+// Before showing a preview. Keep api, approvedPath and id with the preview.
+const CuProjectIdentityApi* api = cuGetProjectIdentityApi(H);
+CuProjectIdentity id{};
+id.structSize = sizeof id;
+if (!CU_SVC_HAS_FN(CuProjectIdentityApi, api, snapshot) ||
+    !CU_SVC_HAS_FN(CuProjectIdentityApi, api, matches) ||
+    api->snapshot(H, &id) != CU_ID_OK ||
+    api->matches(H, &id, approvedPath) != CU_ID_OK) return;
+
+// After confirmation, just before editing. Discard the preview on any error.
+if (api->matches(H, &id, approvedPath) != CU_ID_OK) return;
+```
+
+- Only `CU_ID_OK` confirms the current binding. A different filename returns `CU_ID_DIFFERENT`.
+  An observed project change, save or file replacement invalidates the old snapshot. A stale snapshot
+  returns `CU_ID_STALE`. Every observed project writer call can expire a snapshot, including a regular
+  save or a failed save. During a save or an unsettled project change the service reports `CU_ID_BUSY`.
+- The service needs a trusted project layout, a committed model and active save observation. It checks
+  the local path, resolved name, volume and file ID synchronously at each call. Use it at edit boundaries.
+  It declines backups, missing files, network paths, ambiguous links and unsupported filesystems.
+  It reads file metadata only and creates no project data.
+- For local display, guard `activeProjectFile` separately. Call it with the original snapshot, a null buffer,
+  zero capacity and a pointer to a byte count. On `CU_ID_SHORT`, allocate that many bytes (including the NUL).
+  The second call rechecks the snapshot. Only use the buffer on `CU_ID_OK`. No partial path is written.
+- The snapshot covers observed bindings. It cannot detect a switch and return that the model never saw,
+  in-place content edits or changes after the check. Recheck after yielding and keep target and permission
+  checks in the mod. Do not substitute `projectDir` when this service is absent.
+
 ### Per-project data (check `CU_HOST_HAS_FN`)
 
 Since Cubays 0.9.0 a mod can keep small JSON values per project: open tabs, a layout, a list of

@@ -1548,7 +1548,7 @@ void lateStart()
     step("lateStart project data", 0, 0, [] { projectdata::start(); });   // per-project data: project writer hook (enabled below)
     // Mods are written against the whole host: their skins, the model's events and their tabs in the tab host.
     step("lateStart mods", Mods, Skin | Model | TabHost, [] { startMods(); });
-    step("lateStart enable hooks", 0, 0, [] { hooks::enableAll(); });
+    step("lateStart enable hooks", 0, 0, [] { if (hooks::enableAll()) projectdata::hooksEnabled(); });
     step("lateStart watcher", 0, Mods, [] { startWatcher(); });         // hot reload: rebuilt / replaced / new / removed mods
     step("lateStart notice", 0, 0, [] { notice::start(); });            // "restart Cubase" notice: an update that only a restart applies
     step("lateStart updates", 0, 0, [] { updater::start(); });          // the automatic update check (a day apart, off in safe mode), after the notice it answers in

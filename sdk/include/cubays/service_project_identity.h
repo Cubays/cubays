@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: MIT
- * Proposal only. UI thread, no retained caller buffers or public SDK changes. */
+ * Experimental read-only service. Call on the UI thread with your live CuHost.
+ * Check every slot with CU_SVC_HAS_FN. See docs/MODS.md (Project identity).
+ * A match identifies the current file. Check write permission separately. */
 #pragma once
 #include <cubays/cubays.h>
 #ifdef __cplusplus
@@ -24,8 +26,8 @@ typedef enum CuIdentityResult {
 
 typedef struct CuProjectIdentity {
     uint32_t structSize, reserved;
-    uint64_t project;       /* opaque identity for this open project, never an address */
-    uint64_t revision;      /* binding generation, not a counter of content edits */
+    uint64_t project;       /* active project generation, never an address */
+    uint64_t revision;      /* per-mod binding generation, including observed saves */
 } CuProjectIdentity;
 
 static inline int cuIdentityCheck(const CuProjectIdentity* expected,
@@ -42,13 +44,14 @@ static inline int cuIdentityCheck(const CuProjectIdentity* expected,
 
 typedef struct CuProjectIdentityApi {
     uint32_t abiVersion, structSize, flags, reserved;
-    /* Read both identity and revision together. Only saved projects return OK. */
+    /* Set out->structSize before calling. Keep the result in memory for this mod
+       and session. After yielding, recheck it against the original path. */
     int (*snapshot)(const CuHost* owner, CuProjectIdentity* out);
     /* Recheck both fields and compare the saved file to an absolute UTF-8 path
-       supplied locally. OK means a verified match. Never compare folders alone. */
+       on a local drive. A stale result requires a fresh preview. */
     int (*matches)(const CuHost* owner, const CuProjectIdentity* expected,
                    const char* absoluteUtf8);
-    /* Optional. Same revalidation as matches. Byte count includes the NUL.
+    /* Same revalidation as matches. UTF-8 byte count includes the NUL.
        NULL + zero queries size (SHORT). Do not truncate or write on failure. */
     int (*activeProjectFile)(const CuHost* owner, const CuProjectIdentity* expected,
                              char* utf8, uint32_t capacity, uint32_t* required);
@@ -61,10 +64,14 @@ static inline const CuProjectIdentityApi* cuGetProjectIdentityApi(const CuHost* 
     a = (const CuProjectIdentityApi*)h->service(h, CU_SVC_PROJECT_IDENTITY_NAME, CU_PROJECT_IDENTITY_API_VERSION);
     if (!a || a->abiVersion != CU_PROJECT_IDENTITY_API_VERSION || a->structSize < CU_SERVICE_HEADER_SIZE)
         return NULL;
-    return a; /* Guard each call with CU_SVC_HAS_FN. */
+    return a;
 }
 
 CU_SERVICE_LAYOUT_CHECK(sizeof(CuProjectIdentity) == 24, "CuProjectIdentity size");
+CU_SERVICE_LAYOUT_CHECK(offsetof(CuProjectIdentity, structSize) == 0, "CuProjectIdentity structSize");
+CU_SERVICE_LAYOUT_CHECK(offsetof(CuProjectIdentity, reserved) == 4, "CuProjectIdentity reserved");
+CU_SERVICE_LAYOUT_CHECK(offsetof(CuProjectIdentity, project) == 8, "CuProjectIdentity project");
+CU_SERVICE_LAYOUT_CHECK(offsetof(CuProjectIdentity, revision) == 16, "CuProjectIdentity revision");
 CU_SERVICE_LAYOUT_CHECK(offsetof(CuProjectIdentityApi, abiVersion) == 0, "abiVersion offset");
 CU_SERVICE_LAYOUT_CHECK(offsetof(CuProjectIdentityApi, structSize) == 4, "structSize offset");
 CU_SERVICE_LAYOUT_CHECK(offsetof(CuProjectIdentityApi, flags) == 8, "flags offset");

@@ -4,6 +4,7 @@
 #include <cubays/service_internals.h>
 #include <cubays/service_plugins.h>
 #include <cubays/service_mixer_history.h>
+#include <cubays/service_project_identity.h>
 /* --- Step 2 colour, popup & skin service headers compiled as C11 (custom-step2) --- */
 #include <cubays/service_color.h>
 #include <cubays/service_color_popup.h>
@@ -13,6 +14,7 @@ size_t serviceHeaderCSize(void) { return sizeof(CuInternalsApi); }
 size_t serviceHeaderCHostOffset(void) { return offsetof(CuHost, service); }
 size_t servicePluginsHeaderCSize(void) { return sizeof(CuPluginsApi); }
 size_t serviceMixerHistoryHeaderCSize(void) { return sizeof(CuMixerHistoryApi); }
+size_t serviceProjectIdentityHeaderCSize(void) { return sizeof(CuProjectIdentityApi); }
 size_t serviceHeaderCColorSize(void) { return sizeof(CuColorApi); }
 size_t serviceHeaderCColorPopupSize(void) { return sizeof(CuColorPopupApi); }
 size_t serviceHeaderCSkinSize(void) { return sizeof(CuSkinApi); }

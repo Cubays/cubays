@@ -34,6 +34,7 @@ extern "C" size_t serviceHeaderCHostOffset(void);
 extern "C" unsigned serviceHeaderCMacros(void);   // CU_SVC_HAS / CU_SVC_HAS_FN expanded as C11
 extern "C" size_t servicePluginsHeaderCSize(void);
 extern "C" size_t serviceMixerHistoryHeaderCSize(void);
+extern "C" size_t serviceProjectIdentityHeaderCSize(void);
 // --- Step 2 colour, popup & skin C11 header sizes (custom-step2) ---
 extern "C" size_t serviceHeaderCColorSize(void);
 extern "C" size_t serviceHeaderCColorPopupSize(void);
@@ -423,6 +424,7 @@ static void testHeaderMacros()
     CHECK(serviceHeaderCMacros() == 0x11u);           // C11: present, NULL inside, past structSize, NULL table, CU_SVC_HAS
     CHECK(sizeof(CuPluginsApi) == 112 && servicePluginsHeaderCSize() == sizeof(CuPluginsApi));
     CHECK(sizeof(CuMixerHistoryApi) == 136 && serviceMixerHistoryHeaderCSize() == sizeof(CuMixerHistoryApi));
+    CHECK(sizeof(CuProjectIdentityApi) == 40 && serviceProjectIdentityHeaderCSize() == sizeof(CuProjectIdentityApi));
     // --- Step 2 colour, popup & skin C11 layout parity (custom-step2) ---
     CHECK(serviceHeaderCColorSize() == sizeof(CuColorApi));
     CHECK(serviceHeaderCColorPopupSize() == sizeof(CuColorPopupApi));

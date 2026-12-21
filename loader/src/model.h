@@ -11,6 +11,7 @@ void stop();
 void notifyOwner(const std::string& owner, CuEvent ev);
 
 CuTrack  activeTrack();
+uint64_t projectGeneration(void* root);  // UI thread. Zero unless root is the committed live project.
 // Every track (UI thread; CuHost.trackList / trackInfo / trackWatch). trackList: the tracks the project window lists,
 // in project order; the total count (may exceed cap). trackInfo: 1 filled, 0 gone (deleted), not a track, or neither
 // listed nor watched. trackWatch: counted per mod; while watched, a track's snapshot reads and live operations work

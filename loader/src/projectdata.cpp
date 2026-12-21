@@ -46,6 +46,7 @@ int  g_saving = 0;              // > 0 while Cubase writes a project file (saveA
 int  g_ticker = 0;
 int  g_tick = 0;
 bool g_hooked = false;
+uint64_t g_saveGeneration = 0;
 
 using SaveFn = bool(__fastcall*)(void* app, void* doc, void* path);
 SaveFn g_origSave = nullptr;
@@ -405,7 +406,12 @@ bool insideBackup()
 }
 
 struct SaveScope {
-    SaveScope() { ++g_saving; }
+    SaveScope()
+    {
+        ++g_saving;
+        // Even a save that returns to the same path can replace the file.
+        if (g_saveGeneration) ++g_saveGeneration;
+    }
     ~SaveScope() { --g_saving; }
 };
 
@@ -585,9 +591,21 @@ void start()
     else CU_LOGW("project data: hook on the project writer failed - Save As / Back up Project do not carry data over");
 }
 
+void hooksEnabled()
+{
+    if (g_hooked) g_saveGeneration = 1;
+}
+
+bool saveGeneration(uint64_t& generation)
+{
+    generation = g_saving ? 0 : g_saveGeneration;
+    return g_saveGeneration != 0;
+}
+
 void stop()
 {
     if (g_ticker) removeTicker(g_ticker);
+    g_saveGeneration = 0;
     g_ticker = 0;
 }
 

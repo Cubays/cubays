@@ -100,6 +100,7 @@ struct Snapshot {
 // CU_EVENT_*. Every mod therefore reads project/track/insert state that agrees with the
 // events it has already received, and never observes a change ahead of its event.
 Snapshot g_snap;
+uint64_t g_projectGeneration = 0;
 
 // Every track the model has named (the active one, the listed ones, the watched ones) by its CuTrack. A record lives
 // until the project changes: a track that leaves the list (hidden, folder collapsed, deleted) and comes back (shown,
@@ -1187,6 +1188,7 @@ void commitAndAnnounce()
     }
     if (g_announceInserts) { g_announceInserts = false; ch.inserts = true; }
     g_snap = std::move(next);
+    if (ch.project) ++g_projectGeneration;
     g_activeChannel.store(g_snap.channel, std::memory_order_release);
     commitTracks(tn);
     pruneQcLearns("the track no longer has that channel live: not active nor watched, switched off or deleted");
@@ -1836,6 +1838,11 @@ void stop()
 // --- Class 1: Committed-snapshot structural & metadata reads -------------------
 // All read solely from the committed state (g_snap, the watched snapshots, the track list) so they agree with the
 // last announced CU_EVENT_*.
+uint64_t projectGeneration(void* root)
+{
+    return root && root == g_snap.root && g_running.load(std::memory_order_acquire) ? g_projectGeneration : 0;
+}
+
 CuTrack activeTrack()
 {
     noteIfStale();

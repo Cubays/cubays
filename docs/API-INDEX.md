@@ -126,6 +126,7 @@ Keeping this file true: when a function is added to `CuHost`, add its row here a
 | I want to ... | Function(s) | Details |
 |---|---|---|
 | get the folder of the active project | `projectDir` | [Active project directory](MODS.md#active-project-directory-projectdir) |
+| check the exact active project version before an edit | `cubays.exp.project_identity`: `snapshot`, `matches`, `activeProjectFile` | [Project identity](MODS.md#project-identity) |
 | keep small JSON data per project | `projectDataGet`, `projectDataSet`, `projectDataDelete` | [Per-project data](MODS.md#per-project-data-check-cu_host_has_fn) |
 | put my own step on Cubase's Edit History (undo / redo) | `undoPush` | [Project Edit History](MODS.md#project-edit-history-check-cu_host_has_fn) |
 | group Cubase commands and my steps into one History row | `undoGroupBegin`, `undoGroupEnd`, `undoGroupAbort` | [Project Edit History](MODS.md#project-edit-history-check-cu_host_has_fn) |

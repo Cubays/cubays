@@ -3,11 +3,14 @@
 // identity rules are in projectdata_logic.h; this part knows Cubase: which project is active, and when Cubase writes a
 // project file (Save As, Save New Version, Back up Project give the new file its own copy of the data). UI thread.
 #include <string>
+#include <cstdint>
 
 namespace cucu::projectdata {
 
 void start();      // lateStart: hooks Cubase's project writer (PCubaseApplication::saveArrangement) when mapped
 void stop();
+void hooksEnabled();                       // after the core hook batch succeeds
+bool saveGeneration(uint64_t& generation); // UI thread. False if unobserved, zero while a save is on the stack.
 
 int get(const std::string& mod, int place, const char* key, char* buf, int cap);
 int set(const std::string& mod, int place, const char* key, const char* json);
