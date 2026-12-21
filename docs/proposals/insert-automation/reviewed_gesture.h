@@ -19,7 +19,7 @@ typedef struct ExampleGesture {
     int slot, index, generation;
     uint32_t param, count;
     ExamplePoint points[32];
-    int readBefore, writeBefore, armedHere, open, spent, ready;
+    int readBefore, writeBefore, armedHere, open, spent, ready, writeSeen;
     uint32_t lastMs;
 } ExampleGesture;
 
@@ -145,6 +145,10 @@ static inline int exampleTick(const CuHost* h, ExampleGesture* g, uint32_t timeM
     if (!g->ready) return -1;
     g->ready = 0;
     if (timeMs < g->lastMs || !exampleTarget(h, g, &bar) || !bar.writeEnabled) return -1;
+    /* A controller can still echo values after Cubase stops writing.
+       The indicator is advisory. Treat loss as a possible partial take. */
+    if (bar.writeActive) g->writeSeen = 1;
+    else if (g->writeSeen) return -1;
     g->lastMs = timeMs;
     if (!g->open) {
         if (bar.writeActive || timeMs != 0) return -1;

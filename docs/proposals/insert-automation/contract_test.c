@@ -135,6 +135,13 @@ int main(void)
     CHECK(exampleTick(&h, &g, 40) == -1);
     CHECK(exampleFinish(&h, &g, 1) && !writeOn && !readOn && begins == ends);
     CHECK(PREVIEW() && exampleArm(&h, &g, 1) && exampleTick(&h, &g, 0) == 1);
+    writing = 1;
+    CHECK(exampleTick(&h, &g, 50) == 1 && g.writeSeen);
+    before = sends;
+    writing = 0;
+    CHECK(exampleTick(&h, &g, 100) == -1 && sends == before);
+    CHECK(exampleFinish(&h, &g, 1) && begins == ends && !writeOn && !readOn);
+    CHECK(PREVIEW() && exampleArm(&h, &g, 1) && exampleTick(&h, &g, 0) == 1);
     before = switches;
     writeOn = 0;
     CHECK(exampleTick(&h, &g, 10) == -1);

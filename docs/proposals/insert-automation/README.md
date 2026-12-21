@@ -21,6 +21,10 @@ and what a mod can reliably observe about a completed write.
 3. Confirm safe playback independently. Call `exampleTick` at zero and then
    with monotonic elapsed milliseconds on UI ticks. A positive result means
    continue. Zero means the last value was sent. A negative result means stop.
+   After observing `writeActive`, a subsequent inactive tick stops the
+   example before it sends more values. Flag a possible partial take and
+   inspect the lane. If the indicator never appeared, the caller must treat
+   the write as unconfirmed. A controller value alone can be misleading.
    Each take uses one Begin/Perform/End gesture. No playback command is sent.
 4. Call `exampleFinish` once on completion, cancellation, timeout or failure,
    including a failed arm. End the gesture on the same live device. Pass
@@ -43,11 +47,23 @@ The void gesture calls give no proof of saved lane points. Inspect the actual
 lane separately. The helper cannot offer atomic rollback, sample accuracy,
 transport control or persistence guarantees.
 
-The [bridge's live take](https://github.com/CartersofBarbel/cubase-codex-bridge/blob/cf335f492c894f12b19e006d495a6feac93f5830/cubays-timeline/src/automation.inc) and
-[parameter checks](https://github.com/CartersofBarbel/cubase-codex-bridge/blob/cf335f492c894f12b19e006d495a6feac93f5830/cubays-timeline/src/edits.inc) motivate the example. Its
-[SDK build](https://github.com/CartersofBarbel/cubase-codex-bridge/blob/cf335f492c894f12b19e006d495a6feac93f5830/cubays-timeline/cubase.json) has no private touchpoints.
+The [bridge's live take](https://github.com/CartersofBarbel/cubase-codex-bridge/blob/1e31a9d5607161ca806a5c9fdb67c72553b4d1e4/cubays-timeline/src/automation.inc) and
+[parameter checks](https://github.com/CartersofBarbel/cubase-codex-bridge/blob/1e31a9d5607161ca806a5c9fdb67c72553b4d1e4/cubays-timeline/src/edits.inc) motivate the example. Its
+[SDK build](https://github.com/CartersofBarbel/cubase-codex-bridge/blob/1e31a9d5607161ca806a5c9fdb67c72553b4d1e4/cubays-timeline/cubase.json) has no private touchpoints.
 The offline fixture substitutes a fake CuHost and plug-in service, including
 a remap, a replaced device, user W changes and restoration of coupled R/W.
+
+## Playback observations
+
+A separate SDK bridge on Cubase Pro 16.0.10.208 with Cubays 1.2.1
+wrote a 3.1 s VST3 gain gesture. Reopening the saved copy and replaying
+with R on and W off reproduced the three levels and the return. The
+initial slope differed from the preview. No individual lane nodes were read.
+
+A 6.2 s ramp replayed within the same session at a later project position.
+Other trials lost write activity with W still enabled. Do not infer a
+fixed time limit or claim long-take persistence from this observation.
+The example itself is covered by the offline tests below.
 
 ## Run the offline test
 
