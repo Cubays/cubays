@@ -2,6 +2,63 @@
 
 # 變更記錄
 
+## 1.3.0 - 2026-12-24
+
+### 變更
+- 安裝 Cubays 後，Cubase 啟動快約十秒，有沒有開啟 mod 都一樣
+- 開啟 Cuantify 和 Currentern 時，Cubase 啟動快幾秒；在執行中的 Cubase 裡開啟它們，也不再卡住幾秒
+- Cubays 的頁面、通知、對話框和提示只寫名稱、狀態和錯誤，不再寫解釋性的句子
+
+### 新增
+- 為 mod 作者擴充實驗性的核心服務 `cubays.exp.plugins`：mod 可以找到軌道上的樂器，讀取樂器或插入效果的名稱與參數（數值、文字、是否被調變、自動化讀取與寫入），並修改樂器的參數；`statePrint` 用一個數字代表外掛的整個狀態，並給出預設名稱（內部變更，對使用者沒有變化）
+- 為 mod 作者新增實驗性的核心服務 `cubays.exp.arrange`：mod 可以在小節、拍與秒之間換算，讀取 MIDI 分段和音符，並建立或編輯軌道、MIDI 分段和音符，在 Cubase 的編輯歷史中只占一行；還可以讀取、寫入和刪除 MIDI 分段裡的控制器（CC、彎音、觸後、音色切換），支援漸變和曲線，複製、移動、重新命名和靜音分段，調整軌道順序和顏色，管理軌道版本（Track Versions），列出每條軌道所在的資料夾和 Cubase 顯示的編號（包括隱藏的和收合的資料夾裡的），新增資料夾軌和其他各種軌道並把軌道移進資料夾，還能列出編輯歷史裡的各列，一次退回到自己某一列之前（前提是比它新的列也都是它自己的）；`partContent` 和 `trackContent` 可查出分段或它自己建立的軌道裡是否還有其他讀取方式看不到的內容，以及一個分段的內容由幾處共用；Cubase 中有文字欄位開啟時，`trackDelete` 和 `rowUndo` 回傳 BUSY（內部變更，對使用者沒有變化）
+- 為 mod 作者新增實驗性的核心服務 `cubays.exp.mixer`：mod 可以讀取和設定混音通道的音量、聲像、靜音與獨奏，並在寫入前得知自動化或獨奏是否會讓該值失效、哪些連結的通道會一起變動；`CuMixChannelInfo.leadsValues` 說明通道的哪些值即使只想改它自己也會帶動其他通道（內部變更，對使用者沒有變化）
+- 為 mod 作者新增實驗性的核心服務 `cubays.exp.image`（`cubays/service_image.h`）：mod 可以載入圖片檔（PNG、動態 PNG、GIF、WebP、JPEG），以靜止或循環動畫的形式畫到自己的畫布上，支援柔和的半透明邊緣和任意大小（內部變更，對使用者沒有變化）
+- 為 mod 作者新增實驗性的核心服務 `cubays.exp.chain`：mod 可以尋找已安裝的外掛，載入、替換和移除插入效果器與樂器，連同狀態一起放回原本的外掛，讀取和設定混音通道的發送與輸出，把插入效果器移到別的插槽，讀取和設定軌道的 MIDI 輸出與通道（內部變更，對使用者沒有變化）
+- 為 mod 作者新增實驗性的核心服務 `cubays.exp.modulation`（`cubays/service_modulation.h`）：mod 可以把調變器連接到外掛參數、音量、聲像或發送，並設定深度和極性；`cubays.exp.chain` 可以新增、移除和略過調變器，`cubays.exp.plugins` 可以修改它們的數值（內部變更，對使用者沒有變化）
+- 為 mod 作者新增實驗性的核心服務 `cubays.exp.quick_controls`（`cubays/service_quick_controls.h`）：mod 可以讀取任意音軌和外掛的 Quick Controls 指向什麼、改變指向，並得知使用者在外掛視窗裡動了哪個控制項（內部變更，對使用者沒有變化）
+- 為 mod 作者新增實驗性的核心服務 `cubays.exp.automation`（`cubays/service_automation.h`）：mod 可以讀取和寫入音量、聲像、靜音、發送以及插入效果器和樂器參數的自動化曲線，並切換 Read 與 Write；曲線在 `cubays.exp.arrange` 的一次編輯裡寫入，所以曲線和它的軌道、音符可以在 Cubase 的編輯歷史中只占一行（內部變更，對使用者沒有變化）
+- 為 mod 作者新增實驗性的核心服務 `cubays.exp.song`（`cubays/service_song.h`）：mod 可以播放、停止和定位，設定定位點與循環播放，修改樂曲開頭的速度和拍號，把 WAV 或 AIFF 檔放到一條新的音訊軌道上，並把總混音或選定軌道的某一段算成 WAV 檔（內部變更，對使用者沒有變化）
+- 為 mod 作者新增實驗性的核心服務 `cubays.exp.audio`（`cubays/service_audio.h`）：mod 可以讀取專案裡的音訊事件，並剪切、移動、複製、修剪、刪除、找回、淡入淡出、交叉淡化、移調、拉伸、靜音和命名它們，可與軌道、音符、自動化合為 Cubase 編輯歷史中的一行（內部變更，對使用者沒有變化）
+- 為 mod 作者新增實驗性的核心服務 `cubays.exp.global`（`cubays/service_global.h`）：mod 可以讀取和寫入樂曲任意位置的速度變化、速度漸變和拍號，和弦軌道的和弦與編排軌道的段落，並新增、修改和刪除標記（內部變更，對使用者沒有變化）
+- 為 mod 作者新增實驗性的核心服務 `cubays.exp.time`（`cubays/service_time.h`）：mod 可以在樂曲裡插入空小節、刪除小節、把小節複製到另一處，作用於全部或部分軌道，連同自動化、速度、拍號、標記、和弦和段落；`cubays.exp.arrange` 和 `cubays.exp.audio` 可以分割、黏合和重複 MIDI 分段和音訊事件（內部變更，對使用者沒有變化）
+- 為 mod 作者新增實驗性的核心服務 `cubays.exp.expression`（`cubays/service_expression.h`）：mod 可以讀寫歌曲中音符和分段的音符表達、表達映射和發音法（內部變更，對使用者沒有變化）
+- 為 mod 作者新增實驗性的核心服務 `cubays.exp.pattern`（`cubays/service_pattern.h`）：mod 可以看到軌道上的 Pattern 事件，並讀取它們播放的 Pattern 及其中的軌道和步（內部變更，對使用者沒有變化）
+- 為 mod 作者新增實驗性的核心服務 `cubays.exp.view`（`cubays/service_view.h`）：mod 可以查看目前選取了什麼，替使用者選取軌道、MIDI 分段和音符並把原本的選取放回去，還可以把某條軌道、某段時間或編輯器裡的某個分段顯示出來（內部變更，對使用者沒有變化）
+- 為 mod 作者新增實驗性的核心服務 `cubays.exp.history`（`cubays/service_history.h`）：mod 可以讀取 MixConsole 歷史和編輯歷史裡改了什麼；`cubays.exp.mixer_history` 的 `keepApart` 讓 mod 的變更和使用者對同一數值的下一次操作各占一列（內部變更，對使用者沒有變化）
+- 為 mod 作者新增實驗性的核心服務 `cubays.exp.project`（`cubays/service_project.h`）：mod 可以詢問目前使用中的是哪個專案檔，並在編輯前確認預覽是否仍屬於它；`key` 是每個開啟中的專案（包括從未儲存過的）的編號，在專案關閉前維持不變，Cubase 執行期間也不會再分給別的專案；`name` 是視窗標題中顯示的專案名稱，僅供顯示（感謝 CartersofBarbel）（內部變更，對使用者沒有變化）
+- 核心服務 `cubays.internals` 新增 `enableHooks`（給 mod 作者）：mod 啟動時裝的鉤子現在一起生效，呼叫它可讓這些鉤子立即生效（內部變更，使用者不會察覺）
+- 為 mod 作者新增實驗性的核心服務 `cubays.exp.backdrop`（`cubays/service_backdrop.h`）：mod 可以在專案視窗的事件後面和 Key Editor 的音符後面放一張圖片，內容捲動、縮放或播放時它停在原處（內部變更，對使用者沒有變化）
+- 為 mod 作者新增實驗性的核心服務 `cubays.exp.marks`（`cubays/service_marks.h`）：mod 可以在專案視窗裡為事件和軌道加上細邊框，不更動它們的顏色（內部變更，對使用者沒有變化）
+- 為 mod 作者新增實驗性的核心服務 `cubays.exp.commands`（`cubays/service_commands.h`）：mod 可以列出 Cubase 自己的指令、使用者的巨集及其快速鍵，查詢 Cubase 目前是否接受某個指令、指令會交給哪個視窗，並像按下快速鍵一樣執行它（內部變更，對使用者沒有變化）
+- 為 mod 作者新增實驗性的核心服務 `cubays.exp.sampler`（`cubays/service_sampler.h`）：mod 可以新增取樣器軌道、把聲音載入其中，並讀取和設定它的控制項（內部變更，對使用者沒有變化）
+- 為 mod 作者擴充實驗性的核心服務 `cubays.exp.arrange`：mod 可以為軌道版本改名、用 `trackCreate` 新增取樣器軌道，並把 Cubase 的編輯歷史復原到自己的某一列為止，壓在上面的別人的列一併復原（內部變更，對使用者沒有變化）
+- 為 mod 作者擴充實驗性的核心服務 `cubays.exp.audio`：mod 可以像 Sample Editor > Definition 那樣修改事件所用的音訊片段（Follow Tempo、速度、拍號、小節長度），讀寫事件內部的音量曲線和淡入淡出的形狀，對事件執行 Cubase 的 Direct Offline Processing（直接離線處理），也可以把跟隨速度的音訊分段和片段移到速度不同的地方（內部變更，對使用者沒有變化）
+- 為 mod 作者擴充實驗性的核心服務 `cubays.exp.song`：匯入時可以指定聲音保持原長度還是跟隨速度，算繪使用專案的取樣率和 24 bit（內部變更，對使用者沒有變化）
+- 為 mod 作者新增實驗性的核心服務 `cubays.exp.mixdown`（`cubays/service_mixdown.h`）：mod 可以讓 Cubase 一次匯出多個通道的某一段，每個通道一個 WAV 檔，可帶尾音，並可選用匯出音訊混音裡的各種效果模式（內部變更，對使用者沒有變化）
+- 為 mod 作者新增：mod 的設定裡可以有按鈕，也可以有執行時才由 mod 提供選項的單選項（`mod.json` 中的 `button` 和 `liveOptions`，實驗性的核心服務 `cubays.exp.settings`）（內部變更，對使用者沒有變化）
+- 在記錄檔和「設定 > Mods」中顯示 Cubays 預先發行版的完整版本號（例如 1.3.0-pre.1）
+- 為 mod 作者新增 `CU_FLOATWIN_TASKBAR`：mod 的視窗可以在工作列中有自己的按鈕，開啟、關閉或切換專案時視窗保持開啟
+
+### 修正
+- 修正在 Back up Project、Save As、Save New Version 之後，同時開啟兩個專案時，或在已刪除的專案旁儲存新專案時，mod 為專案保存的資料（例如 Terminal 的歷史記錄）遺失或跑到別的專案上的問題
+- 修正其他程式讓處理器持續忙碌時，裝有 Cubays 的 Cubase 啟動或關閉可能多花長達幾分鐘的問題
+- 設定、快速鍵命令或專案資料因檔案正被短暫占用而無法儲存時，現在會自動重試，不再直接遺失這次變更
+- 修正 mod 的視窗重新開啟時回到上上次的位置、要重新啟動 Cubase 才恢復正常的問題
+- 修正 Cubase 切換到另一個專案時，mod 的視窗還停在畫面上的問題
+- 修正 mod 把展開的自動化分軌或 take 分軌當成獨立軌道的問題：軌道清單（SDK `trackList`）不再包含這些分軌，選取分軌時，作用中的軌道是它所屬的那條軌道
+- 修正先前的 Cubase 關閉時卡住、尚未完全結束時，新開啟的 Cubase 當機或停止回應不會被 Cubays 記錄的問題
+- 修正 Cubase 停止時，mod 在 HALion 7、HALion Sonic 和 Groove Agent SE 裡改的參數又變回舊值的問題
+- 修正 mod 第一次用到 Cubays 的某個部分（例如讀取軌道、分段或音訊事件）時，Cubase 會卡住幾秒的問題
+- 修正推子剛移動過、緊接著移除它的軌道後，MixConsole History 不再記錄的問題
+- 修正 mod（例如 Cunductor）用過某個分段或音訊事件之後，Cubase 將它從歷史記錄中丟棄時可能當機的問題
+- 修正 mod（例如 Cunductor）剛改過某條軌道的 Channel Strip、插入效果或樂器就移除它時（例如撤回一輪），Cubase 可能當機的問題
+- 修正 mod（例如 Cunductor）新增的編組軌道和 FX 通道軌道沒有音訊聲道的問題：傳送到這種 FX 通道沒有聲音，把軌道輸出到這種編組後，匯出音訊混音會讓 Cubase 停止回應
+- 防止 Cunductor 等 Mod 為曾經有過調變器的推桿再次加入調變器時，推桿回到更早的設定
+- 當發送電平由調變器控制時，保持 Cunductor 等 Mod 寫入的電平
+- 防止由調變器控制的推桿或其他數值自行跳到另一個被調變數值的設定上（例如貝斯從 -3 dB 跳到編組的 +1 dB）：這是 Cubase 本身在有兩個或更多被調變數值時的問題
+- Cunductor 等 Mod 為正被調變器推動的數值寫曲線時，曲線範圍之外保持該數值原來的設定，而不是調變器當時把它推到的位置
+
 ## 1.2.1 - 2026-12-20
 
 ### 變更

@@ -577,13 +577,13 @@ Question downgradeQuestion(const std::string& name, const std::string& installed
                            bool turnsOffAuto)
 {
     Question q;
-    q.text = zh ? "要用 " + chosen + " 版替换“" + name + "”当前的 " + installed +
-                      " 版吗？这是较旧的版本，新版本保存的设置它可能无法识别。"
-                : "Install version " + chosen + " of \"" + name + "\" in place of " + installed +
-                      "? It is an older version. Settings saved by the newer version may not be understood by it.";
+    q.text = zh ? "要用较旧的 " + chosen + " 版替换“" + name + "”当前的 " + installed +
+                      " 版吗？新版本保存的设置它可能无法识别。"
+                : "Install the older version " + chosen + " of \"" + name + "\" in place of " + installed +
+                      "? Settings saved by the newer version may not be understood.";
     if (turnsOffAuto)
-        q.text += zh ? "\n\n这个 Mod 的“自动更新”开关会随之关闭，以免下次自动安装又换回新版本。"
-                     : "\n\nAuto update for this mod will be turned off, so the next automatic install does not put the newer version back.";
+        q.text += zh ? "\n\n这个 Mod 的“自动更新”开关会随之关闭。"
+                     : "\n\nAuto update for this mod will be turned off.";
     q.cancel = zh ? "取消" : "Cancel";
     q.confirm = zh ? "安装旧版本" : "Install Older Version";
     return q;

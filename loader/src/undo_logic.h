@@ -11,6 +11,15 @@
 
 namespace cucu::undologic {
 
+// ------------------------------------------------------------------ rows
+// When a row was made, in seconds of the local day. Cubase keeps the local time plus `timezone` (_get_timezone: UTC minus local
+// time, seconds), so what it keeps is negative in the first hours of a day east of UTC.
+inline int localSecondOfDay(int32_t kept, long timezone)
+{
+    constexpr int64_t kDay = 24 * 60 * 60;
+    return static_cast<int>(((int64_t(kept) - timezone) % kDay + kDay) % kDay);
+}
+
 // ------------------------------------------------------------------ entries
 // One accepted undoPush. Lives from the push until Cubase destroys its target (deletingDtor); a tombstone (alive false)
 // keeps the record so the target still finds it, but no mod code is called for it again.

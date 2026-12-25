@@ -14,10 +14,14 @@
 #include "hooks.h"
 #include "log.h"
 #include "model.h"
+#include "modulated_setting.h"
 #include "runtime.h"
+#include "service_channel_parts.h"
+#include "service_checks.h"
 #include "service_logic.h"
 #include "service_plugins_internal.h"
 #include "service_plugins_logic.h"
+#include "service_plugins_print_logic.h"
 #include "service_synth_setfx.h"
 #include "symbols.h"
 
@@ -100,26 +104,6 @@ struct PluginsAnchors {
 SharedAnchors  g_sh;
 PluginsAnchors g_pl;
 SubTable&      g_subs = *new SubTable;   // heap-allocated: lives until OS exit
-
-bool checkVtable(uintptr_t vt, int32_t slot, const char* cls, std::string& why)
-{
-    if (!vt || slot < 0 || hooks::vtableSlots(vt) <= static_cast<size_t>(slot)) {
-        why = std::string("vtable check failed for ") + cls + " slot " + std::to_string(slot);
-        return false;
-    }
-    return true;
-}
-
-bool requireOff(const char* name, int32_t& dst, std::string& why, bool allowZero = false)
-{
-    int32_t v = sym::off(name, -1);
-    if (v < 0 || (!allowZero && v == 0)) {
-        why = std::string("missing offset ") + name;
-        return false;
-    }
-    dst = v;
-    return true;
-}
 
 std::string utf16ToUtf8(const std::wstring& w)
 {
@@ -334,9 +318,10 @@ void pickParamImpl(void* p)
     }
 }
 
-// ---- Pre-orig restartComponent fan-out (invoked from model.cpp on UI thread) ----
+// ---- Pre-orig restartComponent fan-out (invoked from model.cpp, events on the UI thread only) ----
 void onModelRestartPre(void* effect, int32_t flags)
 {
+    plugins_internal::params::onRestart(effect, flags);
     if (!onUiThread() || g_subs.shuttingDown() || g_subs.empty() || !effect) return;
     uint64_t id = 0;
     if (!cb::deviceInstanceId(effect, &id) || !id) return;
@@ -516,15 +501,9 @@ int svcInSynthSetFx()
     return synth_setfx::anyInSetFx() ? 1 : 0;
 }
 
-int svcReadState(CuDeviceId id, size_t maxBytes, CuPluginStateSinkFn onState, void* user, CuPluginStateMeta* metaOut)
+// Both halves of the plug-in's state as it saves them, and the milliseconds that took.
+int readStates(IComponent* comp, IEditController* ec, MemStream& cs, MemStream& es, double& readMs)
 {
-    if (!onUiThread() || !id || !onState) return CU_PSTATE_FAILED;
-    void* dev = plugins_internal::resolveDeviceById(id);
-    IComponent* comp = nullptr;
-    IEditController* ec = nullptr;
-    if (!dev || !plugInterfaces(dev, comp, ec)) return CU_PSTATE_NO_DEVICE;
-
-    MemStream cs, es;
     int32_t r1 = -1, r2 = -1;
     LARGE_INTEGER f, t0, t1;
     QueryPerformanceFrequency(&f);
@@ -534,8 +513,31 @@ int svcReadState(CuDeviceId id, size_t maxBytes, CuPluginStateSinkFn onState, vo
     if (r1 != kResultOk) return CU_PSTATE_FAILED;
     if (!sehCtrlGetState(ec, &es, &r2) || r2 != kResultOk) es.data.clear();
     QueryPerformanceCounter(&t1);
+    readMs = (f.QuadPart > 0) ? (1000.0 * double(t1.QuadPart - t0.QuadPart) / double(f.QuadPart)) : 0.0;
+    return CU_PSTATE_OK;
+}
 
-    double readMs = (f.QuadPart > 0) ? (1000.0 * double(t1.QuadPart - t0.QuadPart) / double(f.QuadPart)) : 0.0;
+// The preset Cubase loaded last into the device. False: the text cannot be read.
+bool cubasePresetName(void* dev, std::string& utf8)
+{
+    std::wstring w;
+    void* sv = presetNameValue(dev);
+    if (!sv || !cb::safeReadFString(static_cast<const char*>(sv) + g_pl.offStringValueText, w)) return false;
+    utf8 = utf16ToUtf8(w);
+    return true;
+}
+
+int svcReadState(CuDeviceId id, size_t maxBytes, CuPluginStateSinkFn onState, void* user, CuPluginStateMeta* metaOut)
+{
+    if (!onUiThread() || !id || !onState) return CU_PSTATE_FAILED;
+    void* dev = plugins_internal::resolveDeviceById(id);
+    IComponent* comp = nullptr;
+    IEditController* ec = nullptr;
+    if (!dev || !plugInterfaces(dev, comp, ec)) return CU_PSTATE_NO_DEVICE;
+
+    MemStream cs, es;
+    double readMs = 0;
+    if (int r = readStates(comp, ec, cs, es, readMs)) return r;
     size_t total = cs.data.size() + es.data.size();
     if (abi::sizeOk(metaOut, kStateMetaV1)) {
         CuPluginStateMeta meta{};
@@ -548,14 +550,7 @@ int svcReadState(CuDeviceId id, size_t maxBytes, CuPluginStateSinkFn onState, vo
 
     std::string cls = deviceClassId(dev);
     std::string presetUtf8;
-    uint32_t hasPreset = 0;
-    if (void* sv = presetNameValue(dev)) {
-        std::wstring pw;
-        if (cb::safeReadFString(static_cast<const char*>(sv) + g_pl.offStringValueText, pw)) {
-            hasPreset = 1;
-            presetUtf8 = utf16ToUtf8(pw);
-        }
-    }
+    const uint32_t hasPreset = cubasePresetName(dev, presetUtf8) ? 1 : 0;
 
     CuPluginStateView view{};
     view.structSize = sizeof(CuPluginStateView);
@@ -573,6 +568,40 @@ int svcReadState(CuDeviceId id, size_t maxBytes, CuPluginStateSinkFn onState, vo
 
     int sinkRc = onState(user, &view);
     return sinkRc == 0 ? CU_PSTATE_OK : CU_PSTATE_REJECTED;
+}
+
+LastPrints g_lastPrints;   // UI thread
+
+int svcStatePrint(CuDeviceId id, size_t maxBytes, CuPluginPrint* out)
+{
+    if (!onUiThread() || !id || !abi::sizeOk(out, kPrintV1)) return CU_PSTATE_FAILED;
+    void* dev = plugins_internal::resolveDeviceById(id);
+    IComponent* comp = nullptr;
+    IEditController* ec = nullptr;
+    if (!dev || !plugInterfaces(dev, comp, ec)) return CU_PSTATE_NO_DEVICE;
+
+    MemStream cs, es;
+    CuPluginPrint print{};
+    if (int r = readStates(comp, ec, cs, es, print.readMs)) return r;
+    print.compSize = cs.data.size();
+    print.ctrlSize = es.data.size();
+    const int status = checkReadStateSize(cs.data.size() + es.data.size(), maxBytes);
+    std::string name;
+    if (status == CU_PSTATE_OK) {
+        print.print = statePrintOf(cs.data.data(), cs.data.size(), es.data.data(), es.data.size());
+        const bool unstable = g_lastPrints.unstable(id, print.print, [&]() -> uint64_t {
+            MemStream c, e;
+            double ms = 0;
+            return readStates(comp, ec, c, e, ms) == CU_PSTATE_OK ? statePrintOf(c.data.data(), c.data.size(), e.data.data(), e.data.size()) : 0;
+        });
+        if (unstable) print.flags |= CU_PPRINT_UNSTABLE;
+        const auto text = [](const MemStream& s) { return std::string_view(reinterpret_cast<const char*>(s.data.data()), s.data.size()); };
+        if (presetInState(text(cs), text(es), name)) print.presetSource = CU_PPRESET_PLUGIN;
+    }
+    if (!print.presetSource && cubasePresetName(dev, name) && !name.empty()) print.presetSource = CU_PPRESET_CUBASE;
+    if (print.presetSource) abi::copyUtf8Z(print.presetNameUtf8, sizeof print.presetNameUtf8, name);
+    abi::copyOut(out, print);
+    return status;
 }
 
 int svcWriteState(CuDeviceId id, const CuPluginStateView* stateIn,
@@ -701,6 +730,25 @@ const CuPluginsApi kTable = {
     svcPickAutomatableParam,
     svcSubscribeEvents,
     svcUnsubscribeEvents,
+    plugins_internal::params::instrumentOfTrack,
+    plugins_internal::params::trackOfDevice,
+    plugins_internal::params::deviceName,
+    plugins_internal::params::paramCount,
+    plugins_internal::params::paramInfo,
+    plugins_internal::params::paramGeneration,
+    plugins_internal::params::paramGet,
+    plugins_internal::params::paramToText,
+    plugins_internal::params::paramFromText,
+    plugins_internal::params::paramModulated,
+    plugins_internal::params::automationState,
+    plugins_internal::params::paramBeginEdit,
+    plugins_internal::params::paramPerformEdit,
+    plugins_internal::params::paramEndEdit,
+    plugins_internal::params::paramHostValue,
+    svcStatePrint,
+    plugins_internal::params::paramByName,
+    plugins_internal::params::paramToPlain,
+    plugins_internal::params::paramFromPlain,
 };
 
 const void* initPlugins(std::string& whyOut)
@@ -781,7 +829,11 @@ const void* initPlugins(std::string& whyOut)
 }
 
 void onPluginsModBeginUnload(const std::string& modId) { g_subs.beginUnload(modId); }
-void onPluginsModDisconnect(const std::string& modId, bool) { g_subs.disconnect(modId); }
+void onPluginsModDisconnect(const std::string& modId, bool)
+{
+    g_subs.disconnect(modId);
+    plugins_internal::params::endEditsOf(modId);   // after CubaysModExit: what the mod did not end itself
+}
 void onPluginsBeforeStopMods()
 {
     model::setRestartPreListener(nullptr);
@@ -791,11 +843,25 @@ void onPluginsShutdown()
 {
     model::setRestartPreListener(nullptr);
     g_subs.beforeStopMods();
+    plugins_internal::params::endAllEdits();
+    plugins_internal::eq_wake::stop();
+    modulated_setting::stop();
 }
 
 } // namespace
 
 namespace plugins_internal {
+
+bool rewriteProcessorState(void* dev)
+{
+    IComponent* comp = nullptr;
+    IEditController* ec = nullptr;
+    MemStream s;
+    int32_t r = -1;
+    if (!plugInterfaces(dev, comp, ec) || !sehCompGetState(comp, &s, &r) || r != kResultOk || s.data.empty()) return false;
+    s.pos = 0;
+    return sehCompSetState(comp, &s, &r) && r == kResultOk;
+}
 
 bool resolveSharedPrereqs(std::string& whyOut)
 {
@@ -885,6 +951,8 @@ bool resolveSharedPrereqs(std::string& whyOut)
     }
 
     g_sh.ok = true;
+    std::string none;
+    channel_parts::resolve(none);   // without it the devices of the channel strip have no kind; the rest works
     return true;
 }
 
@@ -909,7 +977,7 @@ void* rackSynthFolder()
     return folder;
 }
 
-void* findActiveRackOutputChannel(void* synthSlot)
+void* findActiveRackOutputChannel(void* synthSlot, void* only)
 {
     if (!g_sh.ok || !synthSlot || !g_sh.getOutputChannel) return nullptr;
     void* audioUnit = nullptr;
@@ -924,10 +992,24 @@ void* findActiveRackOutputChannel(void* synthSlot)
     if (count > kMaxRackOutputsToScan) count = kMaxRackOutputsToScan;
     for (size_t i = 0; i < count; ++i) {
         void* ch = g_sh.getOutputChannel(synthSlot, static_cast<int32_t>(i));
-        if (ch && cb::isTypeOfCached(ch, "PMixerChannel"))
+        if (ch && (!only || ch == only) && cb::isTypeOfCached(ch, "PMixerChannel"))
             return ch;
     }
     return nullptr;
+}
+
+// The plug-in of a Sampler Track that came back with Undo or Redo while the Sampler Control showed it says its old id, but Cubase's
+// list has lost it; most likely the view lets go of the plug-in that went only later, and that one takes the entry they share with it.
+// So a track that is there is asked for its own plug-in. One that is really gone is in no channel.
+static void* instrumentWithId(uint64_t instanceId)
+{
+    void* channels = activeMixerChannelsNode();
+    if (!channels) return nullptr;
+    const int32_t n = std::min(cb::vcall<int32_t>(channels, g_sh.vslotChildCount), 4096);
+    return withOwnId(n, instanceId, [&](int32_t i) -> void* {
+        void* ch = cb::vcall<void*>(channels, g_sh.vslotChildAt, i);
+        return ch && cb::isTypeOfCached(ch, "VstInstrumentChannel") ? instrumentOfChannel(ch) : nullptr;
+    }, [](void* dev, uint64_t* id) { return cb::deviceInstanceId(dev, id); });
 }
 
 void* resolveDeviceById(uint64_t instanceId)
@@ -936,7 +1018,7 @@ void* resolveDeviceById(uint64_t instanceId)
     void* repo = g_sh.instanceRepo();
     if (!repo) return nullptr;
     void* inst = cb::vcall<void*>(repo, g_sh.vslotRepoGetInstance, instanceId);
-    if (!inst) return nullptr;
+    if (!inst) return instrumentWithId(instanceId);
     void* obj = nullptr;
     cb::vcall<int32_t>(inst, 0, g_sh.fobjectIid, &obj);   // COM FUnknown::queryInterface (slot 0)
     if (!obj) return nullptr;
@@ -980,7 +1062,14 @@ int classifyDevice(void* dev, int* rackOutActive, void* channelsNode)
         return CU_PDEV_NONE;
     }
 
-    // 2. Insert effect: VstCtrlInternalEffect, slotKind == 2, parent APluginSlot (not ASynthSlot)
+    // 2. A module of the channel strip, the EQ, the Pre section or a modulator of a channel.
+    void* owner = nullptr;
+    if (const int kind = channel_parts::kindOf(dev, &owner); kind != CU_PDEV_NONE) {
+        if (!channelsNode) channelsNode = activeMixerChannelsNode();
+        return (channelsNode && isUnderNode(owner, channelsNode)) ? kind : CU_PDEV_NONE;
+    }
+
+    // 3. Insert effect: VstCtrlInternalEffect, slotKind == 2, parent APluginSlot (not ASynthSlot)
     //    -> ASlotFolder == VSTChannel+inserts -> under active "VST Mixer\Channels".
     if (!cb::isTypeOfCached(dev, "VstCtrlInternalEffect")) return CU_PDEV_NONE;
     int32_t slotKind = 0;
@@ -998,6 +1087,55 @@ int classifyDevice(void* dev, int* rackOutActive, void* channelsNode)
         return CU_PDEV_NONE;
     if (!channelsNode) channelsNode = activeMixerChannelsNode();
     return (channelsNode && isUnderNode(ch, channelsNode)) ? CU_PDEV_INSERT : CU_PDEV_NONE;
+}
+
+void* instrumentOfChannel(void* channel)
+{
+    if (!g_sh.ok || !channel) return nullptr;
+    const bool own = cb::isTypeOfCached(channel, "VstInstrumentChannel");
+    if (!own && !cb::isTypeOfCached(channel, "VSTSynthChannel")) return nullptr;
+    void* parent = own ? channel : rackSynthFolder();
+    if (!parent) return nullptr;
+    int32_t n = std::min(cb::vcall<int32_t>(parent, g_sh.vslotChildCount), own ? 64 : 256);
+    for (int32_t i = 0; i < n; ++i) {
+        void* slot = cb::vcall<void*>(parent, g_sh.vslotChildAt, i);
+        if (!slot || !cb::isTypeOfCached(slot, "ASynthSlot")) continue;
+        void* dev = cb::vcall<void*>(slot, g_sh.vslotSlotDevice);
+        if (dev && (own || findActiveRackOutputChannel(slot, channel))) return dev;
+    }
+    return nullptr;
+}
+
+void* channelOfDevice(void* dev)
+{
+    int kind = classifyDevice(dev);
+    if (kind == CU_PDEV_NONE) return nullptr;
+    if (void* owner = nullptr; channel_parts::kindOf(dev, &owner) != CU_PDEV_NONE) return owner;
+    void* slot = cb::vcall<void*>(dev, g_sh.vslotGetParent);
+    if (kind == CU_PDEV_RACK_INSTRUMENT) return findActiveRackOutputChannel(slot);
+    void* up = cb::vcall<void*>(slot, g_sh.vslotGetParent);
+    return kind == CU_PDEV_INSERT ? cb::vcall<void*>(up, g_sh.vslotGetParent) : up;   // insert: slot, folder, channel
+}
+
+bool pluginInterfaces(void* dev, void** comp, void** ec)
+{
+    IComponent* c = nullptr;
+    IEditController* e = nullptr;
+    if (!plugInterfaces(dev, c, e)) return false;
+    *comp = c;
+    *ec = e;
+    return true;
+}
+
+uint32_t paramTagBase() { return static_cast<uint32_t>(g_pl.paramTagBase); }
+
+bool hostValue(void* dev, int32_t tag, float* out)
+{
+    void* val = cb::vcall<void*>(dev, g_pl.vslotEffectFindValue, tag);
+    const int32_t tagOff = sym::off("BindingValue.tag");
+    if (!val || tagOff <= 0 || cb::at<int32_t>(val, tagOff) != tag) return false;
+    *out = cb::vcall<float>(static_cast<char*>(val) + g_pl.offValueIface, g_pl.vslotValueGetNorm);
+    return true;
 }
 
 bool isDevInSynthSetFx(void* dev)

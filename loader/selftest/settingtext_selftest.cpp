@@ -22,8 +22,8 @@ int main()
     std::string w;
 
     // declaration
-    Decl d = parseDecl(entry(R"({"key":"cmd","type":"text","default":"claude"})"), w);
-    CHECK(d.def == "claude" && d.maxLength == kDefaultMaxLength && w.empty());
+    Decl d = parseDecl(entry(R"({"key":"cmd","type":"text","default":"pwsh"})"), w);
+    CHECK(d.def == "pwsh" && d.maxLength == kDefaultMaxLength && w.empty());
     d = parseDecl(entry(R"({"key":"cmd","type":"text"})"), w);
     CHECK(d.def.empty() && w.empty());                                         // no default: ""
     d = parseDecl(entry(R"({"key":"cmd","type":"text","default":"  pwsh -NoLogo  ","maxLength":32})"), w);
@@ -42,7 +42,7 @@ int main()
     CHECK(d.maxLength == 1024 && w.empty());
 
     // normalize: what the page and settingSet store
-    CHECK(normalize("  claude  ", 256) == "claude");
+    CHECK(normalize("  pwsh  ", 256) == "pwsh");
     CHECK(normalize("a\tb\r\nc\x7f", 256) == "abc");
     CHECK(normalize("ab\xC3", 256) == "ab");                                   // cut-off sequence dropped
     CHECK(normalize("x\xC0\xAFy", 256) == "xy");                               // overlong form dropped
@@ -54,12 +54,12 @@ int main()
 
     // effective: what settingGet returns for a declared text setting
     Decl c;
-    c.def = "claude";
+    c.def = "pwsh";
     c.maxLength = 16;
     std::string why, s;
-    CHECK(effective(nullptr, c, &why) == "claude" && why.empty());             // missing: default, quiet
+    CHECK(effective(nullptr, c, &why) == "pwsh" && why.empty());             // missing: default, quiet
     s = "   ";
-    CHECK(effective(&s, c, &why) == "claude" && why.empty());                  // empty: default, quiet
+    CHECK(effective(&s, c, &why) == "pwsh" && why.empty());                  // empty: default, quiet
     s = " nosuchcmd-xyz ";
     CHECK(effective(&s, c, &why) == "nosuchcmd-xyz" && why.empty());           // any clean text is used as is
     s = "C:\\My Tools\\x y";                                                     // 15 bytes, inner blanks kept
@@ -67,20 +67,20 @@ int main()
     s = "\xE7\xBB\x88\xE7\xAB\xAF";
     CHECK(effective(&s, c, &why) == s && why.empty());                         // CJK is fine
     s = "line1\nline2";
-    CHECK(effective(&s, c, &why) == "claude" && why.find("control") != std::string::npos);
+    CHECK(effective(&s, c, &why) == "pwsh" && why.find("control") != std::string::npos);
     s = "next\xC2\x85line";
-    CHECK(effective(&s, c, &why) == "claude" && why.find("control") != std::string::npos);   // C1 (NEL)
+    CHECK(effective(&s, c, &why) == "pwsh" && why.find("control") != std::string::npos);   // C1 (NEL)
     s = "para\xE2\x80\xA9" "x";
-    CHECK(effective(&s, c, &why) == "claude" && why.find("control") != std::string::npos);   // U+2029
+    CHECK(effective(&s, c, &why) == "pwsh" && why.find("control") != std::string::npos);   // U+2029
     s = "bad\xFF";
-    CHECK(effective(&s, c, &why) == "claude" && why.find("UTF-8") != std::string::npos);
+    CHECK(effective(&s, c, &why) == "pwsh" && why.find("UTF-8") != std::string::npos);
     s = std::string(17, 'a');
-    CHECK(effective(&s, c, &why) == "claude" && why.find("longer") != std::string::npos);
+    CHECK(effective(&s, c, &why) == "pwsh" && why.find("longer") != std::string::npos);
     s = std::string(16, 'a');
     CHECK(effective(&s, c, &why) == s && why.empty());
     s = "\xED\xA0\x80";
-    CHECK(effective(&s, c, &why) == "claude" && !why.empty());                 // surrogate
-    CHECK(effective(&s, c) == "claude");                                       // why is optional
+    CHECK(effective(&s, c, &why) == "pwsh" && !why.empty());                 // surrogate
+    CHECK(effective(&s, c) == "pwsh");                                       // why is optional
 
     std::printf("settingtext selftest: %d checks, %d failed\n", g_run, g_fail);
     return g_fail ? 1 : 0;

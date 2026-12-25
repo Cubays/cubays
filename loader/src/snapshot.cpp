@@ -13,6 +13,7 @@
 #include <vector>
 #include "canvas.h"
 #include "log.h"
+#include "replacefile.h"
 #include "runtime.h"
 #include "zone_logic.h"
 
@@ -598,10 +599,10 @@ bool take(bool withWindows)
     // Write latest.txt atomically right before signaling done so readers never see a half-written or stale stamp.
     std::wstring latest = root + L"\\latest.txt";
     std::wstring latestTmp = latest + L".tmp";
-    if (!writeText(latestTmp, narrow(stamp) + "\n") ||
-        !MoveFileExW(latestTmp.c_str(), latest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    if (!writeText(latestTmp, narrow(stamp) + "\n") || !replaceFile(latestTmp, latest)) {
+        const DWORD err = GetLastError();
         DeleteFileW(latestTmp.c_str());
-        CU_LOGW("snapshot: could not update latest.txt (%lu)", GetLastError());
+        CU_LOGW("snapshot: could not update latest.txt (%lu)", err);
         return false;
     }
     ULONGLONG elapsed = GetTickCount64() - t0;

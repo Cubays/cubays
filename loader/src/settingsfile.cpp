@@ -3,6 +3,7 @@
 #include <fstream>
 #include <sstream>
 #include "json.h"
+#include "replacefile.h"
 #include "settingsfile.h"
 
 namespace cucu::settingsfile {
@@ -57,7 +58,7 @@ bool save(const std::wstring& path, const std::map<std::string, std::string>& va
         f.flush();
         ok = f.good();
     }
-    if (!ok || !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    if (!ok || !replaceFile(tmp, path)) {
         DeleteFileW(tmp.c_str());
         return false;
     }

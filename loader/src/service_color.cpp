@@ -809,6 +809,21 @@ bool ensureCoreSyms(bool needPopupAndDependents, std::string& whyOut)
 
 const CoreSyms& syms() { return g_s; }
 
+bool setTrackColorSlot(void* root, void* trackEvent, int32_t slot, const char16_t* title)
+{
+    void* parent = nullptr;
+    sehCallR(parent, vslotFn(trackEvent, g_s.slotMEventGetParent), trackEvent);
+    void* cmd = nullptr;
+    void** r = nullptr;
+    if (!sehCallR(r, g_s.colorCmdCreate, &cmd, trackEvent, slot, parent) || !cmd) return false;
+    // Executes the command and pushes one History step; the History action holds its own reference, so the
+    // creation reference is dropped here whatever the outcome (as Cubase's own MEventColorControllerBase does).
+    uint8_t pushed = 0;
+    const bool ran = sehCallR(pushed, g_s.cmdPushToHistory, cmd, title, root);
+    sehRelease(cmd);
+    return ran && pushed;
+}
+
 // --- Shared project / palette / value helpers ---
 void* activeProjectRoot()
 {
@@ -1645,7 +1660,6 @@ int svcTracksColorSet(const CuHost* self, const CuTrack* tracks, int count,
         if (std::find(evs.begin(), evs.end(), tev) == evs.end()) evs.push_back(tev);
     }
 
-    const CoreSyms& s = syms();
     const char* title = (undoTitleUtf8 && *undoTitleUtf8) ? undoTitleUtf8 : "Change Track Color";
     const std::u16string title16 = utf8ToUtf16(title);
 
@@ -1653,19 +1667,7 @@ int svcTracksColorSet(const CuHost* self, const CuTrack* tracks, int count,
     if (grouped && undo::groupBegin(self) != CU_UNDO_OK) return CU_COLOR_FAILED;
 
     bool anyApplied = false;
-    for (void* tev : evs) {
-        void* parent = nullptr;
-        sehCallR(parent, vslotFn(tev, s.slotMEventGetParent), tev);
-        void* cmd = nullptr;
-        void** r = nullptr;
-        if (!sehCallR(r, s.colorCmdCreate, &cmd, tev, targetSlot, parent) || !cmd) continue;
-        // Executes the command and pushes one History step; the History action holds its own reference, so the
-        // creation reference is dropped here whatever the outcome (as Cubase's own MEventColorControllerBase does).
-        uint8_t pushed = 0;
-        const bool ran = sehCallR(pushed, s.cmdPushToHistory, cmd, title16.c_str(), root);
-        sehRelease(cmd);
-        if (ran && pushed) anyApplied = true;
-    }
+    for (void* tev : evs) anyApplied |= setTrackColorSlot(root, tev, targetSlot, title16.c_str());
 
     if (grouped) {
         if (anyApplied) undo::groupEnd(self, title);

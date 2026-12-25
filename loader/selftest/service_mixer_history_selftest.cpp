@@ -203,8 +203,49 @@ static void testCarrierDiagCodes()
           CU_CAR_EMPTY_ACTION == 4 && CU_CAR_NO_CHANNEL_AT_COMMIT == 5 && CU_CAR_FAULT_CONSTRUCT == 98 && CU_CAR_FAULT_COMMIT == 99);
 }
 
+static void testKeepApart()
+{
+    // A write that waits two idles before Cubase makes its row: the time goes after that, once.
+    KeepApart k;
+    CHECK(!k.armed() && !k.afterIdle(7, false, false));
+    k.arm(7);
+    CHECK(k.armed() && !k.afterIdle(7, true, true) && !k.afterIdle(7, true, true) && k.afterIdle(7, true, false));
+    CHECK(!k.armed() && !k.afterIdle(7, false, false));
+    // The value reaches Cubase's list only after the first idle.
+    k.arm(7);
+    CHECK(k.afterIdle(7, false, false) && k.armed() && !k.afterIdle(7, true, true) && k.afterIdle(7, true, false) && !k.armed());
+    // The write changed nothing: it ends by itself.
+    k.arm(7);
+    CHECK(k.afterIdle(7, false, false) && k.afterIdle(7, false, false) && k.armed() && k.afterIdle(7, false, false) && !k.armed());
+    // A second write while the first one waits, and another project in between.
+    k.arm(7);
+    CHECK(!k.afterIdle(7, true, true));
+    k.arm(7);
+    CHECK(k.afterIdle(7, true, false) && !k.armed());
+    k.arm(7);
+    CHECK(!k.afterIdle(8, true, false) && !k.armed() && !k.afterIdle(7, true, false));
+}
+
+static void testKeysInTheWay()
+{
+    const CuMixerValueKey gone{ 1, 0x401, 0 }, gone2{ 2, 0x1002, 0 }, held{ 3, 0x401, 0 }, ready{ 4, 0x401, 0 };
+    const auto status = [](const CuMixerValueKey& k) { return CuMixerKeyStatus{ sizeof(CuMixerKeyStatus), k.deviceId > 2, k.deviceId == 3 }; };
+    const auto dropped = [&](const std::vector<CuMixerValueKey>& pending) {
+        std::vector<uint64_t> ids;
+        for (const CuMixerValueKey& k : keysInTheWay(pending, status)) ids.push_back(k.deviceId);
+        return ids;
+    };
+    using Ids = std::vector<uint64_t>;
+    CHECK((dropped({ gone, ready }) == Ids{ 1 }));
+    CHECK((dropped({ gone, held, gone2, ready }) == Ids{ 1, 2 }));
+    // Nothing waits for them, so they can come back with their device.
+    CHECK(dropped({ gone, gone2 }).empty() && dropped({ gone, held }).empty() && dropped({ ready, held }).empty() && dropped({}).empty());
+}
+
 int main()
 {
+    testKeysInTheWay();
+    testKeepApart();
     testGatePrecedence();
     testChangeIdTable();
     testSubscriptionsAndFixupFlag();

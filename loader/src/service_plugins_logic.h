@@ -20,11 +20,24 @@ inline constexpr size_t kStateViewV1      = 128;
 inline constexpr size_t kStateMetaV1      = 32;
 inline constexpr size_t kParamInfoV1      = 524;
 inline constexpr size_t kEventCallbacksV1 = 32;
+inline constexpr size_t kPrintV1          = 304;
 static_assert(sizeof(CuPluginDeviceInfo) >= kDeviceInfoV1, "CuPluginDeviceInfo shrank");
 static_assert(sizeof(CuPluginStateView) >= kStateViewV1, "CuPluginStateView shrank");
 static_assert(sizeof(CuPluginStateMeta) >= kStateMetaV1, "CuPluginStateMeta shrank");
 static_assert(sizeof(CuPluginParamInfo) >= kParamInfoV1, "CuPluginParamInfo shrank");
 static_assert(sizeof(CuPluginEventCallbacks) >= kEventCallbacksV1, "CuPluginEventCallbacks shrank");
+static_assert(sizeof(CuPluginPrint) >= kPrintV1, "CuPluginPrint shrank");
+
+// Of `n` devices, at(i) (NULL = none there), the one that says this id itself; NULL = none does.
+template <class At, class IdOf>
+void* withOwnId(int32_t n, uint64_t id, At at, IdOf idOf)
+{
+    for (int32_t i = 0; id && i < n; ++i) {
+        uint64_t own = 0;
+        if (void* dev = at(i); dev && idOf(dev, &own) && own == id) return dev;
+    }
+    return nullptr;
+}
 
 // Extracts the class id prefix from a PDeviceNode name ("<32 hex>-<instance>"): stops at '-' or after 32 chars,
 // non-ASCII becomes '?'. Matches vhlogic::classIdFromNodeName verbatim.

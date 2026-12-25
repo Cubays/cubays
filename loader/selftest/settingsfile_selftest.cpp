@@ -5,6 +5,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include "replacefile.h"
 #include "settingsfile.h"
 
 using namespace cucu;
@@ -31,6 +32,27 @@ static std::string get(const std::wstring& p)
 }
 
 static bool exists(const std::wstring& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
+
+static double nowMs()
+{
+    LARGE_INTEGER f, c;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return 1000.0 * (double)c.QuadPart / (double)f.QuadPart;
+}
+
+// Another program's look at the file: open without delete share, so it cannot be swapped out.
+static HANDLE hold(const std::wstring& p)
+{
+    return CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+}
+
+static DWORD WINAPI letGoSoon(void* h)
+{
+    Sleep(20);
+    CloseHandle(static_cast<HANDLE>(h));
+    return 0;
+}
 
 int main()
 {
@@ -126,10 +148,76 @@ int main()
     CHECK(settingsfile::removeKeys(file, Keys{ "a" }) == Restore::Unreadable && exists(file));
     RemoveDirectoryW(file.c_str());
 
+    // held open for a moment: the save waits for it and succeeds
+    {
+        CHECK(settingsfile::save(file, Map{ { "a", "1" } }));
+        HANDLE h = hold(file);
+        CHECK(h != INVALID_HANDLE_VALUE);
+        HANDLE th = CreateThread(nullptr, 0, &letGoSoon, h, 0, nullptr);
+        CHECK(th != nullptr);
+        CHECK(settingsfile::save(file, Map{ { "a", "2" } }) && !exists(file + L".tmp"));
+        WaitForSingleObject(th, INFINITE);
+        CloseHandle(th);
+        CHECK(settingsfile::load(file, m) == Load::Ok && m["a"] == "2");
+    }
+
+    // saves that follow each other at once: none fails on a short refusal. On a loaded machine one can outlast the whole wait
+    // (replacefile.h); it fails only then, never at once.
+    {
+        int lost = 0, atOnce = 0, last = -1;
+        double slowest = 0;
+        for (int i = 0; i < 500; ++i) {
+            const double t = nowMs();
+            const bool ok = settingsfile::save(file, Map{ { "n", std::to_string(i) } });
+            const double d = nowMs() - t;
+            if (d > slowest) slowest = d;
+            if (ok) last = i;
+            else {
+                ++lost;
+                atOnce += d < kReplaceRetryMs - 20;
+                std::printf("save %d refused for %.0f ms\n", i, d);
+            }
+        }
+        std::printf("500 saves in a row: %d failed, the slowest took %.0f ms\n", lost, slowest);
+        CHECK(atOnce == 0 && lost < 250 && !exists(file + L".tmp"));       // wide: a long stall takes dozens in a row
+        CHECK(settingsfile::load(file, m) == Load::Ok && m["n"] == std::to_string(last));
+    }
+
+    // permanent failures: false, the file unchanged, no temp file, the wait bounded
+    {
+        put(file, "{ \"a\": \"1\" }");
+        HANDLE h = hold(file);
+        CHECK(h != INVALID_HANDLE_VALUE);
+        double t = nowMs();
+        CHECK(!settingsfile::save(file, Map{ { "a", "2" } }));
+        t = nowMs() - t;
+        CloseHandle(h);
+        std::printf("held for good: gave up after %.0f ms\n", t);
+        CHECK(t >= kReplaceRetryMs - 20 && t < 3000);              // it did keep trying (20: the tick count's step), and stopped
+        CHECK(get(file) == "{ \"a\": \"1\" }" && !exists(file + L".tmp"));
+
+        // read-only: no point in waiting (the quickest of five, so that a busy machine does not count)
+        SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_READONLY);
+        double best = 1e9;
+        for (int i = 0; i < 5; ++i) {
+            double t0 = nowMs();
+            CHECK(!settingsfile::save(file, Map{ { "a", "2" } }));
+            const double d = nowMs() - t0;
+            if (d < best) best = d;
+        }
+        SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_NORMAL);
+        std::printf("read-only: gave up after %.1f ms\n", best);
+        CHECK(best < kReplaceRetryMs / 2);
+        CHECK(get(file) == "{ \"a\": \"1\" }" && !exists(file + L".tmp"));
+
+        const std::wstring none = dir + L"\\none\\mod.json";          // missing folder
+        CHECK(!settingsfile::save(none, Map{ { "a", "2" } }) && !exists(none) && !exists(none + L".tmp"));
+    }
+
     // the file replaced by something that cannot be swapped out: WriteFailed, unchanged
     {
         put(file, "{ \"a\": \"1\" }");
-        HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);   // held open: no delete / rename share
+        HANDLE h = hold(file);                                     // held open: no delete / rename share
         CHECK(h != INVALID_HANDLE_VALUE);
         CHECK(settingsfile::removeKeys(file, Keys{ "a" }) == Restore::WriteFailed && !exists(file + L".tmp"));
         CloseHandle(h);

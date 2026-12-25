@@ -7,9 +7,11 @@
 #include <deque>
 #include <mutex>
 #include <optional>
+#include <utility>
 #include <vector>
 #include <cstdio>
 #include <memory>
+#include <pluginterfaces/base/funknown.h>
 #include "childview.h"
 #include "cubase.h"
 #include "embed.h"
@@ -21,6 +23,7 @@
 #include "log.h"
 #include "manager.h"
 #include "model.h"
+#include "modulated_setting.h"
 #include "mods.h"
 #include "notice.h"
 #include "product.h"
@@ -1546,6 +1549,7 @@ void lateStart()
     step("lateStart shadow copies", 0, 0, [] { cleanShadowCopies(); });
     step("lateStart key commands", 0, 0, [] { keycmd::lateStart(); });
     step("lateStart project data", 0, 0, [] { projectdata::start(); });   // per-project data: project writer hook (enabled below)
+    step("lateStart modulated settings", 0, 0, [] { modulated_setting::guardQueue(); });
     // Mods are written against the whole host: their skins, the model's events and their tabs in the tab host.
     step("lateStart mods", Mods, Skin | Model | TabHost, [] { startMods(); });
     step("lateStart enable hooks", 0, 0, [] { hooks::enableAll(); });
@@ -1644,8 +1648,12 @@ void removeTicker(int id)
                     g_tickers.end());
 }
 
-void runtimeStart(Steinberg::FUnknown*)
+static Steinberg::FUnknown* g_hostContext = nullptr;   // one reference, runtimeStart to runtimeStop
+Steinberg::FUnknown* hostContext() { return g_hostContext; }
+
+void runtimeStart(Steinberg::FUnknown* hostContext)
 {
+    if (hostContext && !g_hostContext) { hostContext->addRef(); g_hostContext = hostContext; }
     logInit();
     initFaultGuard();
     learnDispatch();
@@ -1690,6 +1698,9 @@ void runtimeStop()
     callCore("runtimeStop mods", [] { stopMods(); });               // CubaysModExit; DLLs stay mapped (views may outlive us)
     callCore("runtimeStop edit history end", [] { undo::afterStopMods(); });   // live entries become silent tombstones
     service::shutdown();                                            // started core services, reverse order, before the hooks go
+    callCore("runtimeStop host context", [] {                       // only the services used it
+        if (Steinberg::FUnknown* ctx = std::exchange(g_hostContext, nullptr)) ctx->release();
+    });
     callCore("runtimeStop project data", [] { projectdata::stop(); });   // after the mods: CubaysModExit may still write
     callCore("runtimeStop child views", [] { childview::shutdown(); });   // destroy any remaining child views, floating windows and parking HWND
     callCore("runtimeStop embed cleanup", [] { embed::cleanupAll(); });   // silent safety net if anything remained after stopMods

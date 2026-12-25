@@ -16,7 +16,21 @@
 #include <cubays/cubays.h>
 #include <cubays/service_internals.h>
 #include <cubays/service_plugins.h>
+#include <cubays/service_mixer.h>
+#include <cubays/service_chain.h>
+#include <cubays/service_modulation.h>
+#include <cubays/service_quick_controls.h>
 #include <cubays/service_mixer_history.h>
+#include <cubays/service_arrange.h>
+#include <cubays/service_mixdown.h>
+#include <cubays/service_song.h>
+#include <cubays/service_history.h>
+#include <cubays/service_expression.h>
+#include <cubays/service_pattern.h>
+#include <cubays/service_automation.h>
+#include <cubays/service_audio.h>
+#include <cubays/service_global.h>
+#include <cubays/service_time.h>
 #include "guard_logic.h"
 #include "inactive_logic.h"
 #include "service_list.h"
@@ -34,10 +48,29 @@ extern "C" size_t serviceHeaderCHostOffset(void);
 extern "C" unsigned serviceHeaderCMacros(void);   // CU_SVC_HAS / CU_SVC_HAS_FN expanded as C11
 extern "C" size_t servicePluginsHeaderCSize(void);
 extern "C" size_t serviceMixerHistoryHeaderCSize(void);
+extern "C" size_t serviceArrangeHeaderCSize(void);
+extern "C" size_t serviceAutomationHeaderCSize(void);
+extern "C" size_t serviceAudioHeaderCSize(void);
+extern "C" size_t serviceGlobalHeaderCSize(void);
+extern "C" size_t serviceTimeHeaderCSize(void);
+extern "C" size_t serviceMixerHeaderCSize(void);
+extern "C" size_t serviceChainHeaderCSize(void);
+extern "C" size_t serviceModulationHeaderCSize(void);
+extern "C" size_t serviceQuickControlsHeaderCSize(void);
+extern "C" size_t serviceProjectHeaderCSize(void);
+extern "C" size_t serviceViewHeaderCSize(void);
+extern "C" size_t serviceSongHeaderCSize(void);
+extern "C" size_t serviceMixdownHeaderCSize(void);
+extern "C" size_t serviceHistoryHeaderCSize(void);
+extern "C" size_t serviceExpressionHeaderCSize(void);
+extern "C" size_t servicePatternHeaderCSize(void);
 // --- Step 2 colour, popup & skin C11 header sizes (custom-step2) ---
 extern "C" size_t serviceHeaderCColorSize(void);
 extern "C" size_t serviceHeaderCColorPopupSize(void);
 extern "C" size_t serviceHeaderCSkinSize(void);
+extern "C" size_t serviceHeaderCImageSize(void);
+extern "C" size_t serviceHeaderCBackdropSize(void);
+extern "C" size_t serviceHeaderCSettingsSize(void);
 
 // ------------------------------------------------------------------ fake core (Env)
 namespace {
@@ -418,15 +451,38 @@ static void testHeaderMacros()
     // Layouts (also pinned at compile time in the headers).
     CHECK(offsetof(CuHost, service) == 1616 && offsetof(CuHost, canvasTextInput) == 1608 && sizeof(CuHost) == 1864);
     CHECK(CU_HOST_FIELD_GEN(service) == 4);
-    CHECK(sizeof(CuInternalsApi) == 64 && offsetof(CuInternalsApi, symbolsTrusted) == CU_SERVICE_HEADER_SIZE);
+    CHECK(sizeof(CuInternalsApi) == 72 && offsetof(CuInternalsApi, symbolsTrusted) == CU_SERVICE_HEADER_SIZE);
+    in.structSize = (uint32_t)offsetof(CuInternalsApi, enableHooks);              // the table of a core before 1.3.0
+    in.safeCopy = [](const void*, void*, size_t) { return 1; };
+    in.enableHooks = [](const CuHost*) { return 0; };
+    CHECK(CU_SVC_HAS_FN(CuInternalsApi, ip, safeCopy) && !CU_SVC_HAS_FN(CuInternalsApi, ip, enableHooks));
     CHECK(serviceHeaderCSize() == sizeof(CuInternalsApi) && serviceHeaderCHostOffset() == 1616);
     CHECK(serviceHeaderCMacros() == 0x11u);           // C11: present, NULL inside, past structSize, NULL table, CU_SVC_HAS
-    CHECK(sizeof(CuPluginsApi) == 112 && servicePluginsHeaderCSize() == sizeof(CuPluginsApi));
-    CHECK(sizeof(CuMixerHistoryApi) == 136 && serviceMixerHistoryHeaderCSize() == sizeof(CuMixerHistoryApi));
+    CHECK(sizeof(CuPluginsApi) == 264 && servicePluginsHeaderCSize() == sizeof(CuPluginsApi));
+    CHECK(sizeof(CuMixerHistoryApi) == 144 && serviceMixerHistoryHeaderCSize() == sizeof(CuMixerHistoryApi));
+    CHECK(sizeof(CuArrangeApi) == 432 && serviceArrangeHeaderCSize() == sizeof(CuArrangeApi));
+    CHECK(sizeof(CuAutomationApi) == 80 && serviceAutomationHeaderCSize() == sizeof(CuAutomationApi));
+    CHECK(sizeof(CuAudioApi) == 256 && serviceAudioHeaderCSize() == sizeof(CuAudioApi));
+    CHECK(sizeof(CuGlobalApi) == 208 && serviceGlobalHeaderCSize() == sizeof(CuGlobalApi));
+    CHECK(sizeof(CuTimeApi) == 40 && serviceTimeHeaderCSize() == sizeof(CuTimeApi));
+    CHECK(sizeof(CuMixerApi) == 128 && serviceMixerHeaderCSize() == sizeof(CuMixerApi));
+    CHECK(sizeof(CuChainApi) == 232 && serviceChainHeaderCSize() == sizeof(CuChainApi));
+    CHECK(sizeof(CuModulationApi) == 64 && serviceModulationHeaderCSize() == sizeof(CuModulationApi) + sizeof(CuModulation));
+    CHECK(sizeof(CuQuickControlsApi) == 56 && serviceQuickControlsHeaderCSize() == sizeof(CuQuickControlsApi) + sizeof(CuQuickControl));
+    CHECK(sizeof(CuProjectApi) == 64 && serviceProjectHeaderCSize() == sizeof(CuProjectApi));
+    CHECK(sizeof(CuViewApi) == 144 && serviceViewHeaderCSize() == sizeof(CuViewApi));
+    CHECK(sizeof(CuSongApi) == 112 && serviceSongHeaderCSize() == sizeof(CuSongApi));
+    CHECK(sizeof(CuMixdownApi) == 48 && serviceMixdownHeaderCSize() == sizeof(CuMixdownApi));
+    CHECK(sizeof(CuHistoryApi) == 56 && serviceHistoryHeaderCSize() == sizeof(CuHistoryApi));
+    CHECK(sizeof(CuExpressionApi) == 168 && serviceExpressionHeaderCSize() == sizeof(CuExpressionApi));
+    CHECK(sizeof(CuPatternApi) == 64 && servicePatternHeaderCSize() == sizeof(CuPatternApi));
     // --- Step 2 colour, popup & skin C11 layout parity (custom-step2) ---
     CHECK(serviceHeaderCColorSize() == sizeof(CuColorApi));
     CHECK(serviceHeaderCColorPopupSize() == sizeof(CuColorPopupApi));
     CHECK(serviceHeaderCSkinSize() == sizeof(CuSkinApi));
+    CHECK(serviceHeaderCImageSize() == sizeof(CuImageApi) + sizeof(CuImageInfo));
+    CHECK(serviceHeaderCBackdropSize() == sizeof(CuBackdropApi) + sizeof(CuBackdropDesc));
+    CHECK(serviceHeaderCSettingsSize() == sizeof(CuSettingsApi) + sizeof(CuSettingOption));
 
     // cuGetInternalsApi on a core without the slot (before 1.0.0: reserved4 zeroed) and with a short CuHost table.
     CuHost h;
@@ -434,6 +490,7 @@ static void testHeaderMacros()
     h.apiVersion = CUBAYS_API_VERSION;
     h.structSize = (uint32_t)sizeof(CuHost);
     CHECK(cuGetInternalsApi(&h) == nullptr);
+    CHECK(cuGetImageApi(&h) == nullptr);              // a mod built for it on an older core
     h.service = [](const CuHost*, const char* name, uint32_t v) -> const void* {
         static CuInternalsApi tbl = { CU_INTERNALS_API_VERSION, (uint32_t)sizeof(CuInternalsApi), 0, 0 };
         return (!strcmp(name, CU_SVC_INTERNALS_NAME) && v == CU_INTERNALS_API_VERSION) ? &tbl : nullptr;

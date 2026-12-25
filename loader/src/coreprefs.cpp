@@ -7,6 +7,7 @@
 #include "coreprefs.h"
 #include "json.h"
 #include "log.h"
+#include "replacefile.h"
 
 namespace cucu::coreprefs {
 
@@ -115,13 +116,8 @@ bool writeObject(const std::wstring& p, const json::Value& v)
     bool ok;
     { std::ofstream f(tmp, std::ios::binary | std::ios::trunc); f << o.str(); f.flush(); ok = f.good(); }
     if (!ok) { DeleteFileW(tmp.c_str()); CU_LOGW("cubays.json: write failed, previous file kept"); return false; }
-    // A virus scanner may hold the new file for a moment (seen on a fresh build's first run): a few tries before giving up.
-    DWORD err = 0;
-    for (int i = 0; i < 5; ++i) {
-        if (MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
-        err = GetLastError();
-        Sleep(40);
-    }
+    if (replaceFile(tmp, p)) return true;
+    const DWORD err = GetLastError();
     CU_LOGW("cubays.json: replace failed (%lu), previous file kept", err);
     DeleteFileW(tmp.c_str());
     return false;

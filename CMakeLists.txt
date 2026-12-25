@@ -1,5 +1,14 @@
 cmake_minimum_required(VERSION 3.21)
-project(Cubays VERSION 1.2.1 LANGUAGES C CXX)
+project(Cubays VERSION 1.3.0 LANGUAGES C CXX)
+
+# Pre-release suffix with its leading "-", empty for a release. The core reports CU_REPORTED_VERSION (log, Settings > Mods,
+# update check, a mod's "minCubays"), which ranks below the plain version. project(VERSION) and the Windows version
+# resources keep plain numbers.
+set(CU_VERSION_SUFFIX "-pre.11")
+if(NOT "x${CU_VERSION_SUFFIX}" MATCHES "^x(-[0-9A-Za-z]+(\\.[0-9A-Za-z]+)*)?$")
+  message(FATAL_ERROR "CU_VERSION_SUFFIX must be empty or like \"-pre.1\", not \"${CU_VERSION_SUFFIX}\"")
+endif()
+set(CU_REPORTED_VERSION "${PROJECT_VERSION}${CU_VERSION_SUFFIX}")
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Cubays targets Cubase on Windows x64 and must be built with MSVC x64 "
@@ -75,12 +84,18 @@ endif()
 add_library(minhook STATIC
   ${TP}/minhook/src/buffer.c ${TP}/minhook/src/hook.c ${TP}/minhook/src/trampoline.c
   ${TP}/minhook/src/hde/hde64.c ${TP}/minhook/src/hde/hde32.c)
-target_include_directories(minhook PUBLIC ${TP}/minhook/include)
+target_include_directories(minhook PUBLIC ${TP}/minhook/include PRIVATE loader/src)   # loader/src: thread_context.h, our change to hook.c
 
 # --- miniz (zip install + skin.srf inflate) ----------------------------------
 add_library(miniz STATIC
   ${TP}/miniz/miniz.c ${TP}/miniz/miniz_tdef.c ${TP}/miniz/miniz_tinfl.c ${TP}/miniz/miniz_zip.c)
 target_include_directories(miniz PUBLIC ${TP}/miniz ${CMAKE_CURRENT_SOURCE_DIR}/loader/third_party_cfg)
+# The picture reader and its unpacking, the comparison of a track with what it was, and the search for Cubase's symbols are
+# several times as slow without /O2: optimised even when the build type says nothing (build.ps1). Except in Debug, whose
+# /RTC1 cl refuses together with /O2, and MinSizeRel, whose /O1 it would override with a warning.
+set_source_files_properties(${TP}/miniz/miniz_tinfl.c loader/src/service_image_logic.cpp loader/src/service_arrange_content.cpp
+  loader/src/symbols_scan.cpp PROPERTIES
+  COMPILE_OPTIONS "$<$<NOT:$<CONFIG:Debug,MinSizeRel>>:/O2>")
 
 # --- SDK (header only) -------------------------------------------------------
 add_library(cubays_sdk INTERFACE)
@@ -121,6 +136,7 @@ add_library(CubaysCore SHARED
   loader/src/hooks.cpp
   loader/src/symbols.cpp
   loader/src/symbols_logic.cpp
+  loader/src/symbols_scan.cpp
   loader/src/service.cpp
   loader/src/service_logic.cpp
   loader/src/service_internals.cpp
@@ -162,11 +178,14 @@ add_library(CubaysCore SHARED
   loader/src/notice.cpp
   loader/src/inactive_logic.cpp
   loader/src/safestart.cpp
+  loader/src/sentinel_logic.cpp
   loader/src/projectdata.cpp
   loader/src/projectdata_logic.cpp
+  loader/src/projectkey.cpp
   loader/src/skinext.cpp
   loader/src/skinext_logic.cpp
   loader/src/undo.cpp
+  loader/src/mixer_jobs.cpp
   loader/src/undo_logic.cpp
   loader/src/http.cpp
   loader/src/update.cpp
@@ -175,12 +194,106 @@ add_library(CubaysCore SHARED
   loader/src/changelog_logic.cpp
   loader/src/service_synth_setfx.cpp
   loader/src/service_plugins.cpp
+  loader/src/service_plugins_params.cpp
+  loader/src/service_mixer.cpp
+  loader/src/service_mixer_values.cpp
+  loader/src/service_chain.cpp
+  loader/src/service_chain_gate.cpp
+  loader/src/service_chain_slots.cpp
+  loader/src/service_chain_sends.cpp
+  loader/src/service_chain_history.cpp
+  loader/src/service_chain_plugins.cpp
+  loader/src/service_chain_routing.cpp
+  loader/src/service_chain_move.cpp
+  loader/src/service_chain_move_host.cpp
+  loader/src/service_chain_midi.cpp
+  loader/src/service_chain_midi_host.cpp
+  loader/src/service_channel_parts.cpp
+  loader/src/service_eq_wake.cpp
+  loader/src/modulated_setting.cpp
+  loader/src/service_chain_strip.cpp
+  loader/src/service_chain_strip_host.cpp
+  loader/src/service_chain_sidechain.cpp
+  loader/src/service_modulation.cpp
+  loader/src/service_targets.cpp
+  loader/src/service_quick_controls.cpp
   loader/src/service_mixer_history.cpp
+  loader/src/service_arrange.cpp
+  loader/src/service_arrange_content.cpp
+  loader/src/service_arrange_controllers.cpp
+  loader/src/service_arrange_edit.cpp
+  loader/src/service_arrange_host.cpp
+  loader/src/service_arrange_kept.cpp
+  loader/src/service_arrange_logic.cpp
+  loader/src/service_arrange_move.cpp
+  loader/src/service_arrange_newtrack.cpp
+  loader/src/service_arrange_pieces.cpp
+  loader/src/service_arrange_tracks.cpp
+  loader/src/service_arrange_tree.cpp
+  loader/src/kept_walk.cpp
+  loader/src/service_view.cpp
+  loader/src/service_view_select.cpp
+  loader/src/service_view_select_host.cpp
+  loader/src/service_view_typing.cpp
+  loader/src/service_view_show_host.cpp
+  loader/src/service_view_pointing.cpp
+  loader/src/service_view_pointing_host.cpp
+  loader/src/service_arrange_versions.cpp
+  loader/src/service_audio.cpp
+  loader/src/service_audio_clip.cpp
+  loader/src/service_audio_curve.cpp
+  loader/src/service_audio_edit.cpp
+  loader/src/service_audio_host.cpp
+  loader/src/service_audio_offline.cpp
+  loader/src/service_audio_offline_host.cpp
+  loader/src/service_sampler.cpp
+  loader/src/service_sampler_host.cpp
+  loader/src/service_automation.cpp
+  loader/src/service_automation_edit.cpp
+  loader/src/service_automation_host.cpp
+  loader/src/service_automation_logic.cpp
+  loader/src/service_expression.cpp
+  loader/src/service_expression_edit.cpp
+  loader/src/service_expression_host.cpp
+  loader/src/service_expression_maps.cpp
+  loader/src/service_expression_maps_host.cpp
+  loader/src/service_pattern.cpp
+  loader/src/service_pattern_host.cpp
+  loader/src/service_global.cpp
+  loader/src/service_global_edit.cpp
+  loader/src/service_global_host.cpp
+  loader/src/service_global_logic.cpp
+  loader/src/service_time.cpp
+  loader/src/service_time_host.cpp
+  loader/src/service_curve.cpp
+  loader/src/service_project.cpp
+  loader/src/service_song.cpp
+  loader/src/service_song_host.cpp
+  loader/src/service_song_quiet.cpp
+  loader/src/service_song_clip.cpp
+  loader/src/service_song_import.cpp
+  loader/src/service_song_render.cpp
+  loader/src/service_song_work.cpp
+  loader/src/service_mixdown.cpp
+  loader/src/service_mixdown_host.cpp
+  loader/src/service_history.cpp
+  loader/src/service_history_host.cpp
   # --- Step 2 colour, popup & skin services (custom-step2) ---
   loader/src/color_logic.cpp
   loader/src/service_color.cpp
   loader/src/service_color_popup.cpp
   loader/src/service_skin.cpp
+  loader/src/service_image.cpp
+  loader/src/service_image_logic.cpp
+  loader/src/service_image_store.cpp
+  loader/src/service_image_wic.cpp
+  loader/src/service_backdrop.cpp
+  loader/src/service_backdrop_host.cpp
+  loader/src/service_marks.cpp
+  loader/src/service_marks_host.cpp
+  loader/src/service_commands.cpp
+  loader/src/service_commands_host.cpp
+  loader/src/service_settings.cpp
   ${VST3_PLUGINTERFACES_DIR}/pluginterfaces/base/funknown.cpp)
 # The core's version (this project's) and the build's git short hash go to the start-up log line (runtime.cpp only).
 set(CU_GIT_HASH "unknown")
@@ -193,7 +306,7 @@ if(GIT_FOUND)
   endif()
 endif()
 set_source_files_properties(loader/src/runtime.cpp PROPERTIES
-  COMPILE_DEFINITIONS "CU_CORE_VERSION=\"${PROJECT_VERSION}\";CU_CORE_GIT=\"${CU_GIT_HASH}\"")
+  COMPILE_DEFINITIONS "CU_CORE_VERSION=\"${CU_REPORTED_VERSION}\";CU_CORE_GIT=\"${CU_GIT_HASH}\"")
 target_include_directories(CubaysCore PRIVATE loader/src loader/ui ${TP} ${VST3_PLUGINTERFACES_DIR})
 target_link_libraries(CubaysCore PRIVATE cubays_sdk minhook miniz
   d2d1 dwrite dwmapi windowscodecs version shlwapi shell32 comdlg32 ole32 user32 bcrypt winhttp)
@@ -256,6 +369,34 @@ add_executable(cubays_settingsfile_selftest
 set_target_properties(cubays_settingsfile_selftest PROPERTIES OUTPUT_NAME "cubays-settingsfile-selftest")
 target_include_directories(cubays_settingsfile_selftest PRIVATE loader/src)
 
+# Offline check of what a finished write of window-rects.json leaves in memory (no Cubase): build/cubays-childview-selftest.exe
+add_executable(cubays_childview_selftest
+  loader/selftest/childview_selftest.cpp)
+set_target_properties(cubays_childview_selftest PROPERTIES OUTPUT_NAME "cubays-childview-selftest")
+target_include_directories(cubays_childview_selftest PRIVATE loader/src)
+
+# Offline check of the crash sentinel's record files (no Cubase): build/cubays-sentinel-selftest.exe
+add_executable(cubays_sentinel_selftest
+  loader/src/sentinel_logic.cpp
+  loader/selftest/sentinel_selftest.cpp)
+set_target_properties(cubays_sentinel_selftest PROPERTIES OUTPUT_NAME "cubays-sentinel-selftest")
+target_include_directories(cubays_sentinel_selftest PRIVATE loader/src)
+
+# Offline check of the track lists kept while a mod reads many things in a row (no Cubase): build/cubays-kept-walk-selftest.exe
+add_executable(cubays_kept_walk_selftest
+  loader/src/kept_walk.cpp
+  loader/selftest/kept_walk_selftest.cpp)
+set_target_properties(cubays_kept_walk_selftest PROPERTIES OUTPUT_NAME "cubays-kept-walk-selftest")
+target_include_directories(cubays_kept_walk_selftest PRIVATE loader/src)
+
+# Offline check of the search for byte signatures (no Cubase): build/cubays-symbols-scan-selftest.exe
+# It can also compare the search over a Cubase exe (symbols_scan_selftest.cpp says how).
+add_executable(cubays_symbols_scan_selftest
+  loader/src/symbols_scan.cpp
+  loader/selftest/symbols_scan_selftest.cpp)
+set_target_properties(cubays_symbols_scan_selftest PROPERTIES OUTPUT_NAME "cubays-symbols-scan-selftest")
+target_include_directories(cubays_symbols_scan_selftest PRIVATE loader/src)
+
 # Offline check of the zone tab view check steps (no Cubase): build/cubays-zonecheck-selftest.exe
 add_executable(cubays_zonecheck_selftest
   loader/src/zonecheck.cpp
@@ -294,6 +435,16 @@ add_executable(cubays_projectdata_selftest
 set_target_properties(cubays_projectdata_selftest PROPERTIES OUTPUT_NAME "cubays-projectdata-selftest")
 target_include_directories(cubays_projectdata_selftest PRIVATE loader/src)
 target_link_libraries(cubays_projectdata_selftest PRIVATE bcrypt)
+
+# The same data across saves and Back up Project: the real projectdata.cpp on a stand-in Cubase:
+# build/cubays-projectdata-hook-selftest.exe
+add_executable(cubays_projectdata_hook_selftest
+  loader/src/projectdata.cpp
+  loader/src/projectdata_logic.cpp
+  loader/selftest/projectdata_hook_selftest.cpp)
+set_target_properties(cubays_projectdata_hook_selftest PROPERTIES OUTPUT_NAME "cubays-projectdata-hook-selftest")
+target_include_directories(cubays_projectdata_hook_selftest PRIVATE loader/src)
+target_link_libraries(cubays_projectdata_hook_selftest PRIVATE cubays_sdk bcrypt)
 
 # Offline check of the watchdog opt-in / offline stack-copy unwind / stop timeout (no Cubase):
 # build/cubays-watchdog-selftest.exe
@@ -373,6 +524,8 @@ add_executable(cubays_update_selftest
   loader/selftest/update_selftest.cpp)
 set_target_properties(cubays_update_selftest PROPERTIES OUTPUT_NAME "cubays-update-selftest")
 target_include_directories(cubays_update_selftest PRIVATE loader/src)
+target_compile_definitions(cubays_update_selftest PRIVATE CU_CORE_VERSION="${CU_REPORTED_VERSION}"
+                           CU_CORE_NUMBERS="${PROJECT_VERSION}" CU_CORE_SUFFIX="${CU_VERSION_SUFFIX}")
 target_link_libraries(cubays_update_selftest PRIVATE miniz bcrypt)
 
 # Offline check of the core's own settings file cubays.json (no Cubase): build/cubays-coreprefs-selftest.exe
@@ -414,12 +567,184 @@ set_target_properties(cubays_service_plugins_selftest PROPERTIES OUTPUT_NAME "cu
 target_include_directories(cubays_service_plugins_selftest PRIVATE loader/src)
 target_link_libraries(cubays_service_plugins_selftest PRIVATE cubays_sdk)
 
+# Offline check of cubays.exp.mixer pure logic (no Cubase):
+add_executable(cubays_service_mixer_selftest
+  loader/selftest/service_mixer_selftest.cpp)
+set_target_properties(cubays_service_mixer_selftest PROPERTIES OUTPUT_NAME "cubays-service-mixer-selftest")
+target_include_directories(cubays_service_mixer_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_mixer_selftest PRIVATE cubays_sdk)
+
+# Offline check of cubays.exp.chain pure logic (no Cubase):
+add_executable(cubays_service_chain_selftest
+  loader/selftest/service_chain_selftest.cpp)
+set_target_properties(cubays_service_chain_selftest PROPERTIES OUTPUT_NAME "cubays-service-chain-selftest")
+target_include_directories(cubays_service_chain_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_chain_selftest PRIVATE cubays_sdk)
+
+# Offline check of cubays.exp.chain, the order of the inserts (no Cubase):
+add_executable(cubays_service_chain_move_selftest
+  loader/selftest/service_chain_move_selftest.cpp)
+set_target_properties(cubays_service_chain_move_selftest PROPERTIES OUTPUT_NAME "cubays-service-chain-move-selftest")
+target_include_directories(cubays_service_chain_move_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_chain_move_selftest PRIVATE cubays_sdk)
+
+# Offline check of cubays.exp.chain, the channel strip and side-chains (no Cubase):
+add_executable(cubays_service_chain_strip_selftest
+  loader/selftest/service_chain_strip_selftest.cpp)
+set_target_properties(cubays_service_chain_strip_selftest PROPERTIES OUTPUT_NAME "cubays-service-chain-strip-selftest")
+target_include_directories(cubays_service_chain_strip_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_chain_strip_selftest PRIVATE cubays_sdk)
+
+# Offline check of cubays.exp.modulation pure logic: what is refused, Cubase's answers to a new connection (no Cubase):
+add_executable(cubays_service_modulation_selftest
+  loader/selftest/service_modulation_selftest.cpp)
+set_target_properties(cubays_service_modulation_selftest PROPERTIES OUTPUT_NAME "cubays-service-modulation-selftest")
+target_include_directories(cubays_service_modulation_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_modulation_selftest PRIVATE cubays_sdk)
+
+# Offline check of cubays.exp.chain, where a MIDI track plays (no Cubase):
+add_executable(cubays_service_chain_midi_selftest
+  loader/selftest/service_chain_midi_selftest.cpp)
+set_target_properties(cubays_service_chain_midi_selftest PROPERTIES OUTPUT_NAME "cubays-service-chain-midi-selftest")
+target_include_directories(cubays_service_chain_midi_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_chain_midi_selftest PRIVATE cubays_sdk)
+
 # Offline check of cubays.exp.mixer_history pure logic (no Cubase):
 add_executable(cubays_service_mixer_history_selftest
   loader/selftest/service_mixer_history_selftest.cpp)
 set_target_properties(cubays_service_mixer_history_selftest PROPERTIES OUTPUT_NAME "cubays-service-mixer-history-selftest")
 target_include_directories(cubays_service_mixer_history_selftest PRIVATE loader/src)
 target_link_libraries(cubays_service_mixer_history_selftest PRIVATE cubays_sdk)
+
+# Offline check of cubays.exp.arrange pure logic: positions, limits, ids, the state of an edit (no Cubase):
+add_executable(cubays_service_arrange_selftest
+  loader/src/service_arrange_logic.cpp
+  loader/selftest/service_arrange_selftest.cpp)
+set_target_properties(cubays_service_arrange_selftest PROPERTIES OUTPUT_NAME "cubays-service-arrange-selftest")
+target_include_directories(cubays_service_arrange_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_arrange_selftest PRIVATE cubays_sdk)
+
+# Offline check of what partContent and trackContent count as other than new (no Cubase):
+add_executable(cubays_service_arrange_content_selftest loader/selftest/service_arrange_content_selftest.cpp)
+set_target_properties(cubays_service_arrange_content_selftest PROPERTIES OUTPUT_NAME "cubays-service-arrange-content-selftest")
+target_include_directories(cubays_service_arrange_content_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_arrange_content_selftest PRIVATE cubays_sdk)
+
+# Offline check of cubays.exp.view pure logic: kept selections, ranges (no Cubase):
+add_executable(cubays_service_view_selftest loader/selftest/service_view_selftest.cpp)
+set_target_properties(cubays_service_view_selftest PROPERTIES OUTPUT_NAME "cubays-service-view-selftest")
+target_include_directories(cubays_service_view_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_view_selftest PRIVATE cubays_sdk)
+
+# Offline check of the values, limits and ranges of its controllers (no Cubase):
+add_executable(cubays_service_arrange_controllers_selftest loader/selftest/service_arrange_controllers_selftest.cpp
+  loader/src/service_arrange_logic.cpp)
+set_target_properties(cubays_service_arrange_controllers_selftest PROPERTIES OUTPUT_NAME "cubays-service-arrange-controllers-selftest")
+target_include_directories(cubays_service_arrange_controllers_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_arrange_controllers_selftest PRIVATE cubays_sdk)
+
+# Offline check of cubays.exp.song pure logic: limits, requests, solo buttons, audio file headers (no Cubase):
+add_executable(cubays_service_song_selftest
+  loader/src/json.cpp
+  loader/selftest/service_song_selftest.cpp)
+set_target_properties(cubays_service_song_selftest PROPERTIES OUTPUT_NAME "cubays-service-song-selftest")
+target_include_directories(cubays_service_song_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_song_selftest PRIVATE cubays_sdk)
+
+# Offline check of cubays.exp.automation pure logic: a lane's value, the plan of a range, divided curves (no Cubase):
+add_executable(cubays_service_audio_selftest
+  loader/src/service_arrange_logic.cpp
+  loader/selftest/service_audio_selftest.cpp)
+set_target_properties(cubays_service_audio_selftest PROPERTIES OUTPUT_NAME "cubays-service-audio-selftest")
+target_include_directories(cubays_service_audio_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_audio_selftest PRIVATE cubays_sdk)
+
+# Offline check of cubays.exp.sampler pure logic: the controls, the envelope, the plug-in's saved state (no Cubase):
+add_executable(cubays_service_sampler_selftest
+  loader/src/service_arrange_logic.cpp
+  loader/selftest/service_sampler_selftest.cpp)
+set_target_properties(cubays_service_sampler_selftest PROPERTIES OUTPUT_NAME "cubays-service-sampler-selftest")
+target_include_directories(cubays_service_sampler_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_sampler_selftest PRIVATE cubays_sdk)
+
+# Offline check of cubays.exp.expression pure logic: which curves are refused, ramps, a direction over a range (no Cubase):
+add_executable(cubays_service_expression_selftest
+  loader/src/service_arrange_logic.cpp
+  loader/selftest/service_expression_selftest.cpp)
+set_target_properties(cubays_service_expression_selftest PROPERTIES OUTPUT_NAME "cubays-service-expression-selftest")
+target_include_directories(cubays_service_expression_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_expression_selftest PRIVATE cubays_sdk)
+
+# Offline check of cubays.exp.pattern pure logic: which steps start a note, the units of a step, names of lanes (no Cubase):
+add_executable(cubays_service_pattern_selftest loader/selftest/service_pattern_selftest.cpp)
+set_target_properties(cubays_service_pattern_selftest PROPERTIES OUTPUT_NAME "cubays-service-pattern-selftest")
+target_include_directories(cubays_service_pattern_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_pattern_selftest PRIVATE cubays_sdk)
+
+add_executable(cubays_service_automation_selftest
+  loader/src/service_automation_logic.cpp
+  loader/selftest/service_automation_selftest.cpp)
+set_target_properties(cubays_service_automation_selftest PROPERTIES OUTPUT_NAME "cubays-service-automation-selftest")
+target_include_directories(cubays_service_automation_selftest PRIVATE loader/src)
+
+# Offline check of cubays.exp.history pure logic: what differs from a point, titles, renames, items of a row (no Cubase):
+add_executable(cubays_service_history_selftest loader/selftest/service_history_selftest.cpp)
+set_target_properties(cubays_service_history_selftest PROPERTIES OUTPUT_NAME "cubays-service-history-selftest")
+target_include_directories(cubays_service_history_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_history_selftest PRIVATE cubays_sdk)
+
+# Offline check of cubays.exp.global pure logic: tempo, signature and chord lists after a write, chord names, chains (no Cubase):
+add_executable(cubays_service_global_selftest
+  loader/src/service_global_logic.cpp
+  loader/src/service_arrange_logic.cpp
+  loader/selftest/service_global_selftest.cpp)
+set_target_properties(cubays_service_global_selftest PROPERTIES OUTPUT_NAME "cubays-service-global-selftest")
+target_include_directories(cubays_service_global_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_global_selftest PRIVATE cubays_sdk)
+
+# Offline check of cubays.exp.time pure logic: requests, what has to be elsewhere after time went in or out (no Cubase):
+add_executable(cubays_service_time_selftest
+  loader/src/service_arrange_logic.cpp
+  loader/src/service_global_logic.cpp
+  loader/selftest/service_time_selftest.cpp)
+set_target_properties(cubays_service_time_selftest PROPERTIES OUTPUT_NAME "cubays-service-time-selftest")
+target_include_directories(cubays_service_time_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_time_selftest PRIVATE cubays_sdk)
+
+# Offline check of cubays.exp.project on the real project writer hook, with files in a temporary folder (no Cubase):
+# build/cubays-service-project-selftest.exe
+add_executable(cubays_service_project_selftest
+  loader/src/projectdata.cpp
+  loader/src/projectdata_logic.cpp
+  loader/src/projectkey.cpp
+  loader/src/service_project.cpp
+  loader/selftest/service_project_selftest.cpp)
+set_target_properties(cubays_service_project_selftest PROPERTIES OUTPUT_NAME "cubays-service-project-selftest")
+target_include_directories(cubays_service_project_selftest PRIVATE loader/src ${VST3_PLUGINTERFACES_DIR})
+target_link_libraries(cubays_service_project_selftest PRIVATE cubays_sdk bcrypt)
+
+# Offline check of the vtable index against the walk per name it replaced (with an .exe as argument: on that image):
+add_executable(cubays_rtti_index_selftest loader/selftest/rtti_index_selftest.cpp)
+set_target_properties(cubays_rtti_index_selftest PROPERTIES OUTPUT_NAME "cubays-rtti-index-selftest")
+target_include_directories(cubays_rtti_index_selftest PRIVATE loader/src)
+
+# Offline check of which core hooks count as enabled when some are held (no Cubase): build/cubays-hooks-selftest.exe
+add_executable(cubays_hooks_selftest
+  loader/src/hooks.cpp
+  loader/src/symbols_scan.cpp
+  loader/selftest/hooks_selftest.cpp)
+set_target_properties(cubays_hooks_selftest PROPERTIES OUTPUT_NAME "cubays-hooks-selftest")
+target_include_directories(cubays_hooks_selftest PRIVATE loader/src ${TP})
+target_link_libraries(cubays_hooks_selftest PRIVATE cubays_sdk minhook)
+
+# Offline check of the thread freeze behind code patches and hooks (no Cubase): build/cubays-freeze-selftest.exe
+add_executable(cubays_freeze_selftest
+  loader/src/hooks.cpp
+  loader/src/symbols_scan.cpp
+  loader/selftest/freeze_selftest.cpp)
+set_target_properties(cubays_freeze_selftest PROPERTIES OUTPUT_NAME "cubays-freeze-selftest")
+target_include_directories(cubays_freeze_selftest PRIVATE loader/src ${TP})
+target_link_libraries(cubays_freeze_selftest PRIVATE cubays_sdk minhook)
 
 # --- Step 2 colour logic selftest (custom-step2) ---
 add_executable(cubays_color_selftest
@@ -428,17 +753,85 @@ add_executable(cubays_color_selftest
 set_target_properties(cubays_color_selftest PROPERTIES OUTPUT_NAME "cubays-color-selftest")
 target_include_directories(cubays_color_selftest PRIVATE loader/src)
 
+# Offline check of cubays.exp.image: the picture reader (every kind, animation blending and disposal, damaged and oversized
+# files, random damage), the sizes, the handle rules and the worker's lifetime (no Cubase; WebP needs the Windows decoder):
+# build/cubays-image-selftest.exe
+add_executable(cubays_image_selftest
+  loader/src/service_image_logic.cpp
+  loader/src/service_image_store.cpp
+  loader/src/service_image_wic.cpp
+  loader/selftest/service_image_selftest.cpp)
+set_target_properties(cubays_image_selftest PROPERTIES OUTPUT_NAME "cubays-image-selftest")
+target_include_directories(cubays_image_selftest PRIVATE loader/src)
+target_link_libraries(cubays_image_selftest PRIVATE cubays_sdk miniz windowscodecs ole32)
+
+# Offline check of cubays.exp.backdrop pure logic: where a picture stands, whole device pixels, what a scroll repaints (no Cubase):
+add_executable(cubays_service_backdrop_selftest
+  loader/src/service_image_logic.cpp
+  loader/selftest/service_backdrop_selftest.cpp)
+set_target_properties(cubays_service_backdrop_selftest PROPERTIES OUTPUT_NAME "cubays-service-backdrop-selftest")
+target_include_directories(cubays_service_backdrop_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_backdrop_selftest PRIVATE cubays_sdk miniz)
+
+# The same service on a view that is not Cubase's: what a scroll and an update put on the screen (no Cubase):
+add_executable(cubays_service_backdrop_view_selftest
+  loader/src/service_image_logic.cpp
+  loader/src/service_backdrop.cpp
+  loader/selftest/service_backdrop_view_selftest.cpp)
+set_target_properties(cubays_service_backdrop_view_selftest PROPERTIES OUTPUT_NAME "cubays-service-backdrop-view-selftest")
+target_include_directories(cubays_service_backdrop_view_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_backdrop_view_selftest PRIVATE cubays_sdk miniz)
+
+# Offline check of cubays.exp.marks: what is marked, what is repainted, the lines of a frame, on a Cubase that is not there:
+add_executable(cubays_service_marks_selftest
+  loader/src/service_arrange_logic.cpp
+  loader/src/service_marks.cpp
+  loader/selftest/service_marks_selftest.cpp)
+set_target_properties(cubays_service_marks_selftest PROPERTIES OUTPUT_NAME "cubays-service-marks-selftest")
+target_include_directories(cubays_service_marks_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_marks_selftest PRIVATE cubays_sdk)
+
+# Offline check of cubays.exp.commands: a run from its start to its end and the rows it made, on a Cubase that is not there:
+add_executable(cubays_service_commands_selftest
+  loader/src/service_arrange_logic.cpp
+  loader/src/service_commands.cpp
+  loader/selftest/service_commands_selftest.cpp)
+set_target_properties(cubays_service_commands_selftest PROPERTIES OUTPUT_NAME "cubays-service-commands-selftest")
+target_include_directories(cubays_service_commands_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_commands_selftest PRIVATE cubays_sdk)
+
+# Offline check of cubays.exp.mixdown: what it takes, the names, the files on the disk, cancel and errors, on a Cubase that is not there:
+add_executable(cubays_service_mixdown_selftest
+  loader/src/undo_logic.cpp
+  loader/src/service_mixdown.cpp
+  loader/selftest/service_mixdown_selftest.cpp)
+set_target_properties(cubays_service_mixdown_selftest PROPERTIES OUTPUT_NAME "cubays-service-mixdown-selftest")
+target_include_directories(cubays_service_mixdown_selftest PRIVATE loader/src)
+target_link_libraries(cubays_service_mixdown_selftest PRIVATE cubays_sdk)
+
+# Offline check of the settings page's live choices and buttons (no Cubase):
+add_executable(cubays_settinglist_selftest
+  loader/selftest/settinglist_selftest.cpp)
+set_target_properties(cubays_settinglist_selftest PROPERTIES OUTPUT_NAME "cubays-settinglist-selftest")
+target_include_directories(cubays_settinglist_selftest PRIVATE loader/src)
+target_link_libraries(cubays_settinglist_selftest PRIVATE cubays_sdk)
+
 # The selftests run with every build (a target with no output is always out of date; naming a selftest in COMMAND
 # builds it first): a failed check fails the build.
 add_custom_target(selftests ALL
   COMMAND cubays_keycmd_selftest
   COMMAND cubays_settingtext_selftest
   COMMAND cubays_settingsfile_selftest
+  COMMAND cubays_childview_selftest
+  COMMAND cubays_sentinel_selftest
+  COMMAND cubays_kept_walk_selftest ${CMAKE_CURRENT_SOURCE_DIR}/loader/src
+  COMMAND cubays_symbols_scan_selftest
   COMMAND cubays_zonecheck_selftest
   COMMAND cubays_inspector_selftest
   COMMAND cubays_zones_selftest
   COMMAND cubays_tracks_selftest
   COMMAND cubays_projectdata_selftest
+  COMMAND cubays_projectdata_hook_selftest
   COMMAND cubays_watchdog_selftest
   COMMAND cubays_manager_selftest
   COMMAND cubays_skinext_selftest
@@ -452,9 +845,39 @@ add_custom_target(selftests ALL
   COMMAND cubays_internals_hpp_selftest
   COMMAND cubays_service_selftest
   COMMAND cubays_service_plugins_selftest
+  COMMAND cubays_service_mixer_selftest
+  COMMAND cubays_service_chain_selftest
+  COMMAND cubays_service_chain_move_selftest
+  COMMAND cubays_service_chain_midi_selftest
+  COMMAND cubays_service_chain_strip_selftest
+  COMMAND cubays_service_modulation_selftest
   COMMAND cubays_service_mixer_history_selftest
+  COMMAND cubays_service_arrange_selftest
+  COMMAND cubays_service_arrange_content_selftest
+  COMMAND cubays_service_view_selftest
+  COMMAND cubays_service_arrange_controllers_selftest
+  COMMAND cubays_service_audio_selftest
+  COMMAND cubays_service_sampler_selftest
+  COMMAND cubays_service_expression_selftest
+  COMMAND cubays_service_pattern_selftest
+  COMMAND cubays_service_automation_selftest
+  COMMAND cubays_service_global_selftest
+  COMMAND cubays_service_time_selftest
+  COMMAND cubays_service_project_selftest
+  COMMAND cubays_service_song_selftest
+  COMMAND cubays_service_history_selftest
+  COMMAND cubays_hooks_selftest
+  COMMAND cubays_rtti_index_selftest
+  COMMAND cubays_freeze_selftest
   # --- Step 2 colour logic selftest (custom-step2) ---
   COMMAND cubays_color_selftest
+  COMMAND cubays_image_selftest
+  COMMAND cubays_service_backdrop_selftest
+  COMMAND cubays_service_backdrop_view_selftest
+  COMMAND cubays_service_marks_selftest
+  COMMAND cubays_service_commands_selftest
+  COMMAND cubays_service_mixdown_selftest
+  COMMAND cubays_settinglist_selftest
   COMMENT "Running the selftests")
 
 # Mods are NOT built here: each mod is its own repository and builds against the SDK copy it carries

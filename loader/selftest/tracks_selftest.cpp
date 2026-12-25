@@ -39,6 +39,13 @@ int main()
         CHECK(classify("", "") == Kind::Other);
         CHECK(std::string(kindName(Kind::Fx)) == "fx" && std::string(kindName(Kind::Other)) == "other");
     }
+    // Lanes: rows of the Track List that are no tracks.
+    {
+        CHECK(isLane("MAutomationTrackEvent") && isLane("MLaneTrackEvent"));
+        for (const char* track : { "MAudioTrackEvent", "MInstrumentTrackEvent", "MMidiTrackEvent", "MDeviceTrackEvent", "MFolderTrack", "MTempoTrackEvent",
+                                   "MSignatureTrackEvent", "MMarkerTrackEvent", "MChordTrackEvent", "MTrackEvent", "" })
+            CHECK(!isLane(track));
+    }
     // Life: listed wins; unlisted lives only on a live channel the track still holds; everything else is gone.
     {
         CHECK(lifeOf(true, true, true, true) == Life::Listed);

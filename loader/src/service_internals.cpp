@@ -1,11 +1,16 @@
 // Core service "cubays.internals" v1 (sdk/include/cubays/service_internals.h): map trust, Cubase code / vtable checks
-// and a guarded copy. Stateless, no hooks: nothing to drop when a mod goes, nothing to stop at exit.
+// and a guarded copy, and the enabling of a starting mod's hooks (hooks.cpp keeps those). Stateless, no hooks of its own:
+// nothing to drop when a mod goes, nothing to stop at exit.
 #include <windows.h>
 #include <algorithm>
 #include <cubays/service_internals.h>
 #include "hooks.h"
 #include "service_logic.h"
 #include "symbols.h"
+
+namespace cucu {
+bool liveHostId(const CuHost* self, std::string& idOut);   // api.cpp
+} // namespace cucu
 
 namespace cucu::service {
 
@@ -57,6 +62,12 @@ int svcSafeCopy(const void* src, void* dst, size_t size)
     return hooks::safeCopy(src, dst, size) ? 1 : 0;
 }
 
+int svcEnableHooks(const CuHost* self)
+{
+    std::string id;
+    return liveHostId(self, id) && hooks::enableStartHooks(id) ? 0 : -1;
+}
+
 const CuInternalsApi kTable = {
     CU_INTERNALS_API_VERSION, (uint32_t)sizeof(CuInternalsApi), 0, 0,
     svcSymbolsTrusted,
@@ -65,6 +76,7 @@ const CuInternalsApi kTable = {
     svcVtableSlotCount,
     svcVtableSlot,
     svcSafeCopy,
+    svcEnableHooks,
 };
 
 const void* initInternals(std::string&) { return &kTable; }

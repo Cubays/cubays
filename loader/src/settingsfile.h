@@ -19,7 +19,8 @@ inline bool usable(Load l) { return l == Load::Ok || l == Load::Missing; }
 // Strings, booleans and numbers come back as the text a mod reads; an array or object value is not a setting and is left out.
 Load load(const std::wstring& path, std::map<std::string, std::string>& out);
 
-// Writes the whole file next to itself and swaps it in (a crash mid-write never leaves half a file). False: the file is unchanged.
+// Writes the whole file next to itself and swaps it in (a crash mid-write never leaves half a file). A swap refused for a moment
+// is tried again (replacefile.h). False: the file is unchanged.
 bool save(const std::wstring& path, const std::map<std::string, std::string>& values);
 
 enum class Restore {

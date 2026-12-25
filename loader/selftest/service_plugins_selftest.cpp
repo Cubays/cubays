@@ -10,6 +10,8 @@
 #include <vector>
 #include <cubays/service_plugins.h>
 #include "service_plugins_logic.h"
+#include "service_plugins_params_logic.h"
+#include "service_plugins_print_logic.h"
 #include "service_synth_setfx.h"
 
 using namespace cucu::service::plugins::logic;
@@ -290,7 +292,7 @@ static void testStructSizeOut()
     // the header's size pin); then a mod built against the 1.2.0 header still announces exactly the v1 size. And the boundary.
     CHECK(kDeviceInfoV1 == sizeof(CuPluginDeviceInfo) && kStateViewV1 == sizeof(CuPluginStateView) &&
           kStateMetaV1 == sizeof(CuPluginStateMeta) && kParamInfoV1 == sizeof(CuPluginParamInfo) &&
-          kEventCallbacksV1 == sizeof(CuPluginEventCallbacks));
+          kEventCallbacksV1 == sizeof(CuPluginEventCallbacks) && kPrintV1 == sizeof(CuPluginPrint));
     CuPluginDeviceInfo di{};
     di.structSize = static_cast<uint32_t>(kDeviceInfoV1);
     CHECK(abi::sizeOk(&di, kDeviceInfoV1));
@@ -368,8 +370,174 @@ static void testUtf8Cut()
     CHECK(abi::copyUtf8Z(info.titleUtf8, sizeof info.titleUtf8, cjk) == 6 && std::string(info.titleUtf8) == cjk);
 }
 
+static void testParamLogic()
+{
+    const int ca = 0, cb = 0;   // two controllers: only the addresses count
+    // Generation: steady while nothing happens; moves on a restart, another controller, a restart off the UI thread.
+    Generations g;
+    const int a1 = g.current(7, &ca, 0);
+    CHECK(a1 > 0 && g.current(7, &ca, 0) == a1);
+    g.restarted(7);
+    const int a2 = g.current(7, &ca, 0);
+    CHECK(a2 != a1 && g.current(7, &ca, 0) == a2);
+    const int a3 = g.current(7, &cb, 0);
+    CHECK(a3 != a2 && g.current(7, &cb, 0) == a3);
+    const int b1 = g.current(9, &ca, 0);
+    CHECK(g.current(7, &cb, 1) != a3 && g.current(9, &ca, 1) != b1);
+    g.restarted(1234);                                   // never asked about: not tracked
+    CHECK(g.size() == 2);
+    const int b2 = g.current(9, &ca, 1);
+    g.prune([](uint64_t id) { return id == 7; });
+    CHECK(g.size() == 1 && g.current(9, &ca, 1) > b2);   // a dropped id never repeats a number
+
+    // Gestures: per plug-in, parameter and mod, bound to the instance they began on.
+    Gestures gs;
+    const Gestures::Key k{ 7, 0x80000001u, "mod-a" }, other{ 7, 0x80000001u, "mod-b" }, param{ 7, 2, "mod-a" };
+    CHECK(gs.state(k, &ca) == Gestures::State::None && !gs.end(k));
+    gs.begin(k, &ca);
+    gs.begin(k, &ca);
+    CHECK(gs.size() == 1 && gs.state(k, &ca) == Gestures::State::Open);
+    CHECK(gs.state(k, &cb) == Gestures::State::OtherInstance);
+    CHECK(gs.state(other, &ca) == Gestures::State::None && gs.state(param, &ca) == Gestures::State::None);
+    gs.begin(other, &cb);
+    gs.begin(param, &ca);
+    const std::string owner = "mod-a";
+    CHECK(gs.take(&owner).size() == 2 && gs.size() == 1);
+    const auto rest = gs.take(nullptr);
+    CHECK(rest.size() == 1 && rest[0].first.owner == "mod-b" && rest[0].second == &cb && gs.size() == 0);
+
+    // ParamIDs: any 32-bit value, one plug-in at a time, stale after any change of the key.
+    ParamIds ids;
+    CHECK(!ids.holds(0, 0, 0) && !ids.has(0));
+    ids.set(7, 1, 3, { 0xFFFFFFFFu, 0, 42 });
+    CHECK(ids.holds(7, 1, 3) && !ids.holds(7, 2, 3) && !ids.holds(7, 1, 4) && !ids.holds(8, 1, 3));
+    CHECK(ids.has(0) && ids.has(42) && ids.has(0xFFFFFFFFu) && !ids.has(41));
+
+    int32_t tag = 0;
+    CHECK(tagOf(5, 0x1069, tag) && tag == 0x1069 + 5);
+    CHECK(tagOf(0x7FFFFFFFu - 0x1069, 0x1069, tag) && tag == 0x7FFFFFFF);
+    CHECK(!tagOf(0x7FFFFFFFu - 0x1068, 0x1069, tag) && !tagOf(0xFFFFFFFFu, 0x1069, tag) && !tagOf(5, 0, tag));
+    uint32_t paramId = 7;
+    CHECK(paramOf(0x1069, 0x1069, paramId) && paramId == 0);
+    CHECK(paramOf(0x1069 + 36, 0x1069, paramId) && paramId == 36);
+    CHECK(!paramOf(0x1068, 0x1069, paramId) && !paramOf(0, 0x1069, paramId) && !paramOf(-1, 0x1069, paramId) && !paramOf(5, 0, paramId));
+    CHECK(paramId == 36);
+}
+
+static void testStatePrint()
+{
+    const std::string a = "0123456789abcdef-tail", b = "0123456789abcdeF-tail";
+    auto print = [](const std::string& comp, const std::string& ctrl) {
+        return statePrintOf(reinterpret_cast<const uint8_t*>(comp.data()), comp.size(), reinterpret_cast<const uint8_t*>(ctrl.data()), ctrl.size());
+    };
+    CHECK(print(a, "x") == print(a, "x") && print(a, "x") != print(b, "x") && print(a, "x") != print(a, "y"));
+    CHECK(print("ab", "c") != print("a", "bc") && print("", "") != 0 && print(std::string(8, '\0'), "") != print(std::string(9, '\0'), ""));
+}
+
+static void testLastPrints()
+{
+    LastPrints seen;
+    int reads = 0;
+    uint64_t next = 0;
+    auto again = [&] { ++reads; return next; };
+    auto ask = [&](uint64_t id, uint64_t first, uint64_t second, uint64_t want) {
+        next = second;
+        const bool u = seen.unstable(id, first, again);
+        CHECK(first == want);
+        return u;
+    };
+    CHECK(!ask(1, 10, 10, 10) && reads == 1);              // the first number is checked,
+    CHECK(!ask(1, 10, 99, 10) && reads == 1);              // the same one again is not,
+    CHECK(!ask(1, 11, 11, 11) && reads == 2);              // another one is, and then stands
+    CHECK(!ask(1, 11, 99, 11) && reads == 2);
+    CHECK(ask(2, 20, 21, 21) && ask(2, 22, 23, 23) && reads == 4);
+    CHECK(ask(2, 24, 24, 24) && reads == 5);               // two alike by chance: still not to be trusted
+    CHECK(!ask(2, 24, 99, 24) && !ask(2, 25, 25, 25));     // the same as last time: it settled
+    CHECK(!ask(3, 30, 0, 30) && !ask(3, 30, 30, 30) && reads == 8);   // no second read: nothing is known, asked again next time
+}
+
+static void testJsonString()
+{
+    std::string v;
+    auto name = [&v](const char* text) { return jsonString(text, "name", v); };
+    const char* nested  = R"({"a":1,"b":{"name":"inner","c":[1,{"name":"x"}]},"name":"outer"})";
+    const char* escaped = R"( { "x" : "a\"}{\\" , "name" : "A \u00e9\ud83d\ude00\/B" } )";
+    const char* halfPair = R"({"name":"\ud83dx"})";
+    CHECK(name(nested) && v == "outer");
+    CHECK(name(escaped) && v == "A \xC3\xA9\xF0\x9F\x98\x80/B");
+    CHECK(name(halfPair) && v == "\xEF\xBF\xBDx");
+    for (const char* none : { R"({"b":{"name":"inner"}})", R"({"name":5})", R"({"name":"cut)", R"({"b":[1,2)", "", R"(["name","x"])", "{}",
+                              R"({"name":"\u12"})" })
+        CHECK(!name(none));
+    // The text is read only up to the key: what is behind it may be damaged.
+    const char* early = R"({"name":"early","rest":[[[)";
+    CHECK(name(early) && v == "early");
+}
+
+static std::string be32(uint32_t v)
+{
+    return { static_cast<char>(v >> 24), static_cast<char>(v >> 16), static_cast<char>(v >> 8), static_cast<char>(v) };
+}
+static std::string serumState(const std::string& json)
+{
+    std::string s("XferJson\0", 9);
+    for (int i = 0; i < 8; ++i) s += static_cast<char>(static_cast<uint64_t>(json.size()) >> 8 * i);
+    return s + json + "binary";
+}
+static std::string vitalState(const std::string& json, const char* id = "Vita")
+{
+    std::string bank = "CcnK" + be32(static_cast<uint32_t>(152 + json.size())) + "FBCh" + be32(2) + id;
+    bank.resize(156, '\0');
+    return "VstW" + be32(8) + be32(1) + be32(0) + bank + be32(static_cast<uint32_t>(json.size())) + json;
+}
+
+static void testPresetInState()
+{
+    std::string name;
+    const std::string serum = serumState(R"({"component":"controller","presetName":"Glass Bell","product":"Serum2"})");
+    CHECK(presetInState("anything", serum, name) && name == "Glass Bell");
+    CHECK(!presetInState(serum, "", name));                       // it is the controller's half that has the name
+    const char* otherProduct = R"({"presetName":"X","product":"Serum9"})";
+    const char* noName = R"({"presetName":"","product":"Serum2"})";
+    CHECK(!presetInState("", serumState(otherProduct), name) && !presetInState("", serumState(noName), name));
+    CHECK(!presetInState("", serum.substr(0, 40), name) && !presetInState("", serum.substr(0, 12), name));
+
+    const std::string vital = vitalState(R"({"author":"","comments":"","preset_name":"Soft Pluck","settings":{"preset_name":"no"}})");
+    CHECK(presetInState(vital, "", name) && name == "Soft Pluck");
+    const char* onlyInside = R"({"settings":{"preset_name":"no"}})";
+    CHECK(!presetInState(vitalState(R"({"preset_name":"X"})", "Othr"), "", name) && !presetInState(vitalState(onlyInside), "", name));
+    for (size_t cut = 0; cut + 1 < vital.size(); cut += 7) CHECK(!presetInState(std::string_view(vital).substr(0, cut), "", name));
+    std::string wild = vital;
+    for (size_t i = 4; i < 8; ++i) wild[i] = '\xFF';               // a header size that points far behind the end
+    CHECK(!presetInState(wild, "", name) && !presetInState("", "", name));
+}
+
+// Two tracks: one that came back, one that was deleted.
+static void testOwnId()
+{
+    struct Device { uint64_t id; bool says; };
+    Device back{ 7, true }, other{ 8, true }, mute{ 9, false };
+    std::vector<Device*> there = { nullptr, &other, &mute, &back };
+    const auto find = [&](uint64_t id) {
+        return withOwnId(static_cast<int32_t>(there.size()), id, [&](int32_t i) -> void* { return there[i]; },
+                         [](void* d, uint64_t* own) { return *own = static_cast<Device*>(d)->id, static_cast<Device*>(d)->says; });
+    };
+    CHECK(find(7) == &back && find(8) == &other);
+    CHECK(!find(9) && !find(0) && !find(70));
+    there.pop_back();                                              // gone stays gone, and nothing alike stands for it
+    CHECK(!find(7) && find(8) == &other);
+    there.clear();
+    CHECK(!find(8));
+}
+
 int main()
 {
+    testOwnId();
+    testStatePrint();
+    testLastPrints();
+    testJsonString();
+    testPresetInState();
+    testParamLogic();
     testClassId();
     testListFilterAndCountOrFill();
     testStateGuards();

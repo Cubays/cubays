@@ -74,6 +74,9 @@ std::wstring leafOf(std::wstring_view path);
 std::wstring join(std::wstring_view dir, std::wstring_view leaf);
 bool isProjectFile(std::wstring_view path);                // .cpr / .npr
 bool isTemplatePath(std::wstring_view path);               // inside a "Project Templates" folder (Cubase's templates)
+// Whether Cubase writing `dst` certainly leaves the active project in its file `active`, unchanged: an auto save (.bak), or
+// another file that is a template or comes from another document (another open project, Back up Project's copy).
+bool keepsActiveFile(std::wstring_view dst, std::wstring_view active, bool otherDocument);
 std::wstring idFilePath(std::wstring_view projectDir);
 std::wstring sharedFilePath(std::wstring_view projectDir, std::string_view modId);
 std::wstring localDir(std::wstring_view dataDir, std::string_view id);         // <data>\projects\<id>

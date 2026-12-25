@@ -15,6 +15,7 @@
 #include "cubase.h"
 #include "json.h"
 #include "log.h"
+#include "replacefile.h"
 #include "runtime.h"
 #include "style.h"
 #include "tabhost.h"
@@ -181,11 +182,11 @@ void savePrefs()
         if (h != &g_lower) o << ",\n  \"" << zone::prefsKey(h->zone) << "\": {\n" << writePrefsBody(h->p, "    ") << "\n  }";
     o << "\n}\n";
     // write next to it, then swap in: a crash mid-write never leaves a half file
-    std::wstring tmp = prefsPath() + L".tmp";
+    const std::wstring path = prefsPath(), tmp = path + L".tmp";
     bool ok;
     { std::ofstream f(tmp, std::ios::binary | std::ios::trunc); f << o.str(); f.flush(); ok = f.good(); }
     if (!ok) { DeleteFileW(tmp.c_str()); CU_LOGW("tabs.json: write failed, previous file kept"); return; }
-    if (!MoveFileExW(tmp.c_str(), prefsPath().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    if (!replaceFile(tmp, path))
         CU_LOGW("tabs.json: replace failed (%lu)", GetLastError());
 }
 
@@ -693,8 +694,7 @@ void hostPaint(void*, CuCanvas c)
 
     if (v->tabs.empty()) {
         bool any = !allItems(zh).empty();
-        const char* msg = any ? T("Every mod tab is hidden or popped out - right-click here to set up tabs",
-                                  "所有 mod 标签都已隐藏或独立 - 在这里右键打开「设置标签」")
+        const char* msg = any ? T("Every mod tab is hidden or popped out", "所有 mod 标签都已隐藏或独立")
                               : T("No mod has a tab yet", "还没有 mod 提供标签");
         k->text({ 16, v->contentR.y, b.w - 32, v->contentR.h }, msg, CU_FONT_LABEL, col(CU_COL_TEXT_DIM), CU_ALIGN_CENTER);
     }

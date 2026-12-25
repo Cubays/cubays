@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #include "../src/modtext_logic.h"
+#include "../src/settinglist.h"
 #include "../src/zone_logic.h"
 #include "modspage.h"
 #include "skinui.h"
@@ -119,7 +120,7 @@ std::vector<Mod> listMods()
 enum class Kind { Command, ModEnabled, ModReload, ModZone, Search, Display, Shown, Open, Demo, Setting, ClearThis, ClearAll,
                   Uninstall, ModsTab, UpdateInstall, Changelog, ChangelogMore, Intro,
                   UpdateMode, UpdateTarget, UpdateFrequency, Mirrors, VersionsLoad, VersionsHide, VersionInstall, ModAutoUpdate, Scroll,
-                  RestoreMod, RestoreCubays };
+                  RestoreMod, RestoreCubays, SettingButton };
 struct Slot { Kind kind; std::string id; std::string name; std::string version = {}; };   // version: VersionInstall
 
 // What a mod's declared setting needs when its control changes (Kind::Setting slots).
@@ -294,6 +295,11 @@ bool settingValueOf(const SettingSlot& ss, const std::string& text, int& out)
         out = (int)(v < ss.min ? ss.min : v > ss.max ? ss.max : v);
         return true;
     }
+    if (ss.type == CU_SETTING_LIST) {                              // the mod's own values: exactly
+        for (size_t i = 0; i < ss.options.size(); ++i)
+            if (ss.options[i] == text) { out = (int)i; return true; }
+        return false;
+    }
     std::string want = squash(text);
     for (size_t i = 0; i < ss.options.size(); ++i)
         if (squash(ss.options[i]) == want) { out = (int)i; return true; }
@@ -360,6 +366,7 @@ bool restoreAvailable()
 // Whether a declared setting reads as something else than its default (what the page shows; text as the core reads it for the mod).
 bool settingDiffers(const std::string& modId, const CuModSetting& s)
 {
+    if (s.type == CU_SETTING_BUTTON || s.type == CU_SETTING_LIST) return false;      // no default to go back to
     char buf[4096];
     const std::string def = s.defaultValue ? s.defaultValue : "";
     if (s.type == CU_SETTING_TEXT) {
@@ -455,8 +462,8 @@ void addRestore(Surface& S, skinui::Page& p, Kind kind, const std::string& id, b
     p.gap();
     p.beginShow(show).buttons({ { button, tr("恢复默认值…", "Restore Defaults…"), "",
                                   kind == Kind::RestoreCubays
-                                      ? tr("把这一节的设置恢复为默认值（先询问）", "Put the settings of this section back to their defaults (asks first)")
-                                      : tr("把这个 Mod 的上述设置恢复为默认值（先询问）", "Put the settings above back to this mod's defaults (asks first)") } }).endShow();
+                                      ? tr("把这一节的设置恢复为默认值", "Put the settings of this section back to their defaults")
+                                      : tr("把这个 Mod 的上述设置恢复为默认值", "Put the settings above back to this mod's defaults") } }).endShow();
     p.beginShow(none).hint(tr("所有设置都是默认值。", "All settings are at their defaults.")).endShow();
 }
 
@@ -468,6 +475,12 @@ void addModSettings(Surface& S, skinui::Page& p, const Mod& m)
     if (n <= 0) return;
     p.gap().heading(tr("设置", "Settings"));
     int listed = 0;
+    std::vector<skinui::Button> buttons;      // buttons declared one after the other share a row
+    // Only while the mod is switched on: nobody would hear a click.
+    auto flushButtons = [&] {
+        if (!buttons.empty()) p.beginShow("mod." + m.id).buttons(buttons).endShow();
+        buttons.clear();
+    };
     bool differs = false;                     // a listed setting shows something else than its default
     for (int i = 0; i < n; ++i) {
         CuModSetting s{};
@@ -479,13 +492,21 @@ void addModSettings(Surface& S, skinui::Page& p, const Mod& m)
         ss.modId = m.id;
         ss.key = s.key;
         ss.type = s.type;
-        ss.min = s.type == CU_SETTING_CHOICE ? 0 : s.min;
-        ss.max = s.type == CU_SETTING_CHOICE ? s.optionCount - 1 : s.max;
+        const bool isChoice = s.type == CU_SETTING_CHOICE || s.type == CU_SETTING_LIST;
+        ss.min = isChoice ? 0 : s.min;
+        ss.max = isChoice ? s.optionCount - 1 : s.max;
+        if (s.type != CU_SETTING_BUTTON || buttons.size() == 3) flushButtons();
+        if (s.type == CU_SETTING_LIST && s.optionCount == 0) {            // the mod has supplied none (yet)
+            p.label(label);
+            if (std::string none = pick(s.unitsZh, s.unitsEn); !none.empty()) p.hint(none);
+            continue;
+        }
         std::vector<std::string> captions;
         std::string spec = m.id + "\n" + s.key + "\n" + std::to_string(s.type) + "\n" + std::to_string(ss.min) + "\n" + std::to_string(ss.max);
         for (int k = 0; k < s.optionCount; ++k) {
             ss.options.push_back(s.options[k].value);
             captions.push_back(pick(s.options[k].labelZh, s.options[k].labelEn));
+            if (s.type == CU_SETTING_LIST) captions.back() = skinui::asWritten(captions.back());
             spec += "\n" + ss.options.back();
         }
         // The control's value is named by this load's counter, not by the mod's key (a key may hold
@@ -497,7 +518,7 @@ void addModSettings(Surface& S, skinui::Page& p, const Mod& m)
         int tag = tagOf(S, name);
         if (!tag) {
             tag = S.nextTag++;
-            int r = s.type == CU_SETTING_BOOL ? host()->valueAdd(S.ctrl, tag, name.c_str())
+            int r = s.type == CU_SETTING_BOOL || s.type == CU_SETTING_BUTTON ? host()->valueAdd(S.ctrl, tag, name.c_str())
                   : s.type == CU_SETTING_TEXT ? host()->valueAddText(S.ctrl, tag, name.c_str())
                                               : api()->valueAddInt(S.ctrl, tag, name.c_str(), ss.min, ss.max);
             if (r != 0) {
@@ -505,13 +526,17 @@ void addModSettings(Surface& S, skinui::Page& p, const Mod& m)
                 continue;
             }
             S.tagOf[name] = tag;
-            S.slots[tag] = { Kind::Setting, m.id, name };
+            S.slots[tag] = { s.type == CU_SETTING_BUTTON ? Kind::SettingButton : Kind::Setting, m.id, name };
             S.settingSlots[tag] = ss;
+        }
+        if (s.type == CU_SETTING_BUTTON) {
+            buttons.push_back({ name, label, "", hint });
+            continue;
         }
         // Shown value: what the mod's file says, else the declared default.
         char buf[4096];
         int v = 0;
-        ++listed;
+        if (s.type != CU_SETTING_LIST) ++listed;
         differs |= settingDiffers(m.id, s);
         if (s.type == CU_SETTING_TEXT) {
             // The core answers with what the mod reads: the stored text, else the default (missing, empty or bad).
@@ -538,6 +563,7 @@ void addModSettings(Surface& S, skinui::Page& p, const Mod& m)
             p.label(label).radioGroup(name, captions, hint);
         }
     }
+    flushButtons();
     if (listed > 0 && restoreAvailable()) addRestore(S, p, Kind::RestoreMod, m.id, differs);
 }
 
@@ -553,7 +579,7 @@ void applySetting(Surface& S, int tag)
         text = modspage::text(S, tag);      // stored as typed; the core cleans it ("" = the default)
     } else {
         int v = api()->valueGetInt(S.ctrl, tag);
-        if (ss.type == CU_SETTING_CHOICE) {
+        if (ss.type == CU_SETTING_CHOICE || ss.type == CU_SETTING_LIST) {
             if (v < 0 || v >= (int)ss.options.size()) return;
             text = ss.options[v];
         } else {
@@ -606,8 +632,8 @@ bool clearFailed(const std::string& id, const std::string& name, int r)
     const char* why = nullptr;
     if (r == -1) why = tr("Cubase 正在保存项目，没有清除任何数据。请等保存完成后再试。",
                           "Cubase is saving the project, so nothing was cleared. Try again when the save is done.");
-    else if (r == -2) why = tr("有些数据没能删除（文件被占用或只读）。详情见 Cubays 日志。",
-                               "Some of the data could not be deleted (a file is in use or read-only). The Cubays log has the details.");
+    else if (r == -2) why = tr("有些数据没能删除（文件被占用或只读）。",
+                               "Some of the data could not be deleted (a file is in use or read-only).");
     else if (r == -3) why = tr("当前项目已经换了，没有清除任何数据。",
                                "Another project is active now, so nothing was cleared.");
     if (!why) return false;
@@ -630,12 +656,12 @@ void askClear(Surface& S, const std::string& id, bool all)
     }
     std::string name = modName(id);
     std::string q = all
-        ? tr("要清除“", "Clear the data \"") + name +
-          tr("”为这台电脑上所有项目保存的数据吗？包括这些项目文件夹中的共享数据。此操作无法撤销。",
-             "\" keeps for every project on this computer, including the shared data in those project folders? This cannot be undone.")
-        : tr("要清除“", "Clear the data \"") + name + tr("”为项目“", "\" keeps for the project \"") + project +
-          tr("”保存的数据吗？包括项目文件夹中的共享数据。此操作无法撤销。",
-             "\", including its shared data in the project folder? This cannot be undone.");
+        ? tr("要清除“", "Clear the data of \"") + name +
+          tr("”在这台电脑上所有项目的数据吗？包括项目文件夹中的共享数据。此操作无法撤销。",
+             "\" for all projects on this computer, including shared data in project folders? This cannot be undone.")
+        : tr("要清除“", "Clear the data of \"") + name + tr("”在项目“", "\" for the project \"") + project +
+          tr("”的数据吗？包括项目文件夹中的共享数据。此操作无法撤销。",
+             "\", including shared data in its folder? This cannot be undone.");
     int a = api()->cubaseAsk(q.c_str(), tr("取消", "Cancel"), tr("清除", "Clear"));
     bool confirmed = a == 2;
     UI_LOGI("mods page: clear %s data of %s - %s", all ? "all projects'" : "this project's", id.c_str(),
@@ -655,8 +681,8 @@ void askClear(Surface& S, const std::string& id, bool all)
 // and syncs the pages; they are brought up to date here as well, so that they show the defaults when this returns.
 void restoreFailed(const std::string& name)
 {
-    std::string text = tr("“", "\"") + name + tr("”的设置没能恢复：设置文件无法读取或写入，其中的值保持原样。",
-                                                 "\" settings could not be restored: the settings file cannot be read or written, so its values stay as they were.");
+    std::string text = tr("“", "\"") + name + tr("”的设置没能恢复：设置文件无法读取或写入。",
+                                                 "\" settings could not be restored: the settings file cannot be read or written.");
     UI_LOGW("mods page: restore defaults of %s did not complete", name.c_str());
     if (api()->cubaseAsk(text.c_str(), tr("确定", "OK"), tr("打开日志", "Open Log")) == 2) api()->openLog();
 }
@@ -670,11 +696,10 @@ void askRestore(bool cubays, const std::string& id)
         return;
     }
     std::string q = cubays
-        ? tr("要把 Cubays 的设置恢复为默认值吗？Mods 标签、自动更新、自动安装的范围、检查频率和下载镜像会改回默认值。各个 Mod 自己的自动更新开关、Mod 的设置和快捷键不受影响。此操作无法撤销。",
-             "Restore the Cubays settings to their defaults? The Mods tab, automatic updates, which updates to install, how often to check and the download mirrors go back to their defaults. Each mod's own Auto update switch, the mods' settings and key commands stay. This cannot be undone.")
-        : tr("要把“", "Restore the settings of \"") + name +
-          tr("”的设置恢复为默认值吗？只有这里列出的设置会改变；它自己记住的内容（窗口大小、分隔条位置等）、快捷键和项目数据不受影响。此操作无法撤销。",
-             "\" to their defaults? Only the settings listed here change; what it remembers on its own (window sizes, positions), its key commands and its project data stay. This cannot be undone.");
+        ? tr("要恢复 Cubays 的默认设置吗？Mods 标签、更新设置和下载镜像会被重置。此操作无法撤销。",
+             "Restore the Cubays defaults? The Mods tab, the update settings and the download mirrors are reset. This cannot be undone.")
+        : tr("要把“", "Restore the listed settings of \"") + name +
+          tr("”这里列出的设置恢复为默认值吗？此操作无法撤销。", "\" to their defaults? This cannot be undone.");
     int a = api()->cubaseAsk(q.c_str(), tr("取消", "Cancel"), tr("恢复默认值", "Restore Defaults"));
     UI_LOGI("mods page: restore defaults of %s - %s", cubays ? "Cubays" : id.c_str(),
             a == 2 ? "confirmed (Restore Defaults)" : a == 1 ? "cancelled (Cancel)" : a == 0 ? "cancelled (box closed without a button)"
@@ -696,16 +721,14 @@ void addProjectData(Surface& S, skinui::Page& p, const Mod& m)
     value(S, "pdclear.this." + m.id, Kind::ClearThis, m.id);
     value(S, "pdclear.all." + m.id, Kind::ClearAll, m.id);
     skinui::Button one{ "pdclear.this." + m.id, tr("清除这个项目的", "Clear for This Project"), "",
-                        tr("删除这个 Mod 为当前项目保存的数据（先询问）", "Delete what this mod keeps for the open project (asks first)") };
+                        tr("删除这个 Mod 为当前项目保存的数据", "Delete what this mod keeps for the open project") };
     skinui::Button every{ "pdclear.all." + m.id, tr("清除所有项目的", "Clear for All Projects"), "",
-                          tr("删除这个 Mod 为这台电脑上所有项目保存的数据（先询问）",
-                             "Delete what this mod keeps for every project on this computer (asks first)") };
+                          tr("删除这个 Mod 为这台电脑上所有项目保存的数据",
+                             "Delete what this mod keeps for every project on this computer") };
     // One element per exposure, as the page's other shown-by-value lines.
     for (const std::string* v : { &th, &ot }) p.beginShow(*v).gap().endShow().beginShow(*v).heading(tr("项目数据", "Project Data")).endShow();
-    p.beginShow(th).note(tr("它为当前项目保存了数据。", "It keeps data for the open project.")).endShow()
-     .beginShow(th).buttons({ one, every }).endShow();
-    p.beginShow(ot).note(tr("它为这台电脑上的其他项目保存了数据。", "It keeps data for other projects on this computer.")).endShow()
-     .beginShow(ot).buttons({ every }).endShow();
+    p.beginShow(th).buttons({ one, every }).endShow();
+    p.beginShow(ot).buttons({ every }).endShow();
     showProjectData(S, m.id);
 }
 
@@ -731,10 +754,9 @@ void askUninstall(const std::string& id)
     std::string v = m.version.empty() ? "" : " " + m.version;
     std::string q = tr("要卸载“", "Uninstall \"") + name + tr("”", "\"") + v +
                     tr(v.empty() ? "吗？" : " 吗？", "?") +
-                    tr("它的文件会从 Mods 文件夹中删除。此操作无法撤销。", " Its files are deleted from the Mods folder. This cannot be undone.");
+                    tr("它的文件会被删除，此操作无法撤销。", " Its files are deleted. This cannot be undone.");
     if (m.usesHooks && m.loaded)
-        q += tr("它挂钩了 Cubase 的代码，所以会一直运行到 Cubase 重启；它的文件在下次启动时删除。",
-                " It hooks into Cubase, so it keeps running until Cubase restarts; its files are deleted at the next start.");
+        q += tr("它会一直运行到 Cubase 重启。", " It keeps running until Cubase restarts.");
     int a = api()->cubaseAsk(q.c_str(), tr("取消", "Cancel"), tr("卸载", "Uninstall"));
     if (a != 2) {
         UI_LOGI("mods page: uninstall of %s %s", id.c_str(), a == 1 ? "cancelled (Cancel)" : a == 0 ? "cancelled (box closed)" : "not asked (no question box)");
@@ -743,9 +765,9 @@ void askUninstall(const std::string& id)
     bool deleteData = false;
     int bits = api()->modProjectData(id.c_str(), nullptr, 0);
     if (bits) {
-        std::string d = tr("“", "\"") + name +
-                        tr("”为这台电脑上的项目保存了数据。要一并删除这些数据吗？包括这些项目文件夹中的共享数据。此操作无法撤销。",
-                           "\" keeps data for projects on this computer. Delete that data too, including the shared data in those project folders? This cannot be undone.");
+        std::string d = tr("也要删除“", "Also delete the project data of \"") + name +
+                        tr("”的项目数据吗？包括项目文件夹中的共享数据。此操作无法撤销。",
+                           "\", including shared data in project folders? This cannot be undone.");
         a = api()->cubaseAsk(d.c_str(), tr("保留数据", "Keep Data"), tr("删除数据", "Delete Data"));
         if (a != 1 && a != 2) { UI_LOGI("mods page: uninstall of %s cancelled at the data question", id.c_str()); return; }
         deleteData = a == 2;
@@ -753,17 +775,13 @@ void askUninstall(const std::string& id)
     bool deleteSettings = false, deleteKeys = false;
     const int stored = api()->modSettingsStored(id.c_str());        // bit 1 settings file, bit 2 kept key command bindings
     if (stored & 1) {
-        std::string t = tr("也要删除“", "Delete the settings of \"") + name +
-                        tr("”的设置吗？保留的话，以后再安装它时会沿用这些设置。",
-                           "\" too? Kept, they are used again if you install it later.");
+        std::string t = tr("也要删除“", "Also delete the settings of \"") + name + tr("”的设置吗？", "\"?");
         a = api()->cubaseAsk(t.c_str(), tr("保留设置", "Keep Settings"), tr("删除设置", "Delete Settings"));
         if (a != 1 && a != 2) { UI_LOGI("mods page: uninstall of %s cancelled at the settings question", id.c_str()); return; }
         deleteSettings = a == 2;
     }
     if (stored & 2) {
-        std::string t = tr("也要删除“", "Delete the key commands of \"") + name +
-                        tr("”的快捷键吗？保留的话，以后再安装它时会恢复这些快捷键。",
-                           "\" too? Kept, they are put back if you install it later.");
+        std::string t = tr("也要删除“", "Also delete the key commands of \"") + name + tr("”的快捷键吗？", "\"?");
         a = api()->cubaseAsk(t.c_str(), tr("保留快捷键", "Keep Key Commands"), tr("删除快捷键", "Delete Key Commands"));
         if (a != 1 && a != 2) { UI_LOGI("mods page: uninstall of %s cancelled at the key commands question", id.c_str()); return; }
         deleteKeys = a == 2;
@@ -779,7 +797,7 @@ void addUninstall(Surface& S, skinui::Page& p, const Mod& m)
     if (!canUninstall() || m.uninstallPending) return;
     value(S, "uninstall." + m.id, Kind::Uninstall, m.id);
     p.gap().buttons({ { "uninstall." + m.id, tr("卸载…", "Uninstall…"), "",
-                        tr("从 Mods 文件夹中删除这个 Mod（先询问）", "Remove this mod from the Mods folder (asks first)") } });
+                        tr("从 Mods 文件夹中删除这个 Mod", "Remove this mod from the Mods folder") } });
 }
 
 // ---- introduction page (core 1.0.0) ----
@@ -804,8 +822,7 @@ void addIntro(Surface& S, skinui::Page& p, const Mod& m)
     g_introGone.erase(m.id);
     value(S, "intro." + m.id, Kind::Intro, m.id);
     p.gap().buttons({ { "intro." + m.id, tr("介绍", "Introduction"), "arrowTopRightIcon",
-                        tr("在浏览器中打开这个 Mod 自带的介绍页（本地文件，无需联网）",
-                           "Open this mod's introduction page in your web browser (a local file, no internet needed)") } });
+                        tr("在浏览器中打开", "Open in the web browser") } });
     if (g_introFailed.count(m.id))
         p.hint(tr("系统没能打开介绍页。请确认已设置默认浏览器。", "Windows could not open the introduction page. Check that a default web browser is set."));
 }
@@ -907,9 +924,7 @@ void addUpdate(Surface& S, skinui::Page& p, const std::string& id)
             const std::string name = "update." + (id.empty() ? std::string("core") : id);
             value(S, name, Kind::UpdateInstall, id);
             p.buttons({ { name, tr("安装更新", "Install Update"), "importIcon",
-                          id.empty() ? tr("下载并检查新版 Cubays 安装程序，然后启动它（需要管理员权限，并要关闭 Cubase）",
-                                          "Download the new Cubays setup, check it, then start it (needs administrator rights, and Cubase closed)")
-                                     : tr("下载、校验并安装这个 Mod 的新版本", "Download, check and install the new version of this mod") } });
+                          id.empty() ? tr("下载并启动安装程序", "Download and start the setup") : "" } });
         }
         break;
     }
@@ -922,12 +937,11 @@ void addUpdate(Surface& S, skinui::Page& p, const std::string& id)
         break;
     case CU_UPDATE_SETUP_STARTED:        // the core: only started, the user may still cancel it
         p.gap().heading(tr("安装程序已启动", "Setup started"));
-        p.note(tr("按它的提示完成安装（它会要求先关闭 Cubase），然后重新启动 Cubase。如果你取消了安装，点“检查更新”即可再次安装。",
-                  "Finish it as it asks (it needs Cubase closed), then start Cubase again. If you cancelled it, Check for updates offers the update again."));
+        p.note(tr("请关闭 Cubase 并完成安装。", "Close Cubase and finish the setup."));
         break;
     case CU_UPDATE_STAGED:                // the automatic install: downloaded and checked, goes in at the next start
         p.gap().heading(tr("已下载更新：v", "Update downloaded: v") + v);
-        p.note(tr("它会在下次启动 Cubase 时安装，不会在运行中替换。", "It installs the next time Cubase starts; nothing is replaced while it runs."));
+        p.note(tr("下次启动 Cubase 时安装。", "Installs at the next Cubase start."));
         break;
     case CU_UPDATE_UP_TO_DATE:
         p.hint(tr("已是最新版本", "Up to date"));
@@ -967,21 +981,15 @@ void addUpdateSettings(Surface& S, skinui::Page& p)
     if (choiceValue(S, "cubays.updMode", Kind::UpdateMode, 3, mode))
         p.choice("cubays.updMode", tr("自动更新", "Automatic updates"),
                  std::vector<std::string>{ tr("关闭", "Off"), tr("仅通知", "Notify only"), tr("自动安装", "Install") },
-                 tr("关闭：不自动检查。仅通知：检查并告诉你有什么新版本。自动安装：新的 Mod 版本在后台下载，下次启动 Cubase 时安装；Cubays 本身只会通知你。",
-                    "Off: no automatic check. Notify only: checks and tells you what is new. Install: new mod versions download in the background and go in the next time Cubase starts; Cubays itself is only ever notified."));
-    p.beginShow("upd.install").note(tr("自动安装只处理 Mod，并且只在 Cubase 启动时、任何 Mod 加载之前进行。Cubays 本身需要管理员权限和重启，所以只通知。",
-                                       "Install covers mods only, and only at Cubase start, before any mod loads. Cubays itself needs administrator rights and a restart, so it is only notified.")).endShow();
+                 tr("自动安装只用于 Mod，在下次启动 Cubase 时进行。", "Install: mods only, at the next Cubase start."));
     if (choiceValue(S, "cubays.updTarget", Kind::UpdateTarget, 2, api()->updateTarget()))
         p.beginShow("upd.install").choice("cubays.updTarget", tr("自动安装哪些", "Install which updates"),
                                           std::vector<std::string>{ tr("最新版本", "Latest"), tr("仅修复版本", "Fixes only") },
-                                          tr("最新版本：任何更新的版本。仅修复版本：只装当前主版本.次版本内的修订版（1.2.0 到 1.2.1）；更新的次版本或主版本只通知。",
-                                             "Latest: any newer version. Fixes only: only patch releases inside the installed major.minor (1.2.0 to 1.2.1); a newer minor or major is only notified."))
+                                          tr("仅修复版本：例如 1.2.0 到 1.2.1。", "Fixes only: 1.2.0 to 1.2.1, for example."))
          .endShow();
     if (choiceValue(S, "cubays.updFrequency", Kind::UpdateFrequency, 3, api()->updateFrequency()))
         p.beginShow("upd.check").choice("cubays.updFrequency", tr("检查频率", "Check"),
-                                        std::vector<std::string>{ tr("每次启动", "Every start"), tr("每天", "Daily"), tr("每周", "Weekly") },
-                                        tr("Cubase 启动约 20 秒后在后台检查；结果会在右下角短暂显示。",
-                                           "Runs in the background about 20 seconds after Cubase starts; the answer shows for a few seconds at the lower right."))
+                                        std::vector<std::string>{ tr("每次启动", "Every start"), tr("每天", "Daily"), tr("每周", "Weekly") })
          .endShow();
     // Download mirrors: the text as stored; a change is stored at once (the field is not rebuilt around the user's typing).
     if (CU_UI_API_HAS(api(), valueSetText) && api()->valueSetText) {
@@ -995,12 +1003,10 @@ void addUpdateSettings(Surface& S, skinui::Page& p)
             S.syncing = false;
         }
         p.textEntry(name, tr("下载镜像", "Download mirrors"),
-                    tr("下载 Mod 或 Cubays 的网址前缀，一行一个（这个输入框是单行，用空格分隔）。", "URL prefixes for downloads, one per line (this field is one line: separate them with spaces)."),
+                    tr("网址前缀，用空格分隔。", "URL prefixes, separated by spaces."),
                     "https://mirror.example/")
-         .note(tr("填了镜像时，下载地址会变成“镜像前缀 + 原来的 GitHub 地址”，按顺序尝试，最后才直连 GitHub。发布信息和校验文件先直连 GitHub，只有它连不上时才走镜像。"
-                  "GitHub 无法访问时，镜像提供的内容就只能信任镜像本身，包括校验文件。默认不使用任何镜像。",
-                  "With a mirror set, a download address becomes the prefix plus the original GitHub address; they are tried in order, then GitHub directly. Release data and the checksum file come from GitHub first, and from a mirror only when GitHub cannot be reached. "
-                  "A mirror is trusted for what it serves when GitHub itself is unreachable, the checksum file included. No mirror is used by default."));
+         .note(tr("校验文件也可能来自镜像，请只填可信的地址。",
+                  "The checksum file may come from the mirror too: use only addresses you trust."));
     }
 }
 
@@ -1021,8 +1027,7 @@ void addAutoUpdate(Surface& S, skinui::Page& p, const std::string& id)
     value(S, name, Kind::ModAutoUpdate, id);
     set(S, tagOf(S, name), api()->modAutoUpdate(id.c_str()) ? 1 : 0);
     p.gap().toggle(name, tr("自动更新", "Auto update"),
-                   tr("开：Cubays 设为“自动安装”时，这个 Mod 的新版本会在后台下载，下次启动 Cubase 时安装。关：只通知，不自动安装。手动降级会关闭它。",
-                      "On: when Cubays is set to install automatically, new versions of this mod download in the background and install the next time Cubase starts. Off: it is only announced. A manual downgrade turns it off."));
+                   tr("需将 Cubays 的自动更新设为“自动安装”。", "Needs Automatic updates set to Install."));
 }
 
 // "Choose version" under an item (the core's section or a mod's row): the repo's releases, newest first. A version that needs a newer
@@ -1035,9 +1040,9 @@ void addVersions(Surface& S, skinui::Page& p, const std::string& id)
     CuVersionList list{};
     if (!api()->versionList(mid, &list) || list.state == CU_VERSIONS_UNAVAILABLE) return;
     const std::string key = id.empty() ? std::string("core") : id;
-    auto pushButton = [&](const std::string& name, Kind kind, const std::string& caption, const std::string& tip, const char* icon = "") {
+    auto pushButton = [&](const std::string& name, Kind kind, const std::string& caption, const char* icon = "") {
         value(S, name, kind, id);
-        p.buttons({ { name, caption, icon, tip } });
+        p.buttons({ { name, caption, icon } });
     };
     p.gap();
     switch (list.state) {
@@ -1046,7 +1051,7 @@ void addVersions(Surface& S, skinui::Page& p, const std::string& id)
         break;
     case CU_VERSIONS_FAILED:
         p.note(std::string(tr("无法读取版本列表：", "Could not load the versions: ")) + (list.error ? list.error : ""));
-        pushButton("verload." + key, Kind::VersionsLoad, tr("重试", "Try Again"), tr("再读取一次版本列表", "Load the version list again"), "refreshIcon");
+        pushButton("verload." + key, Kind::VersionsLoad, tr("重试", "Try Again"), "refreshIcon");
         break;
     case CU_VERSIONS_READY: {
         p.heading(tr("选择版本", "Choose version"));
@@ -1065,20 +1070,15 @@ void addVersions(Surface& S, skinui::Page& p, const std::string& id)
                 const std::string name = "ver." + key + "." + std::to_string(i);
                 const bool older = c.relation < 0;
                 pushButton(name, Kind::VersionInstall,
-                           (older ? std::string(tr("降级到 v", "Downgrade to v")) : std::string(tr("安装 v", "Install v"))) + v,
-                           older ? tr("安装这个较旧的版本（先询问；新版本保存的设置它可能无法识别）", "Install this older version (asks first; settings saved by the newer version may not be understood)")
-                                 : tr("下载、校验并安装这个版本", "Download, check and install this version"));
+                           (older ? std::string(tr("降级到 v", "Downgrade to v")) : std::string(tr("安装 v", "Install v"))) + v);
                 S.slots[tagOf(S, name)].version = v;
             }
         }
-        pushButton("verhide." + key, Kind::VersionsHide, tr("收起版本列表", "Hide versions"), tr("收起这个列表", "Hide this list"));
+        pushButton("verhide." + key, Kind::VersionsHide, tr("收起版本列表", "Hide versions"));
         break;
     }
     default:
-        pushButton("verload." + key, Kind::VersionsLoad, tr("选择版本…", "Choose version…"),
-                   id.empty() ? tr("列出 Cubays 已发布的版本，可以改装另一个版本（包括较旧的）", "List the released versions of Cubays and install another one, an older one included")
-                              : tr("列出这个 Mod 已发布的版本，可以改装另一个版本（包括较旧的）", "List the released versions of this mod and install another one, an older one included"),
-                   "importIcon");
+        pushButton("verload." + key, Kind::VersionsLoad, tr("选择版本…", "Choose version…"), "importIcon");
         break;
     }
 }
@@ -1099,7 +1099,7 @@ void addChangelog(Surface& S, skinui::Page& p, const std::string& id)
     const std::string key = id.empty() ? std::string("core") : id;
     const std::string name = "cl." + key;
     const int tag = value(S, name, Kind::Changelog, id);
-    p.gap().toggle(name, tr("更新日志", "Changelog"), tr("显示每个版本的改动", "Show what changed in each version"));
+    p.gap().toggle(name, tr("更新日志", "Changelog"));
     if (!tag || host()->valueGetBool(S.ctrl, tag) == 0) return;
     const char* raw = api()->changelog(id.empty() ? nullptr : id.c_str());
     const std::string text = raw ? raw : "";
@@ -1138,7 +1138,7 @@ void addChangelog(Surface& S, skinui::Page& p, const std::string& id)
         const std::string title = all ? std::string(tr("只显示最近的版本", "Show only the latest versions"))
                                       : (zh() ? "显示全部版本（还有 " + std::to_string(hidden) + " 个）"
                                               : "Show all versions (" + std::to_string(hidden) + " more)");
-        p.beginShow(name).buttons({ { more, title, "", tr("展开或收起较早的版本", "Show or hide the earlier versions") } }).endShow();
+        p.beginShow(name).buttons({ { more, title } }).endShow();
         p.beginShow(name).gap(0.25f).endShow();
     }
     int shownInstalled = 0;
@@ -1230,6 +1230,15 @@ void onValue(void* user, CuController, int tag)
             askRestore(s.kind == Kind::RestoreCubays, s.id);
         });
         break;
+    case Kind::SettingButton: {
+        auto ss = S.settingSlots.find(tag);
+        if (ss == S.settingSlots.end()) return;
+        const std::string& key = ss->second.key;
+        if (!settinglist::clickButton(v, [&] { ui::post([&S, tag] { set(S, tag, 0); }); },
+                                      [&] { return CU_UI_API_HAS(api(), pressModSetting) && api()->pressModSetting(s.id.c_str(), key.c_str()); }))
+            UI_LOGI("mods page: button %s.%s ignored - the mod is not running or still busy with the last click", s.id.c_str(), key.c_str());
+        break;
+    }
     case Kind::Uninstall:
         if (!v) return;                                  // the release half of a push
         ui::post([&S, tag, s] {                          // outside this callback: the boxes are modal, the mod unloads
@@ -1325,35 +1334,31 @@ bool canReload(const Mod& m) { return m.compatible && m.hasDll && m.hotReload &&
 std::string statusLine(const Mod& m)
 {
     if (m.uninstallPending)
-        return tr("已卸载：它会一直运行到 Cubase 重启，之后删除它的文件。",
-                  "Uninstalled: it keeps running until Cubase restarts, then its files are deleted.");
+        return tr("已卸载，重启 Cubase 后完成。", "Uninstalled: restart Cubase to finish.");
     if (!m.compatible) return tr("这个 Mod 不是为当前 Cubase 版本制作的。", "Not made for this Cubase version.");
     if (!m.crashed.empty())    // the crash sentinel found it running when Cubase ended (the loader's guard prompt)
-        return tr("Cubase 意外结束时它正在运行（", "It was running when Cubase ended unexpectedly (") + m.crashed +
-               tr("），所以它保持关闭。打开它的开关即可再运行。", "), so it stays off. Switch it on to run it again.");
+        return tr("Cubase 意外结束后已关闭（", "Turned off after Cubase ended unexpectedly (") + m.crashed + tr("）。", ").");
     if (m.enabled && safeMode())
         return tr("安全模式：本次没有启动。", "Safe mode: not started this session.");
     std::string restart;       // same state as the "Restart needed" notice
     if (m.restartNeeded)
-        restart = tr("它的文件在磁盘上有改动，但它不能热重载：重启 Cubase 后才会生效。",
-                     "Its files changed on disk and it cannot hot-reload: restart Cubase to apply the change.");
+        restart = tr("文件已更新，重启 Cubase 后生效。", "Files updated: restart Cubase to apply.");
     if (m.faulted == 2) {      // R4: stopped after a Cubase fault in its nested loop - Cubase's fault, unstable mode on
-        std::string s = tr("它打开对话框期间 Cubase 内部出错（不是这个 Mod 的问题），因为它的回调被提前中断，本次已停止调用它；Cubase 已进入不稳定状态：保存会另存为项目的新版本。请保存，然后重启 Cubase。详情：",
-                           "A fault happened inside Cubase while it had a dialog open (Cubase's own fault, not this mod's). It was stopped for this session because its callback was cut short; Cubase was put into its unstable mode: saving makes a new version of the project. Save, then restart Cubase. Details: ");
+        std::string s = tr("Cubase 内部出错，此 Mod 已停止。请保存并重启 Cubase。详情：",
+                           "Error inside Cubase: this mod was stopped. Save, then restart Cubase. Details: ");
         s += modtext::localizeModError(m.error, zh());
         if (!restart.empty()) s += " " + restart;
         return s;
     }
     if (m.faulted == 3) {      // N10: nested Cubase fault on a build without unstable-mode signatures (passed on)
-        std::string s = tr("它打开对话框期间 Cubase 内部出错（不是这个 Mod 的问题），因为它的回调被提前中断，本次已停止调用它；当前 Cubase 版本无法启用不稳定状态，该错误已继续向上传递。详情：",
-                           "A fault happened inside Cubase while it had a dialog open (Cubase's own fault, not this mod's). It was stopped for this session because its callback was cut short; Cubase's unstable mode is not available in this build, so the fault was passed on. Details: ");
+        std::string s = tr("Cubase 内部出错，此 Mod 已停止。请重启 Cubase。详情：",
+                           "Error inside Cubase: this mod was stopped. Restart Cubase. Details: ");
         s += modtext::localizeModError(m.error, zh());
         if (!restart.empty()) s += " " + restart;
         return s;
     }
     if (m.faulted == 4) {      // N4: stopped after a Cubays core fault cut its callback short - Cubays' fault, not the mod's
-        std::string s = tr("该 Mod 回调运行期间 Cubays 核心内部出错（不是这个 Mod 的问题），因为它的回调被提前中断，本次已停止调用它。详情：",
-                           "A fault happened inside Cubays core while this mod's callback was running (Cubays' fault, not this mod's). It was stopped for this session because its callback was cut short. Details: ");
+        std::string s = tr("Cubays 核心出错，此 Mod 已停止。详情：", "Cubays core error: this mod was stopped. Details: ");
         s += modtext::localizeModError(m.error, zh());
         if (!restart.empty()) s += " " + restart;
         return s;
@@ -1361,13 +1366,10 @@ std::string statusLine(const Mod& m)
     if (m.faulted) {           // first: the reason must not be hidden by the restart notice
         // Hooks or patches stay in Cubase after its fault, so the loader put Cubase into its unstable mode.
         std::string s = m.usesHooks
-            ? tr("它运行时崩溃，已被停止。它挂钩或修补了 Cubase 的代码，所以 Cubase 已进入不稳定状态：保存会另存为项目的新版本。请保存，然后重启 Cubase。原因：",
-                 "It crashed and was stopped. It hooks or patches Cubase code, so Cubase was put into its unstable mode: saving makes a new version of the project. Save, then restart Cubase. Reason: ")
+            ? tr("已崩溃并停止。请保存并重启 Cubase。原因：", "Crashed and stopped. Save, then restart Cubase. Reason: ")
             : canReload(m)
-            ? tr("它运行时崩溃，已被停止，Cubase 照常运行。重新加载它或重启 Cubase 后才会再运行。原因：",
-                 "It crashed and was stopped; Cubase kept running. Reload it or restart Cubase to run it again. Reason: ")
-            : tr("它运行时崩溃，已被停止，Cubase 照常运行。它不能热重载，重启 Cubase 后才会再运行。原因：",
-                 "It crashed and was stopped; Cubase kept running. It cannot hot-reload: restart Cubase to run it again. Reason: ");
+            ? tr("已崩溃并停止。请重新加载或重启 Cubase。原因：", "Crashed and stopped. Reload it or restart Cubase. Reason: ")
+            : tr("已崩溃并停止。请重启 Cubase。原因：", "Crashed and stopped. Restart Cubase. Reason: ");
         s += modtext::localizeModError(m.error, zh());
         if (!restart.empty()) s += " " + restart;
         return s;
@@ -1375,12 +1377,9 @@ std::string statusLine(const Mod& m)
     if (!restart.empty()) return restart;
     if (!m.error.empty()) return modtext::localizeModError(m.error, zh());
     if (!m.hasDll) return {};
-    // Why there is no reload button.
-    if (m.usesHooks)
-        return tr("它挂钩或修补了 Cubase 的代码，运行中卸载不安全，所以不能热重载；修改后重启 Cubase 生效。",
-                  "It hooks or patches Cubase code, which cannot be unloaded safely while running: changes apply after a Cubase restart.");
-    if (!m.hotReload)
-        return tr("作者关闭了热重载；修改后重启 Cubase 生效。", "Its author turned hot reload off: changes apply after a Cubase restart.");
+    // No reload button: when a change applies.
+    if (m.usesHooks || !m.hotReload)
+        return tr("更改在重启 Cubase 后生效。", "Changes apply after a Cubase restart.");
     return {};
 }
 
@@ -1413,9 +1412,7 @@ skinui::Page build(Surface& S, const std::vector<Mod>& mods)
             setNumber(S, tag, api()->modsTabZone() ? 0 : 1);
             openCubays();
             p.choice(name, tr("Mods 标签", "Mods tab"),
-                     std::vector<std::string>{ tr("下方区域", "Lower Zone"), tr("隐藏", "Hidden") },
-                     tr("Cubays 自己的 Mods 标签显示的位置。设置 > Mods 始终可用。",
-                        "Where Cubays' own Mods tab shows. Settings > Mods is always there."));
+                     std::vector<std::string>{ tr("下方区域", "Lower Zone"), tr("隐藏", "Hidden") });
         }
     }
     if (updatesAvailable()) {
@@ -1436,8 +1433,6 @@ skinui::Page build(Surface& S, const std::vector<Mod>& mods)
                        (api()->internalsReady() ? tr("核心接口正常", "core internals OK") : tr("部分核心接口缺失", "core internals missing"));
     p.section(tr("概览", "Overview"))
      .label(info)
-     .note(tr("热重载已开启：重新编译或替换 Mod 的文件，它会自动重新加载。",
-              "Hot reload is on: rebuild or replace a mod's files and it reloads by itself."))
      .gap();
     if (coreRestartPending())   // same state as the "Restart needed" notice
         p.heading(tr("Cubays 已更新：重启 Cubase 后使用新版本。", "Cubays was updated: restart Cubase to use the new version."))
@@ -1448,7 +1443,7 @@ skinui::Page build(Surface& S, const std::vector<Mod>& mods)
                         : safe == 3 ? tr("Cubase 上次没有正常关闭，启动时选择了不带 Mod 启动", "Cubase did not close normally last time and \"Start without mods\" was chosen")
                                     : tr("Cubase 连续两次没有正常关闭", "Cubase did not close normally twice in a row");
         p.heading(tr("Cubays 安全模式：本次不运行任何 Mod。", "Cubays safe mode: no mod runs this session."))
-         .note(tr("原因：", "Why: ") + std::string(why) + tr("。正常重启 Cubase 后它们会再运行。", ". Restart Cubase normally to run them again."))
+         .note(tr("原因：", "Why: ") + std::string(why) + tr("。请正常重启 Cubase。", ". Restart Cubase normally."))
          .gap();
     }
     std::string offAfterCrash;     // the loader's "crashed" list
@@ -1456,19 +1451,18 @@ skinui::Page build(Surface& S, const std::vector<Mod>& mods)
         if (!m.crashed.empty()) offAfterCrash += (offAfterCrash.empty() ? "" : tr("、", ", ")) + (m.name.empty() ? m.id : m.name);
     if (!offAfterCrash.empty())
         p.heading(tr("Cubase 意外结束后保持关闭的 Mod：", "Off after Cubase ended unexpectedly: ") + offAfterCrash)
-         .note(tr("Cubase 结束时它们正在运行。在下面打开它们的开关即可再运行。", "They were running when Cubase ended. Switch them on below to run them again."))
          .gap();
     std::string coreFault = CU_UI_API_HAS(api(), coreFault) ? api()->coreFault() : "";
     if (!coreFault.empty())     // the core took a fault in its own frame and runs on without it
-        p.heading(tr("Cubays 自身出错，跳过了出错的那一步继续运行，部分功能可能失效；重启 Cubase 可恢复。",
-                     "Cubays hit a fault in its own code and runs on without that step; some features may not work. Restart Cubase to recover."))
+        p.heading(tr("Cubays 内部出错，部分功能可能失效。请重启 Cubase。",
+                     "Cubays core error: some features may not work. Restart Cubase."))
          .note(tr("原因：", "Reason: ") + coreFault)
          .gap();
     p.buttons({ { "cmd.install", tr("安装 .zip…", "Install .zip…"), "importIcon", tr("从 .zip 安装 Mod", "Install a mod from a .zip file") },
                 { "cmd.folder", tr("Mods 文件夹", "Mods Folder"), "openFolderIcon", tr("在资源管理器中打开", "Open in Explorer") },
                 { "cmd.log", tr("日志", "Log"), "documentIcon", tr("打开日志文件", "Open the log file") },
                 { "cmd.updates", tr("检查更新", "Check for updates"), "refreshIcon",
-                  tr("到 GitHub 检查 Cubays 和各个 Mod 有没有新版本", "Look on GitHub for a newer version of Cubays and of each mod") } });
+                  tr("到 GitHub 检查新版本", "Check GitHub for new versions") } });
     value(S, "cmd.install", Kind::Command, "install");
     value(S, "cmd.folder", Kind::Command, "folder");
     value(S, "cmd.log", Kind::Command, "log");
@@ -1485,16 +1479,14 @@ skinui::Page build(Surface& S, const std::vector<Mod>& mods)
     // reuses it), so rows and texts can go out of date; switches stay live.
     value(S, "mods.stale", Kind::Shown);
     p.beginShow("mods.stale")
-     .heading(tr("Mod 列表有变化，关掉设置再打开即可看到。", "The mod list changed: reopen Settings to see it."))
+     .heading(tr("Mod 列表已变化，请重新打开设置。", "The mod list changed: reopen Settings."))
      .endShow();
     if (mods.empty()) {
-        p.note(tr("还没有安装 Mod。点“安装 .zip…”，或把 Mod 文件夹放进“Mods 文件夹”。",
-                  "No mods installed. Use \"Install .zip…\" or put a mod folder into the Mods Folder."));
+        p.note(tr("还没有安装 Mod。", "No mods installed."));
     } else {
         value(S, "mods.search", Kind::Search);
         value(S, "mods.none", Kind::Shown);
-        const char* searchHint = tr("按名称、作者、ID 或说明搜索", "Search by name, author, id or description");
-        p.search("mods.search", searchHint, searchHint);
+        p.search("mods.search", {}, tr("搜索", "Search"));
         if (CU_UI_API_HAS(api(), valueSetText) && api()->valueSetText) {
             value(S, "mods.count", Kind::Display);
             p.textDisplay("mods.count", tr("显示", "Showing"));
@@ -1562,8 +1554,7 @@ skinui::Page build(Surface& S, const std::vector<Mod>& mods)
                                  : z == CU_ZONE_LEFT  ? tr("左侧区域", "Left Zone")
                                                       : tr("通道列", "Channel"));
                 }
-                p.choice(name, tr("位置", "Location"), opts,
-                         tr("选择此 Mod 在 Cubase 中显示的区域", "Choose which Cubase zone hosts this mod"));
+                p.choice(name, tr("位置", "Location"), opts);
             }
         }
         p.hint("ID: " + m.id);

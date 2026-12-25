@@ -19,11 +19,13 @@
 #include "embed.h"
 #include "hooks.h"
 #include "log.h"
+#include "modulated_setting.h"
 #include "model.h"
 #include "mods.h"
 #include "product.h"
 #include "qc.h"
 #include "runtime.h"
+#include "service_marks_host.h"
 #include "symbols.h"
 #include "topbar.h"
 #include "tracks_logic.h"
@@ -100,6 +102,7 @@ struct Snapshot {
 // CU_EVENT_*. Every mod therefore reads project/track/insert state that agrees with the
 // events it has already received, and never observes a change ahead of its event.
 Snapshot g_snap;
+uint64_t g_projectActivation = 0;   // counts the projects that became active (the same one again counts again)
 
 // Every track the model has named (the active one, the listed ones, the watched ones) by its CuTrack. A record lives
 // until the project changes: a track that leaves the list (hidden, folder collapsed, deleted) and comes back (shown,
@@ -185,7 +188,7 @@ std::atomic<void (*)(void*, int32_t)> g_restartPreListener{ nullptr };
 
 __declspec(noinline) int32_t __fastcall hkRestartComponent(void* handler, int32_t flags)
 {
-    if (g_running.load(std::memory_order_acquire) && handler && g_compHandlerOff > 0 && onUiThread()) {
+    if (g_running.load(std::memory_order_acquire) && handler && g_compHandlerOff > 0) {
         if (auto fn = g_restartPreListener.load(std::memory_order_acquire))
             fn(static_cast<char*>(handler) - g_compHandlerOff, flags);
     }
@@ -439,8 +442,10 @@ void endEditsOfSurvivor(void* effect)
 {
     for (auto it = g_edits.begin(); it != g_edits.end();) {
         if (it->second.effect != effect) { ++it; continue; }
-        if (cb::effectEditController(effect) == it->second.controller)
-            if (auto* h = static_cast<IComponentHandler*>(cb::effectComponentHandler(effect))) h->endEdit(std::get<1>(it->first));
+        if (cb::effectEditController(effect) == it->second.controller) {
+            cb::effectParamEdit(effect, std::get<1>(it->first), false);
+            modulated_setting::ended(effect, std::get<1>(it->first));
+        }
         it = g_edits.erase(it);
     }
 }
@@ -867,6 +872,7 @@ constexpr ULONGLONG kWalkFallbackMs = 2000;
 constexpr ULONGLONG kWalkUnheardMs = 250;
 ULONGLONG g_lastWalk = 0;
 LifeDep* g_rootDep = nullptr;   // on the active project's MRoot while the track API is in use
+uint64_t g_projectSerial = 1;   // one more for every change of the active project (projectSerial)
 
 // The project's listener: on `root` while tracks are wanted, else off. Only ever detached from a root that is alive:
 // the active one, or one that has not reported its end (it then lives on beside the active project).
@@ -894,6 +900,7 @@ void listenToRoot(void* root)
 void rootEnded(void* root, bool destroyed)
 {
     CU_LOGD("model: project %p %s", root, destroyed ? "kDestroyed: listener dropped" : "kWillDestroy");
+    if (destroyed) ++g_projectSerial;   // the next one may sit at the same address
     if (destroyed && g_rootDep && g_rootDep->object() == root) {
         detach(g_rootDep);   // already detached by update(): parked only
         g_rootDep = nullptr;
@@ -957,6 +964,7 @@ void captureTracks(TracksNext& tn, void* root, TopbarPoll& poll)
                 TracksNext::Listed& l = tn.listed[h];
                 l.track = e.track;
                 l.info = readInfo(g_tracks[h], e.trackEvent, e.track, l.device);
+                l.info.selected |= e.laneSelected;
                 tn.list.push_back(h);
             }
             g_pollCost.tracks = tn.list.size();
@@ -1156,6 +1164,7 @@ void commitAndAnnounce()
     g_topbarMutationPending = false;
     retireDying();
     if (cb::activeRoot() != g_snap.root) {
+        ++g_projectSerial;
         { std::lock_guard<LoaderMutex> lock(g_endingMx); g_ending.clear(); }
         endAllEdits();   // the old project's handles end here, so close their gestures while they are known
         endAllQcLearns("project changed");   // while its channels are still known (a closed project's are gone already)
@@ -1187,6 +1196,7 @@ void commitAndAnnounce()
     }
     if (g_announceInserts) { g_announceInserts = false; ch.inserts = true; }
     g_snap = std::move(next);
+    if (ch.project && g_snap.root) ++g_projectActivation;
     g_activeChannel.store(g_snap.channel, std::memory_order_release);
     commitTracks(tn);
     pruneQcLearns("the track no longer has that channel live: not active nor watched, switched off or deleted");
@@ -1202,6 +1212,7 @@ void commitAndAnnounce()
         topbar::onProjectChanged();
         qc::onProjectChanged();
         embed::onProjectChanged();
+        service::marks::onProjectChanged();
         broadcast(CU_EVENT_PROJECT_CHANGED);
     } else {
         auto snaps = committedSnaps();
@@ -1553,7 +1564,8 @@ void endEdit(const EditKey& key, const OpenEdit& edit)
     bool alive = it != g_liveEffects.end() ? it->second.handle == std::get<0>(key) && !it->second.dep->isDying()
                                            : findToEndEdit(std::get<0>(key)) != nullptr;   // unwatched: active track only
     if (!alive || cb::effectEditController(edit.effect) != edit.controller) return;
-    if (auto* h = static_cast<IComponentHandler*>(cb::effectComponentHandler(edit.effect))) h->endEdit(std::get<1>(key));
+    cb::effectParamEdit(edit.effect, std::get<1>(key), false);
+    modulated_setting::ended(edit.effect, std::get<1>(key));
 }
 
 // ---------------------------------------------------------------- track Quick Controls: liveness
@@ -1836,6 +1848,11 @@ void stop()
 // --- Class 1: Committed-snapshot structural & metadata reads -------------------
 // All read solely from the committed state (g_snap, the watched snapshots, the track list) so they agree with the
 // last announced CU_EVENT_*.
+uint64_t projectActivation(void* root)
+{
+    return root && root == g_snap.root && g_running.load(std::memory_order_acquire) ? g_projectActivation : 0;
+}
+
 CuTrack activeTrack()
 {
     noteIfStale();
@@ -1869,6 +1886,24 @@ CuInsert insertAt(CuTrack t, int i)
 }
 
 namespace {
+bool (*g_projectTracks)(std::vector<cb::ListedTrack>& out) = nullptr;     // see setProjectTracks
+
+// Where a track's event is in the active project now: in the Track List, else anywhere in the project. Nowhere while the Track
+// List cannot be read: the project is opening or closing then. `listed`: it is in the Track List.
+bool findLive(void* trackEvent, cb::ListedTrack& out, bool* listed = nullptr)
+{
+    std::vector<cb::ListedTrack> walk;
+    auto found = [&] {
+        const auto e = std::find_if(walk.begin(), walk.end(), [&](const cb::ListedTrack& x) { return x.trackEvent == trackEvent; });
+        if (e != walk.end()) out = *e;
+        return e != walk.end();
+    };
+    if (!cb::listedTracks(walk)) return false;
+    const bool there = found();
+    if (listed) *listed = there;
+    return there || (g_projectTracks && g_projectTracks(walk) && found());
+}
+
 // A mod that uses the track API polls the track list from now on (and hears CU_EVENT_TRACKS_CHANGED). The first one
 // in a project reads the list at once, so its first call already answers.
 void noteTrackUser(const std::string& owner)
@@ -1886,6 +1921,7 @@ void noteTrackUser(const std::string& owner)
         TracksNext::Listed& l = tn.listed[h];
         l.track = e.track;
         l.info = readInfo(g_tracks[h], e.trackEvent, e.track, l.device);
+        l.info.selected |= e.laneSelected;
         tn.list.push_back(h);
     }
     commitTracks(tn);
@@ -1921,6 +1957,12 @@ int32_t typeBit(tracks::Kind k)
     return CU_TRACK_OTHER;
 }
 
+int32_t flagsOf(const tracks::Info& in)
+{
+    return (in.enabled ? CU_TRACK_ENABLED : 0) | (in.hasInserts ? CU_TRACK_HAS_INSERTS : 0) | (in.selected ? CU_TRACK_SELECTED : 0) |
+           (in.hasColor ? CU_TRACK_HAS_COLOR : 0);
+}
+
 // The first CuTrackInfo (0.7.0): a mod built against a later, bigger one gets the fields known here.
 constexpr int32_t kTrackInfoV1 = 16;
 static_assert(sizeof(CuTrackInfo) >= kTrackInfoV1 && offsetof(CuTrackInfo, type) + sizeof(int32_t) <= kTrackInfoV1,
@@ -1946,10 +1988,7 @@ int trackInfo(const std::string& owner, CuTrack t, CuTrackInfo* out)
     if (!r.listed && !unlistedAlive) return 0;
     in.type = typeBit(r.info.kind);
     if (r.listed) {
-        in.flags |= CU_TRACK_LISTED;
-        if (r.info.enabled) in.flags |= CU_TRACK_ENABLED;
-        if (r.info.hasInserts) in.flags |= CU_TRACK_HAS_INSERTS;
-        if (r.info.selected) in.flags |= CU_TRACK_SELECTED;
+        in.flags |= CU_TRACK_LISTED | flagsOf(r.info);
     } else {
         in.flags |= CU_TRACK_ENABLED;                      // it lives on the channel it holds
         if (w->snap.inserts != 0) in.flags |= CU_TRACK_HAS_INSERTS;
@@ -1981,9 +2020,9 @@ int trackWatch(const std::string& owner, CuTrack t, int on)
     }
     noteTrackUser(owner);
     if (!g_watched.count(t)) {
-        // Only a track that is listed now, in the active project, with listeners that can be dropped again.
+        // Only a track that is in the active project now, with listeners that can be dropped again.
         auto it = g_tracks.find(t);
-        if (it == g_tracks.end() || !it->second.listed || g_listFailed || !g_snap.root || cb::activeRoot() != g_snap.root)
+        if (it == g_tracks.end() || g_listFailed || !g_snap.root || cb::activeRoot() != g_snap.root)
             return -1;
         if (!cb::dependentsDetachable()) {
             static bool logged = false;
@@ -1991,23 +2030,29 @@ int trackWatch(const std::string& owner, CuTrack t, int on)
             return -1;
         }
         // Its first snapshot is taken now (handles, listeners), so its reads answer at once; later ones advance with
-        // the refresh like the active track's. The list is walked again first: the track may have gone since the last
-        // refresh, and nothing of a track the walk does not list is read.
-        const TrackRec& r = it->second;
-        std::vector<cb::ListedTrack> walk;
-        if (!cb::listedTracks(walk)) return -1;
-        auto e = std::find_if(walk.begin(), walk.end(), [&](const cb::ListedTrack& x) { return x.trackEvent == r.trackEvent; });
-        if (e == walk.end() || trackHandleFor(e->trackEvent, e->track, /*assignNew=*/false) != t) return -1;
+        // the refresh like the active track's. The project is walked again first: the track may have gone since the last
+        // refresh, and nothing of a track no walk finds is read.
+        TrackRec& r = it->second;
+        cb::ListedTrack e;
+        bool listed = false;
+        if (!findLive(r.trackEvent, e, &listed) || trackHandleFor(e.trackEvent, e.track, /*assignNew=*/false) != t) return -1;
+        listed = listed && r.listed;            // else trackInfo does not answer from the list, or stops at the next refresh
+        // Off the list only its channel tells that a track is alive (captureWatched), so one without cannot be watched there.
+        if (void* dev = cb::trackDeviceNode(e.track); !listed && (!isChannel(dev) || channelDying(dev))) return -1;
         TracksNext tn;
         TopbarPoll poll = beginTopbarPoll();
         TracksNext::Listed& l = tn.listed[t];
-        l.track = e->track;
-        l.device = cb::trackDeviceNode(e->track);
+        l.track = e.track;
+        l.device = cb::trackDeviceNode(e.track);
+        if (!r.listed) r.info = readInfo(r, e.trackEvent, e.track, l.device);      // no walk of the Track List keeps it up to date
         l.info = r.info;
         tn.walked = true;
         Watched none;
         Watched w = captureWatched(t, none, g_snap.root, tn, poll);
         w.snap.trackName = r.info.name;
+        const bool held = channelHeld(w.snap);
+        w.life = tracks::lifeOf(listed, w.snap.channel != nullptr, held, held);
+        if (w.life == tracks::Life::Gone) { endUnwatched(); markDirty(); return -1; }       // its channel took no listener
         g_watched[t] = std::move(w);
         CU_LOGI("model: track %llu \"%s\" watched by %s: channel %p, %zu slots", (unsigned long long)(uintptr_t)t,
                 r.info.name.c_str(), owner.c_str(), g_watched[t].snap.channel, g_watched[t].snap.slots.size());
@@ -2295,7 +2340,7 @@ int paramTouch(CuInsert i, uint32_t id)
     for (int32 k = 0, n = c->getParameterCount(); k < n && !known; ++k)
         known = c->getParameterInfo(k, pi) == kResultOk && pi.id == id;
     if (!known) return -1;
-    // Not noted as the mod's own edit (qc::noteOwnEdit): a touch is meant for every learn, the calling mod's own too.
+    // Not noted as the mod's own edit (qc::beginOwnEdit): a touch is meant for every learn, the calling mod's own too.
     h->beginEdit(id);
     h->endEdit(id);
     CU_LOGD("model: param touch insert %llu param %u", (unsigned long long)(uintptr_t)i, id);
@@ -2563,7 +2608,7 @@ int paramRootValue(const std::string& owner, CuInsert i, uint32_t id, double* ou
     const SlotState* s = find(i);
     cb::ModParam p{ liveDeviceId(s), 0, 0 };
     if (!p.device || !vstTag(id, p.tag)) return -1;
-    return cb::modRootValue(s->device, p, out);
+    return modulated_setting::read(s->device, p, out);
 }
 
 int  insertEditorShown(CuInsert i) { auto* s = find(i); return s && cb::effectEditorShown(s->device) ? 1 : 0; }
@@ -2893,15 +2938,8 @@ int trackQcEdit(const std::string& owner, CuTrack t, int slot, int phase, double
         if (it->second.channelId == sn->channelId) return 0;   // already open
         g_qcEdits.erase(it);                                  // began on a channel the track no longer has: gone with it
     }
-    // A parameter of one of its inserts: the mod's own Cubays-side learn on that insert must not take the gesture for a
-    // touch (as with paramBeginEdit).
-    std::vector<qc::TrackInsert> ins = liveInserts(*sn);
-    CuTrackQcSlot slots[CU_QC_SLOTS];
-    slots[0].structSize = sizeof(CuTrackQcSlot);
-    if (slot >= 0 && slot < CU_QC_SLOTS && qc::trackRead(sn->channel, sn->trackName, ins, slots, slot + 1, nullptr) > slot && slots[slot].insert)
-        qc::noteOwnEdit(slots[slot].insert, owner, slots[slot].paramId);
     void* dest = nullptr;
-    if (qc::trackEditBegin(sn->channel, slot, &dest) != 0) return -1;
+    if (qc::trackEditBegin(sn->channel, slot, owner, &dest) != 0) return -1;
     g_qcEdits[key] = { sn->channel, sn->channelId, dest };
     return 0;
 }
@@ -3012,10 +3050,7 @@ void paramBeginEdit(CuInsert i, uint32_t id)
     auto* s = find(i);
     void* ctrl = s ? cb::effectEditController(s->device) : nullptr;
     if (!ctrl) return;
-    auto* h = static_cast<IComponentHandler*>(cb::effectComponentHandler(s->device));
-    if (!h) return;
-    qc::noteOwnEdit(i, currentOwner(), id);   // the mod's own learn on this insert must not take its gesture for a touch
-    h->beginEdit(id);
+    qc::beginOwnEdit(s->device, currentOwner(), id);
     g_edits[key] = { s->device, ctrl };
 }
 
@@ -3029,6 +3064,7 @@ void paramPerformEdit(CuInsert i, uint32_t id, double v)
     v = std::clamp(v, 0.0, 1.0);
     c->setParamNormalized(id, v);   // keep controller + plugin GUI in sync
     h->performEdit(id, v);          // processor, automation write, history
+    modulated_setting::performed(s->device, id, v);
 }
 
 void paramEndEdit(CuInsert i, uint32_t id)
@@ -3151,13 +3187,79 @@ void* resolveTrackEvent(CuTrack t)
     if (!g_snap.root || cb::activeRoot() != g_snap.root) return nullptr;
     auto it = g_tracks.find(t);
     if (it == g_tracks.end() || !it->second.trackEvent) return nullptr;
-    const TrackRec& r = it->second;
+    cb::ListedTrack e;
+    if (!findLive(it->second.trackEvent, e) || trackHandleFor(e.trackEvent, e.track, /*assignNew=*/false) != t) return nullptr;
+    return e.trackEvent;
+}
+
+void setProjectTracks(bool (*walk)(std::vector<cb::ListedTrack>& out)) { g_projectTracks = walk; }
+
+bool everyTrack(std::vector<cb::ListedTrack>& out)
+{
+    if (!cb::listedTracks(out)) return false;
+    std::vector<cb::ListedTrack> all;
+    if (!g_projectTracks || !g_projectTracks(all)) return true;
+    const size_t known = out.size();
+    for (const cb::ListedTrack& t : all)
+        if (std::none_of(out.begin(), out.begin() + (ptrdiff_t)known, [&](const cb::ListedTrack& x) { return x.trackEvent == t.trackEvent; })) out.push_back(t);
+    return true;
+}
+
+void* channelOfTrack(CuTrack t)
+{
+    if (!onUiThread() || !t) return nullptr;
+    if (const Snapshot* sn = liveTrackSnap(t)) return sn->channel;
+    if (!resolveTrackEvent(t)) return nullptr;
+    void* dev = cb::trackDeviceNode(g_tracks[t].track);   // in the project right now with this MTrack (resolveTrackEvent)
+    return isChannel(dev) && !channelDying(dev) ? dev : nullptr;
+}
+
+CuTrack trackOfChannel(void* channel)
+{
+    if (!onUiThread() || !channel || !g_snap.root || cb::activeRoot() != g_snap.root) return nullptr;
     std::vector<cb::ListedTrack> walk;
-    if (!cb::listedTracks(walk)) return nullptr;
-    auto e = std::find_if(walk.begin(), walk.end(), [&](const cb::ListedTrack& x) { return x.trackEvent == r.trackEvent; });
-    if (e == walk.end()) return nullptr;
-    if (trackHandleFor(e->trackEvent, e->track, /*assignNew=*/false) != t) return nullptr;
-    return e->trackEvent;
+    const bool listed = cb::listedTracks(walk);
+    if (listed)
+        for (const auto& e : walk)
+            if (cb::trackDeviceNode(e.track) == channel) return trackHandleFor(e.trackEvent, e.track, /*assignNew=*/false);
+    for (const auto& [t, w] : g_watched)
+        if (w.snap.channel == channel && watchedStillLive(w)) return t;
+    if (listed && g_projectTracks && g_projectTracks(walk))
+        for (const auto& e : walk)
+            if (cb::trackDeviceNode(e.track) == channel) return trackHandleFor(e.trackEvent, e.track, /*assignNew=*/false);
+    return nullptr;
+}
+
+bool trackListReady()
+{
+    return onUiThread() && g_snap.root && cb::activeRoot() == g_snap.root && g_listPrimed && !g_listFailed;
+}
+
+CuTrack trackOfEvent(void* trackEvent, void* track)
+{
+    return trackListReady() ? trackHandleFor(trackEvent, track, /*assignNew=*/true) : nullptr;
+}
+
+tracks::Info infoOfEvent(CuTrack t, void* trackEvent, void* track)
+{
+    const auto it = g_tracks.find(t);
+    void* device = nullptr;
+    return readInfo(it == g_tracks.end() ? TrackRec() : it->second, trackEvent, track, device);
+}
+
+int32_t trackType(tracks::Kind kind) { return typeBit(kind); }
+int32_t trackFlags(const tracks::Info& info) { return flagsOf(info); }
+
+const void* eventOfTrack(CuTrack t)
+{
+    if (!trackListReady()) return nullptr;
+    auto it = g_tracks.find(t);
+    return it == g_tracks.end() ? nullptr : it->second.trackEvent;
+}
+
+uint64_t projectSerial()
+{
+    return onUiThread() && g_snap.root && cb::activeRoot() == g_snap.root ? g_projectSerial : 0;
 }
 
 } // namespace cucu::model

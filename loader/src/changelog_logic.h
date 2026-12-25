@@ -21,7 +21,8 @@ constexpr size_t kViewMax = 96 * 1024;
 
 // The installed history followed by nothing, with the sections of an update on top:
 //   `local`            the installed CHANGELOG file's text (empty: none was shipped); sections of versions above
-//                      `installedVersion` are left out (a file ahead of the running version describes what is not running),
+//                      `installedVersion` are left out (a file ahead of the running version describes what is not running;
+//                      an installed pre-release keeps the section of the version it leads to until `latestVersion` is that),
 //                      "Unreleased" and headings that are no version are left out; with an empty / unrankable
 //                      `installedVersion` every version section is kept.
 //   `remoteNotes`      the changelog sections between installed and latest (update.h Found::notes), or a release body;

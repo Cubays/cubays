@@ -1,6 +1,7 @@
 // Generic managed native child-window host (CuChildView) and Cubase-owned
-// dark-titlebar floating window (CuFloatWindow), in two kinds: the owned window (the terminal pop-out) and the editor
-// window (CU_FLOATWIN_EDITOR: behaves like Cubase's own MixConsole / Key Editor windows, may hold a canvas).
+// dark-titlebar floating window (CuFloatWindow), in three kinds: the owned window (the terminal pop-out), the editor
+// window (CU_FLOATWIN_EDITOR: behaves like Cubase's own MixConsole / Key Editor windows, may hold a canvas) and the
+// taskbar window (CU_FLOATWIN_TASKBAR: above the active project's window, whichever that is, and there without one).
 #include <windows.h>
 #include <dwmapi.h>
 #include <shobjidl.h>
@@ -19,9 +20,12 @@
 #include <vector>
 #include "canvas.h"
 #include "childview.h"
+#include "childview_logic.h"
+#include "cubase.h"
 #include "json.h"
 #include "log.h"
 #include "mods.h"
+#include "replacefile.h"
 #include "runtime.h"
 #include "style.h"
 
@@ -41,6 +45,8 @@ constexpr DWORD kDwmAttrDarkOld  = 19;      // pre-20H1 fallback
 // Editor window: the window's own 20 Hz timer (project window still there, modal state, remembered rect).
 constexpr UINT_PTR kEditorTimer = 0xCF01;
 constexpr UINT     kEditorTimerMs = 50;
+constexpr UINT     kTaskbarTimerMs = 200;      // the same timer of a taskbar window: which project window it belongs above
+constexpr int      kTabTicks = 10;             // the taskbar drops the button of a window that gets an owner: asked for again on the next tick and this many ticks later (Explorer may be busy)
 constexpr ULONGLONG kProjPromptCapMs = 120000; // the project window is held disabled for a prompt of Cubase's at most this long
 constexpr int kCloseByMod = -1;                // destroyFloatInternal's embedReason: the mod asked (floatWindowDestroy, onClose returned 0)
 constexpr int kCloseByUnload = -2;             // ... its mod is unloading or faulted (cleanupOwner)
@@ -102,6 +108,9 @@ struct FloatWinImpl {
     uint32_t resizeSeq = 0;
     // Editor window (CU_FLOATWIN_EDITOR): ownerHwnd is the project window it belongs to (no Win32 owner unless floatWindowSetAlwaysOnTop(1)).
     bool editor = false;
+    // Taskbar window (CU_FLOATWIN_TASKBAR): ownerHwnd is the active project's window, null without one (followProject).
+    bool taskbar = false;
+    int tabTicks = 0;                       // its button is asked for again within that many ticks (kTabTicks)
     Canvas* canvas = nullptr;               // the window canvas (our reference), or null
     HWND lastFocus = nullptr;               // the window's child that had the focus when it was deactivated
     std::string rectKey;                    // the remembered rect's key (with the owner); empty = not remembered
@@ -607,10 +616,7 @@ void runRectsJob(RectsJob* job)                    // worker thread, or inline w
             wrote = WriteFile(f, out.data(), (DWORD)out.size(), &put, nullptr) && put == out.size() && FlushFileBuffers(f);
             CloseHandle(f);
         }
-        for (int attempt = 0; wrote && attempt < 4 && !job->ok; ++attempt) {
-            if (MoveFileExW(tmp.c_str(), job->path.c_str(), MOVEFILE_REPLACE_EXISTING)) job->ok = true;
-            else Sleep(10);
-        }
+        job->ok = wrote && replaceFile(tmp, job->path);
         if (!job->ok) DeleteFileW(tmp.c_str());
     }
     QueryPerformanceCounter(&t1);
@@ -628,12 +634,8 @@ void reapRectsJob()
     g_rectsJobDone = false;
     if (job->bad == 1) CU_LOGW("childview: window-rects.json was not valid when it was written: kept as window-rects.json.bad");
     if (job->bad == 2 && !g_rectsBadWarned) { g_rectsBadWarned = true; CU_LOGW("childview: window-rects.json is not valid and cannot be moved aside: it is left as it is, nothing is written over it"); }
+    takeOverWrite(job->ok, job->dirty, job->disk, g_rects, g_rectsDirty);
     if (job->ok) {
-        for (auto& [k, v] : job->dirty) {
-            auto it = g_rects.find(k);
-            if (it != g_rects.end() && it->second == v) g_rectsDirty.erase(k);     // not changed again meanwhile
-        }
-        for (auto& [k, v] : job->disk) if (!g_rectsDirty.count(k)) g_rects[k] = v;   // other processes' keys
         CU_LOGD("childview: window-rects.json written (%zu keys, %.1f ms, off the UI thread)", g_rects.size(), job->ms);
     } else {
         g_rectsRetryAt = GetTickCount64() + 2000;
@@ -899,6 +901,7 @@ std::vector<CuChildView> attachedViewsOf(CuFloatWindow fh)
 
 void editorTick(CuFloatWindow fh);
 void followModalState(CuFloatWindow fh);
+HWND findCubaseMainHwnd();
 
 // The window canvas learns that its window was shown, hidden, minimised or restored (embeds close, the mod is told).
 void refreshCanvasVisibility(CuFloatWindow fh)
@@ -923,7 +926,7 @@ void focusInside(FloatWinImpl* w)
 // pre-dispatch only acts on messages for its own windows, and reads the modifiers from the keyboard state itself.
 bool postKeyToCubase(FloatWinImpl* w, UINT msg, WPARAM wp, LPARAM lp)
 {
-    if (!w || !w->editor) return false;
+    if (!w || !(w->editor || w->taskbar)) return false;
     if (msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP) {
         bool alt = (lp & (1 << 29)) != 0;
         bool ctrlShift = ((GetKeyState(VK_CONTROL) | GetKeyState(VK_SHIFT)) & 0x8000) != 0;
@@ -931,13 +934,14 @@ bool postKeyToCubase(FloatWinImpl* w, UINT msg, WPARAM wp, LPARAM lp)
         // would enter its menu mode, so they are swallowed here (Cubase reads the Alt state itself). Alt+Space is this
         // window's system menu: left to Windows.
         if (wp == VK_MENU || wp == VK_LMENU || wp == VK_RMENU || (wp == VK_F10 && !alt && !ctrlShift)) {
-            CU_LOGD("[%s] editor window key 0x%X (msg 0x%X): the menu key, not sent on", w->owner.c_str(), (unsigned)wp, msg);
+            CU_LOGD("[%s] window key 0x%X (msg 0x%X): the menu key, not sent on", w->owner.c_str(), (unsigned)wp, msg);
             return true;
         }
         if (wp == VK_SPACE && alt) return false;
     }
     HWND proj = w->ownerHwnd;
-    CU_LOGD("[%s] editor window key 0x%X (msg 0x%X, lparam 0x%llX) to Cubase's project window %p by %s", w->owner.c_str(), (unsigned)wp, msg,
+    if (w->taskbar && (!proj || !IsWindow(proj))) proj = findCubaseMainHwnd();      // no project: the Hub
+    CU_LOGD("[%s] window key 0x%X (msg 0x%X, lparam 0x%llX) to Cubase's project window %p by %s", w->owner.c_str(), (unsigned)wp, msg,
             (unsigned long long)lp, (void*)proj, g_keySend ? "SendMessage" : "PostMessage");
     if (!proj || !IsWindow(proj)) return false;
     if (g_keySend) SendMessageW(proj, msg, wp, lp);
@@ -1029,14 +1033,14 @@ LRESULT CALLBACK floatWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_KEYUP:
     case WM_SYSKEYDOWN:
     case WM_SYSKEYUP:
-        // Keys that reach the frame itself (no canvas focused): an editor window hands them to Cubase like its canvas does.
-        if (w->editor && !((msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP) && wp == VK_F4) && postKeyToCubase(w, msg, wp, lp)) return 0;
+        // Keys that reach the frame itself (no canvas focused, or sent by the mod): handed to Cubase as the canvas does.
+        if ((w->editor || w->taskbar) && !((msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP) && wp == VK_F4) && postKeyToCubase(w, msg, wp, lp)) return 0;
         break;
     case WM_SYSCHAR:
     case WM_SYSDEADCHAR:
-        // The character of an Alt+key the editor window forwarded as a key command: DefWindowProc would start the menu key
+        // The character of an Alt+key the window forwarded as a key command: DefWindowProc would start the menu key
         // handling (SC_KEYMENU, a beep). Alt+Space stays Windows' (the system menu).
-        if (w->editor && wp != VK_SPACE) return 0;
+        if ((w->editor || w->taskbar) && wp != VK_SPACE) return 0;
         break;
     case WM_GETMINMAXINFO: {
         auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
@@ -1261,41 +1265,11 @@ HWND findCubaseMainHwnd()
     return best.hwnd;
 }
 
-// A project window by its menu: Cubase's top-level windows (project, MixConsole, Key Editor ...) are all one window class
-// with a title that ends in the project's name, but the project window's menu bar is the longest by far (Project, Audio,
-// MIDI, Scores ... on top of what the editors have). Used when no zone canvas exists (the Lower / Right Zone hidden).
-// Several project windows tie: the active one, else the topmost.
-HWND findProjectWindowByMenu()
-{
-    struct Ctx { DWORD pid; std::vector<std::pair<HWND, int>> win; } ctx{ GetCurrentProcessId(), {} };
-    EnumWindows([](HWND h, LPARAM lp) -> BOOL {
-        auto* c = reinterpret_cast<Ctx*>(lp);
-        DWORD p = 0;
-        GetWindowThreadProcessId(h, &p);
-        if (p != c->pid || !IsWindowVisible(h) || GetWindow(h, GW_OWNER)) return TRUE;
-        wchar_t cn[64]{};
-        if (GetClassNameW(h, cn, 64) < 20 || wcsncmp(cn, L"SteinbergWindowClass", 20) != 0) return TRUE;
-        HMENU m = GetMenu(h);
-        int n = m ? GetMenuItemCount(m) : 0;
-        if (n > 0) c->win.push_back({ h, n });
-        return TRUE;
-    }, reinterpret_cast<LPARAM>(&ctx));
-    int best = 0;
-    for (auto& [h, n] : ctx.win) best = std::max(best, n);
-    if (!best) return nullptr;
-    std::vector<HWND> top;
-    for (auto& [h, n] : ctx.win) if (n == best) top.push_back(h);
-    HWND active = GetActiveWindow();
-    if (std::find(top.begin(), top.end(), active) != top.end()) return active;
-    for (HWND t = GetTopWindow(nullptr); t; t = GetWindow(t, GW_HWNDNEXT))
-        if (std::find(top.begin(), top.end(), t) != top.end()) return t;
-    return top.front();
-}
-
-// The project window: the root window of the canvases the zones host (their binding has a zone). With several project
-// windows the active one, else the topmost. Without a zone canvas (a zone hidden, no tab shown yet) the one with the
-// longest menu bar; null when there is no project window.
-HWND findProjectWindow()
+// Every visible project window, topmost first: the root windows of the canvases the zones host (their binding has a zone). When
+// no zone canvas exists (the Lower / Right Zone hidden), by the menu: Cubase's top-level windows (project, MixConsole, Key
+// Editor ...) are all one window class with a title that ends in the project's name, but the project window's menu bar is the
+// longest by far (Project, Audio, MIDI, Scores ... on top of what the editors have).
+std::vector<HWND> projectWindows()
 {
     std::vector<HWND> roots;
     for (Canvas* c : Canvas::all()) {
@@ -1305,12 +1279,38 @@ HWND findProjectWindow()
         HWND r = GetAncestor(c->hwnd(), GA_ROOT);
         if (r && IsWindowVisible(r) && std::find(roots.begin(), roots.end(), r) == roots.end()) roots.push_back(r);
     }
-    if (roots.empty()) return findProjectWindowByMenu();
-    HWND active = GetActiveWindow();
-    if (std::find(roots.begin(), roots.end(), active) != roots.end()) return active;
+    if (roots.empty()) {
+        struct Ctx { DWORD pid; std::vector<std::pair<HWND, int>> win; } ctx{ GetCurrentProcessId(), {} };
+        EnumWindows([](HWND h, LPARAM lp) -> BOOL {
+            auto* c = reinterpret_cast<Ctx*>(lp);
+            DWORD p = 0;
+            GetWindowThreadProcessId(h, &p);
+            if (p != c->pid || !IsWindowVisible(h) || GetWindow(h, GW_OWNER)) return TRUE;
+            wchar_t cn[64]{};
+            if (GetClassNameW(h, cn, 64) < 20 || wcsncmp(cn, L"SteinbergWindowClass", 20) != 0) return TRUE;
+            HMENU m = GetMenu(h);
+            int n = m ? GetMenuItemCount(m) : 0;
+            if (n > 0) c->win.push_back({ h, n });
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&ctx));
+        int best = 0;
+        for (auto& [h, n] : ctx.win) best = std::max(best, n);
+        for (auto& [h, n] : ctx.win) if (n == best) roots.push_back(h);
+    }
+    std::vector<HWND> ordered;
     for (HWND t = GetTopWindow(nullptr); t; t = GetWindow(t, GW_HWNDNEXT))
-        if (std::find(roots.begin(), roots.end(), t) != roots.end()) return t;
-    return roots.front();
+        if (std::find(roots.begin(), roots.end(), t) != roots.end()) ordered.push_back(t);
+    return ordered;
+}
+
+// The project window of the active project, null when it has none (yet). Cubase is asked; only when it cannot be (no project is
+// active, not mapped) the project windows found on the screen decide. `opening`: the active project is there, its window not yet.
+HWND activeProjectWindow(bool* opening = nullptr)
+{
+    void* own = nullptr;
+    const bool told = cb::activeProjectWindow(own);
+    if (opening) *opening = told && !own;
+    return chooseProjectWindow(told, static_cast<HWND>(own), told ? std::vector<HWND>{} : projectWindows(), GetActiveWindow());
 }
 
 // The project window for a root window an owner canvas lives in: itself, or (an editor window's canvas) the project
@@ -1520,11 +1520,24 @@ void parkView(ChildViewImpl* v)
 // WS_EX_DLGMODALFRAME windows, and Cubase's native WS_POPUP modal dialogs still match.
 // When modalOnly is false (owner is our own float window, already disabled), keep the broader check so no plug-in's custom
 // modal dialog is missed.
-struct OwnedPopupFind { HWND owner; bool enabledOnly; bool modalOnly; bool found; };
+// When chain is true, everything the owner's destruction takes with it counts: a popup behind other owned windows (a plug-in's
+// helper window that owns the dialog), and a dialog that is not visible yet or was hidden with its owner.
+struct OwnedPopupFind { HWND owner; bool enabledOnly; bool modalOnly; bool chain; bool found; };
+
+bool ownerChainHas(HWND h, HWND owner)
+{
+    int depth = 0;
+    for (HWND o = GetWindow(h, GW_OWNER); o && depth < 32; o = GetWindow(o, GW_OWNER), ++depth)
+        if (o == owner) return true;
+    return false;
+}
+
 BOOL CALLBACK findOwnedPopup(HWND h, LPARAM lp)
 {
     auto* f = reinterpret_cast<OwnedPopupFind*>(lp);
-    if (GetWindow(h, GW_OWNER) != f->owner || !IsWindowVisible(h) || (f->enabledOnly && !IsWindowEnabled(h))) return TRUE;
+    if (f->chain ? !ownerChainHas(h, f->owner) : GetWindow(h, GW_OWNER) != f->owner) return TRUE;
+    if (!IsWindowVisible(h) && !(f->chain && isDialog(h))) return TRUE;
+    if (f->enabledOnly && !IsWindowEnabled(h)) return TRUE;
     LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
     if (ex & WS_EX_NOACTIVATE) return TRUE;
     wchar_t cn[40]{};
@@ -1550,25 +1563,44 @@ BOOL CALLBACK findOwnedPopup(HWND h, LPARAM lp)
 
 bool hasOwnedPopup(HWND owner, bool enabledOnly, bool modalOnly = false)
 {
-    OwnedPopupFind f{ owner, enabledOnly, modalOnly, false };
+    OwnedPopupFind f{ owner, enabledOnly, modalOnly, false, false };
     EnumWindows(&findOwnedPopup, reinterpret_cast<LPARAM>(&f));
     return f.found;
 }
 
-// Before Windows destroys a project window, clear GWLP_HWNDPARENT on any Always-on-Top editor window it owns so Windows
-// does not synchronously destroy our float (and any modal dialog it owns) inside DestroyWindow(owner). The editor window
-// then closes through the core's normal path (onProjectChanged / editorTick / closeEditorWindows -> destroyFloatInternal
-// with PROJECT_CHANGED / SHUTDOWN and W2f modal wait).
+// A dialog or menu of the window's own is open: anything its destruction would take with it (OwnedPopupFind::chain), or a
+// native menu that belongs to it or to a window it owns.
+bool ownsOpenDialogOrMenu(HWND owner)
+{
+    OwnedPopupFind f{ owner, false, false, true, false };
+    EnumWindows(&findOwnedPopup, reinterpret_cast<LPARAM>(&f));
+    if (f.found) return true;
+    GUITHREADINFO gi{ sizeof gi };
+    if (!GetGUIThreadInfo(GetCurrentThreadId(), &gi) || !(gi.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE))) return false;
+    HWND root = gi.hwndMenuOwner ? GetAncestor(gi.hwndMenuOwner, GA_ROOT) : nullptr;
+    return root && (root == owner || ownerChainHas(root, owner));
+}
+
+// Before Windows destroys a project window, clear GWLP_HWNDPARENT on any Always-on-Top editor window or taskbar window it owns
+// so Windows does not synchronously destroy our float (and any modal dialog it owns) inside DestroyWindow(owner). The editor
+// window then closes through the core's normal path (onProjectChanged / editorTick / closeEditorWindows ->
+// destroyFloatInternal with PROJECT_CHANGED / SHUTDOWN and W2f modal wait); the taskbar window stays.
+// The same before a project window is minimised, for the taskbar window: Windows hides what a minimised window owns, and its
+// taskbar button with it.
 LRESULT CALLBACK cbtProc(int code, WPARAM wp, LPARAM lp)
 {
-    if (code == HCBT_DESTROYWND && wp) {
+    const int cmd = code == HCBT_MINMAX ? LOWORD(lp) : 0;
+    const bool minimise = cmd == SW_MINIMIZE || cmd == SW_SHOWMINIMIZED || cmd == SW_SHOWMINNOACTIVE || cmd == SW_FORCEMINIMIZE;
+    if ((code == HCBT_DESTROYWND || minimise) && wp) {
         HWND dying = reinterpret_cast<HWND>(wp);
         // Snapshot matching HWNDs before mutating owner, and include floats mid-closeNow (w->destroying) so a re-entrant
         // DestroyWindow(proj) inside a plug-in's removed() cannot destroy our float HWND under closeNow.
         std::vector<HWND> detach;
         for (auto& [id, w] : g_floats) {
-            if (!w || !w->editor || !w->hwnd || !IsWindow(w->hwnd)) continue;
-            if (GetWindow(w->hwnd, GW_OWNER) == dying) detach.push_back(w->hwnd);
+            if (!w || !(w->taskbar || (w->editor && !minimise)) || !w->hwnd || !IsWindow(w->hwnd)) continue;
+            if (GetWindow(w->hwnd, GW_OWNER) != dying) continue;
+            detach.push_back(w->hwnd);
+            if (w->taskbar) w->tabTicks = kTabTicks;
         }
         for (HWND h : detach) {
             if (IsWindow(h) && GetWindow(h, GW_OWNER) == dying)
@@ -1592,6 +1624,22 @@ bool windowModalBusy(const FloatWinImpl* w)
 {
     if (!w || !w->hwnd || !IsWindow(w->hwnd) || IsWindowEnabled(w->hwnd)) return false;
     return !w->disabledByUs || hasOwnedPopup(w->hwnd, false);
+}
+
+// A core close (project changed, project window gone) waits only for what the window really owns: Cubase's progress window
+// disables it as well, for as long as the activation of a project takes.
+bool coreCloseMustWait(const FloatWinImpl* w)
+{
+    if (!windowModalBusy(w)) return false;
+    CloseState s{};
+    s.disabledByUs = w->disabledByUs;
+    s.onScreen = IsWindowVisible(w->hwnd) && !IsIconic(w->hwnd);
+    s.ownsPopup = hasOwnedPopup(w->hwnd, false);
+    s.ownsOpen = ownsOpenDialogOrMenu(w->hwnd);
+    if (coreCloseWaits(s)) return true;
+    CU_LOGI("[%s] %s window %p: disabled, but no dialog or menu of its own is open: closing now", w->owner.c_str(),
+            w->editor ? "editor" : "owned", (void*)w->hwnd);
+    return false;
 }
 
 // The window found again by its handle after foreign code ran, also while it is being destroyed (lookupFloat hides those).
@@ -1725,8 +1773,9 @@ void closeNow(FloatWinImpl* w, bool externalDestroy, bool tellMod, int embedReas
 
 // Every close of a float window of either kind goes through here (contract section 3, window events). Outside shutdown and a
 // destruction from outside, a window is never destroyed while owns-modal(W) (invariant 14): a core reason waits with the
-// canvas live (W2f, the first reason kept, the mod told at the real close); the mod's request, its unload or fault destroys the
-// canvas now and leaves only the frame waiting (W2b). editorTick ends both once the dialog is gone.
+// canvas live (W2f, the first reason kept, the mod told at the real close), but only for a dialog or menu that is there
+// (coreCloseMustWait); the mod's request, its unload or fault destroys the canvas now and leaves only the frame waiting (W2b).
+// editorTick ends both once the dialog is gone.
 void destroyFloatInternal(FloatWinImpl* w, bool externalDestroy, bool tellMod, int embedReason)
 {
     if (!w || !lookupFloat(w->handle) || w->destroying) return;
@@ -1740,13 +1789,15 @@ void destroyFloatInternal(FloatWinImpl* w, bool externalDestroy, bool tellMod, i
                 closeBare(fh, unloading);
                 return;
             }
-            if (!w->closePending) {              // W2f, the first reason kept
-                w->closePending = embedReason;
-                armCloseWait(w);
-                CU_LOGW("[%s] %s window %p: a dialog it owns is open, closing (reason %d) waits for it (W2f)", w->owner.c_str(),
-                        w->editor ? "editor" : "owned", (void*)w->hwnd, embedReason);
+            if (coreCloseMustWait(w)) {
+                if (!w->closePending) {          // W2f, the first reason kept
+                    w->closePending = embedReason;
+                    armCloseWait(w);
+                    CU_LOGW("[%s] %s window %p: a dialog it owns is open, closing (reason %d) waits for it (W2f)", w->owner.c_str(),
+                            w->editor ? "editor" : "owned", (void*)w->hwnd, embedReason);
+                }
+                return;
             }
-            return;
         }
     }
     closeNow(w, externalDestroy, tellMod, embedReason);
@@ -1859,9 +1910,67 @@ bool closeWaitStale(FloatWinImpl* w)
     return true;
 }
 
-// The window's own timer (an editor window always, an owned window while a close waits): an editor window follows its project
-// window (gone: it goes too), keeps the shared modal state and writes a moved / sized rect once the change has settled; either
-// kind finishes a close that waits for its dialog (W2f / W2b).
+void syncTaskbarTab(HWND h, bool showTab)
+{
+    if (!h || !IsWindow(h) || !IsWindowVisible(h)) return;
+    ITaskbarList* tbl = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&tbl))) && tbl) {
+        if (SUCCEEDED(tbl->HrInit())) {
+            if (showTab) tbl->AddTab(h);
+            else tbl->DeleteTab(h);
+        }
+        tbl->Release();
+    }
+}
+
+// Makes `owner` the owner of `h` (null: none). On the screen, `h` goes directly above it if it is behind it, without jumping
+// over other apps above the owner.
+void setOwner(HWND h, HWND owner, UINT swp)
+{
+    SetWindowLongPtrW(h, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(owner));
+    HWND after = nullptr;
+    bool above = !owner || !IsWindowVisible(h) || !IsWindowVisible(owner);
+    for (HWND t = above ? nullptr : GetWindow(h, GW_HWNDNEXT); t && !above; t = GetWindow(t, GW_HWNDNEXT)) above = t == owner;
+    if (above) {
+        swp |= SWP_NOZORDER;
+    } else {
+        HWND prev = GetWindow(owner, GW_HWNDPREV);
+        while (prev && (prev == h || (GetWindowLongW(prev, GWL_EXSTYLE) & WS_EX_TOPMOST)))
+            prev = GetWindow(prev, GW_HWNDPREV);
+        after = prev ? prev : HWND_TOP;
+    }
+    SetWindowPos(h, after, 0, 0, 0, 0, swp | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+// A window can have an owner that is on the screen only: Windows hides what a minimised window owns.
+bool canOwn(HWND h) { return h && IsWindow(h) && IsWindowVisible(h) && !IsIconic(h); }
+
+// The active project's window as Cubase tells it, null without a project (activeProjectWindow would then take the Hub or MediaBay).
+HWND toldProjectWindow()
+{
+    void* own = nullptr;
+    return cb::activeProjectWindow(own) ? static_cast<HWND>(own) : nullptr;
+}
+
+// A taskbar window belongs above the active project's window: owned by it while that is on the screen, by nobody otherwise.
+void followProject(FloatWinImpl* w)
+{
+    HWND proj = toldProjectWindow();
+    HWND want = canOwn(proj) ? proj : nullptr;
+    w->ownerHwnd = proj;
+    HWND now = GetWindow(w->hwnd, GW_OWNER);
+    if (now == want) {
+        if (w->tabTicks && (w->tabTicks-- == kTabTicks || !w->tabTicks)) syncTaskbarTab(w->hwnd, true);
+        return;
+    }
+    w->tabTicks = kTabTicks;
+    CU_LOGI("[%s] taskbar window %p: owner %p -> %p (project window %p)", w->owner.c_str(), (void*)w->hwnd, (void*)now, (void*)want, (void*)proj);
+    setOwner(w->hwnd, want, 0);
+}
+
+// The window's own timer (an editor or taskbar window always, an owned window while a close waits): an editor window follows its
+// project window (gone: it goes too) and keeps the shared modal state, a taskbar window goes to the active project's window;
+// both write a moved / sized rect once the change has settled; any kind finishes a close that waits for its dialog (W2f / W2b).
 void editorTick(CuFloatWindow fh)
 {
     FloatWinImpl* w = lookupFloat(fh);
@@ -1892,8 +2001,12 @@ void editorTick(CuFloatWindow fh)
         else closeNow(w, false, true, reason);
         return;
     }
-    if (!w->editor) return;
-    if (!proj || !IsWindow(proj)) {
+    if (!w->editor && !w->taskbar) return;
+    if (w->taskbar) {
+        followProject(w);
+        if (!(w = lookupFloat(fh))) return;
+    }
+    if (w->editor && (!proj || !IsWindow(proj))) {
         CU_LOGI("[%s] editor window %p: its project window is gone, closing", w->owner.c_str(), (void*)w->hwnd);
         destroyFloatInternal(w, false, true, CU_EMBED_CLOSED_PROJECT_CHANGED);
         return;
@@ -2265,21 +2378,28 @@ CuFloatWindow floatCreate(const std::string& owner, CuCanvas ownerCanvas, const 
     // The project window the float belongs to: the owner canvas's (a window canvas's project when the canvas is one), else
     // the project window the zones live in, else Cubase's active main window.
     bool editor = (w->desc.flags & CU_FLOATWIN_EDITOR) != 0;
+    bool taskbar = !editor && (w->desc.flags & CU_FLOATWIN_TASKBAR);
     HWND ownerRoot = nullptr;
     Canvas* oc = reinterpret_cast<Canvas*>(ownerCanvas);
-    if (oc && Canvas::isAlive(oc) && oc->hwnd())
+    if (taskbar)
+        ownerRoot = toldProjectWindow();
+    else if (oc && Canvas::isAlive(oc) && oc->hwnd())
         ownerRoot = projectOfRoot(GetAncestor(oc->hwnd(), GA_ROOT));
     if (!ownerRoot && editor) {
-        ownerRoot = findProjectWindow();                   // the project window only: never MixConsole or another editor
+        bool opening = false;
+        ownerRoot = activeProjectWindow(&opening);         // the project window only: never MixConsole or another editor
         if (!ownerRoot) {
-            CU_LOGE("[%s] floatWindowCreate: no project window to attach the editor window to", owner.c_str());
+            if (opening) CU_LOGI("[%s] floatWindowCreate: the project being opened has no window yet, none made", owner.c_str());
+            else CU_LOGE("[%s] floatWindowCreate: no project window to attach the editor window to", owner.c_str());
             delete w;
             return nullptr;
         }
     }
-    if (!ownerRoot) ownerRoot = findCubaseMainHwnd();
-    w->ownerHwnd = ownerRoot;
+    HWND proj = ownerRoot;
+    if (!ownerRoot) ownerRoot = findCubaseMainHwnd();       // a taskbar window without a project: for its place and icon only
+    w->ownerHwnd = taskbar ? proj : ownerRoot;
     w->editor = editor;
+    w->taskbar = taskbar;
     w->rectKey = rectKeyOf(owner, w->desc.rectKey);
 
     UINT dpi = ownerRoot ? GetDpiForWindow(ownerRoot) : GetDpiForSystem();
@@ -2287,7 +2407,7 @@ CuFloatWindow floatCreate(const std::string& owner, CuCanvas ownerCanvas, const 
     w->scale = dpi / 96.f;
 
     DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
-    DWORD exStyle = editor ? WS_EX_APPWINDOW : 0;
+    DWORD exStyle = editor || taskbar ? WS_EX_APPWINDOW : 0;
     RECT wr{ 0, 0,
              std::max(1, (int)std::lround(w->dipW * w->scale)),
              std::max(1, (int)std::lround(w->dipH * w->scale)) };
@@ -2307,7 +2427,7 @@ CuFloatWindow floatCreate(const std::string& owner, CuCanvas ownerCanvas, const 
                                  : MonitorFromPoint({ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
         MONITORINFO mi{ sizeof mi };
         if (mon && GetMonitorInfoW(mon, &mi)) work = mi.rcWork;
-        if (ownerRoot && IsWindow(ownerRoot)) {
+        if (ownerRoot && IsWindow(ownerRoot) && !IsIconic(ownerRoot)) {
             RECT orc{};
             if (GetWindowRect(ownerRoot, &orc)) {
                 x = (orc.left + orc.right - winW) / 2;
@@ -2333,8 +2453,10 @@ CuFloatWindow floatCreate(const std::string& owner, CuCanvas ownerCanvas, const 
     w->creating = true;
     g_floats[reinterpret_cast<uintptr_t>(fh)] = w;
     // An editor window has no owner (Cubase's own editor windows have none: taskbar button, may sit behind the project window).
+    HWND winOwner = editor ? nullptr : taskbar ? (canOwn(proj) ? proj : nullptr) : ownerRoot;
+    if (taskbar) ensureCbtHook();
     HWND hwnd = CreateWindowExW(exStyle, kFloatClass, title.c_str(), style,
-                                x, y, winW, winH, editor ? nullptr : ownerRoot, nullptr, selfModule(), fh);
+                                x, y, winW, winH, winOwner, nullptr, selfModule(), fh);
     QueryPerformanceCounter(&tf1);
     if (auto* alive = lookupFloat(fh)) alive->creating = false;
     if (!hwnd) {
@@ -2384,12 +2506,12 @@ CuFloatWindow floatCreate(const std::string& owner, CuCanvas ownerCanvas, const 
         if (!w) return nullptr;
     }
     QueryPerformanceCounter(&tf3);
-    if (editor) SetTimer(w->hwnd, kEditorTimer, kEditorTimerMs, nullptr);
+    if (editor || taskbar) SetTimer(w->hwnd, kEditorTimer, editor ? kEditorTimerMs : kTaskbarTimerMs, nullptr);
     wchar_t ptitle[120]{};
     if (ownerRoot && IsWindow(ownerRoot)) GetWindowTextW(ownerRoot, ptitle, 120);
     QueryPerformanceCounter(&tf4);
     CU_LOGI("[%s] floatWindowCreate: %s window %p at (%d,%d) %dx%d px, %.2f scale%s%s, project window %p '%s' (perf: total=%.1fms win=%.1fms themeIcon=%.1fms canvas=%.1fms)",
-            owner.c_str(), editor ? "editor" : "owned", (void*)w->hwnd, x, y, winW, winH, w->scale, w->canvas ? ", with a canvas" : "",
+            owner.c_str(), editor ? "editor" : taskbar ? "taskbar" : "owned", (void*)w->hwnd, x, y, winW, winH, w->scale, w->canvas ? ", with a canvas" : "",
             w->rectKey.empty() ? "" : (saved.dipW > 0.f ? ", rect restored" : ", rect remembered"), (void*)ownerRoot, narrow(ptitle).c_str(),
             msBetween(tf0, tf4), msBetween(tf0, tf1), msBetween(tf1, tf2), msBetween(tf2, tf3));
     return fh;
@@ -2485,19 +2607,6 @@ void floatSetTitle(CuFloatWindow handle, const char* utf8Title)
     SetWindowTextW(w->hwnd, t.c_str());
 }
 
-void syncTaskbarTab(HWND h, bool showTab)
-{
-    if (!h || !IsWindow(h) || !IsWindowVisible(h)) return;
-    ITaskbarList* tbl = nullptr;
-    if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&tbl))) && tbl) {
-        if (SUCCEEDED(tbl->HrInit())) {
-            if (showTab) tbl->AddTab(h);
-            else tbl->DeleteTab(h);
-        }
-        tbl->Release();
-    }
-}
-
 int floatSetAlwaysOnTop(CuFloatWindow handle, int on)
 {
     if (!onUiThread()) { CU_LOGE("childview: floatWindowSetAlwaysOnTop must run on the UI thread"); return -1; }
@@ -2510,6 +2619,7 @@ int floatSetAlwaysOnTop(CuFloatWindow handle, int on)
         CU_LOGW("[%s] floatWindowSetAlwaysOnTop(0): refused on owned (non-editor) window %p", ownerMod.c_str(), (void*)h);
         return -1;
     }
+    if (w->taskbar) return 0;               // it is above the project window already, and keeps its button
     HWND owner = nullptr;
     if (want) {
         owner = w->ownerHwnd;
@@ -2522,29 +2632,8 @@ int floatSetAlwaysOnTop(CuFloatWindow handle, int on)
     LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
     LONG_PTR newEx = want ? (ex & ~(LONG_PTR)(WS_EX_APPWINDOW | WS_EX_TOPMOST))
                           : ((ex | (LONG_PTR)WS_EX_APPWINDOW) & ~(LONG_PTR)WS_EX_TOPMOST);
-    SetWindowLongPtrW(h, GWLP_HWNDPARENT, want ? reinterpret_cast<LONG_PTR>(owner) : 0);
     if (newEx != ex) SetWindowLongPtrW(h, GWL_EXSTYLE, newEx);
-
-    HWND after = nullptr;
-    UINT swp = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED;
-    if (want && IsWindowVisible(h) && IsWindowVisible(owner)) {
-        // Place h directly above owner if it is currently behind owner, without jumping over other apps above owner.
-        bool above = false;
-        for (HWND t = GetWindow(h, GW_HWNDNEXT); t; t = GetWindow(t, GW_HWNDNEXT)) {
-            if (t == owner) { above = true; break; }
-        }
-        if (!above) {
-            HWND prev = GetWindow(owner, GW_HWNDPREV);
-            while (prev && (prev == h || (GetWindowLongW(prev, GWL_EXSTYLE) & WS_EX_TOPMOST)))
-                prev = GetWindow(prev, GW_HWNDPREV);
-            after = prev ? prev : HWND_TOP;
-        } else {
-            swp |= SWP_NOZORDER;
-        }
-    } else {
-        swp |= SWP_NOZORDER;
-    }
-    SetWindowPos(h, after, 0, 0, 0, 0, swp);
+    setOwner(h, owner, SWP_FRAMECHANGED);
     w = lookupFloat(handle);
     if (!w || !w->hwnd || !IsWindow(w->hwnd)) return 0;
     if (IsWindowVisible(w->hwnd)) syncTaskbarTab(w->hwnd, !want);
@@ -2569,60 +2658,6 @@ CuFloatWindow canvasWindow(CuCanvas canvas)
     return w ? w->handle : nullptr;
 }
 
-// The project window of the active project. Cubase's active project changes by its own steps (opening a project and
-// activating it, switching), not with every click on a window, so the window is taken when the change is announced: the project
-// window that is the active window of this thread then (a zone root, or a window with a project window's menu bar: a project
-// just opened has no zone canvas yet) and kept until the next change. Without one the findProjectWindow choice answers each
-// question and is never kept. Cubase has no project that this core can ask a zone canvas for, so the window is the stand-in.
-HWND g_activeProject = nullptr;
-
-bool isZoneRoot(HWND h)
-{
-    if (!h) return false;
-    for (Canvas* c : Canvas::all()) {
-        if (!c->hwnd() || c->isPopup() || c->isWindowCanvas()) continue;
-        CanvasBinding* b = c->binding();
-        if (b && b->zone && GetAncestor(c->hwnd(), GA_ROOT) == h) return true;
-    }
-    return false;
-}
-
-// A project window by its menu bar (findProjectWindowByMenu's test): one of Cubase's top-level windows with the longest menu.
-bool isMenuProjectWindow(HWND h)
-{
-    if (!h || !IsWindowVisible(h) || GetWindow(h, GW_OWNER)) return false;
-    wchar_t cn[64]{};
-    if (GetClassNameW(h, cn, 64) < 20 || wcsncmp(cn, L"SteinbergWindowClass", 20) != 0) return false;
-    HMENU m = GetMenu(h);
-    int n = m ? GetMenuItemCount(m) : 0;
-    if (n <= 0) return false;
-    HWND best = findProjectWindowByMenu();
-    HMENU bm = best ? GetMenu(best) : nullptr;
-    return bm && n >= GetMenuItemCount(bm);
-}
-
-void noteActiveProjectChanged()
-{
-    g_activeProject = nullptr;
-    HWND a = GetActiveWindow();
-    const char* how = "none: answered from findProjectWindow each time";
-    if (a) {
-        for (UINT ga : { (UINT)GA_ROOT, (UINT)GA_ROOTOWNER }) {
-            HWND p = projectOfRoot(GetAncestor(a, ga));
-            if (isZoneRoot(p)) { g_activeProject = p; how = "a zone root"; break; }
-            if (isMenuProjectWindow(p)) { g_activeProject = p; how = "a project window by its menu (no zone canvas yet)"; break; }
-        }
-    }
-    CU_LOGI("childview: active project changed: project window %p (%s; active window %p)", (void*)g_activeProject, how, (void*)a);
-}
-
-HWND activeProjectWindow()
-{
-    if (g_activeProject && IsWindow(g_activeProject) && IsWindowVisible(g_activeProject)) return g_activeProject;
-    g_activeProject = nullptr;
-    return findProjectWindow();        // not kept: a later question may find the right one
-}
-
 int canvasInActiveProject(CuCanvas canvas)
 {
     if (!onUiThread()) return -1;
@@ -2640,7 +2675,7 @@ void setParkedReaper(ParkedReapFn fn) { g_parkedReaper = fn; }
 
 void onProjectChanged()
 {
-    noteActiveProjectChanged();
+    CU_LOGI("childview: active project changed: project window %p", (void*)activeProjectWindow());
     std::vector<CuFloatWindow> editors;
     for (auto& [id, w] : g_floats) if (w->editor && !w->destroying) editors.push_back(w->handle);
     for (CuFloatWindow fh : editors)
@@ -2660,14 +2695,14 @@ bool windowCloseDeferred(void* hwnd)
     return false;
 }
 
-// Cubase is shutting down: the editor windows go while the mods and the model are still there.
+// Cubase is shutting down: the editor and taskbar windows go while the mods and the model are still there.
 void closeEditorWindows()
 {
     std::vector<CuFloatWindow> editors;
-    for (auto& [id, w] : g_floats) if (w->editor && !w->destroying) editors.push_back(w->handle);
+    for (auto& [id, w] : g_floats) if ((w->editor || w->taskbar) && !w->destroying) editors.push_back(w->handle);
     for (CuFloatWindow fh : editors)
         if (auto* w = lookupFloat(fh)) {
-            CU_LOGI("[%s] editor window %p closed: Cubase is shutting down", w->owner.c_str(), (void*)w->hwnd);
+            CU_LOGI("[%s] window %p closed: Cubase is shutting down", w->owner.c_str(), (void*)w->hwnd);
             destroyFloatInternal(w, false, true, CU_EMBED_CLOSED_SHUTDOWN);
         }
 }

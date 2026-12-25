@@ -37,6 +37,17 @@ struct CanvasBinding {
     const std::string& codeOwner() const;
 };
 
+// One frame of a picture at one of its sizes, for Canvas::image (service_image.cpp): premultiplied BGRA rows without
+// padding. `id`, `frame` and `level` name the same pixels every time; `id` is never used for another picture.
+struct CanvasImage {
+    uint64_t id = 0;
+    uint32_t frame = 0;
+    int level = 0;
+    const uint32_t* px = nullptr;
+    uint32_t w = 0, h = 0;
+    float srcW = 0, srcH = 0;       // the part of w x h the picture covers
+};
+
 // A VST3 IPlugView that Cubase hosts natively inside a Lower Zone tab
 // (PlugZoneComponentIPlugView). Rendering: Direct2D + DirectWrite with the
 // palette, Segoe UI faces and the Steinberg icon font from Cubase's skin.
@@ -182,6 +193,10 @@ public:
     void textRotated(CuRect r, const char* utf8, CuFontRole f, CuColor c);
     void icon(CuRect r, uint32_t glyph, CuColor c, float size);
     float measure(const char* utf8, CuFontRole f);
+    bool painting() const { return inPaint_ && rt_; }   // inside the class's paint: the only time drawing does anything
+    bool image(const CanvasImage& im, CuRect dst, float opacity);   // false: Direct2D refused the bitmap
+    uint32_t maxImageSide() const { return rt_ ? rt_->GetMaximumBitmapSize() : 0; }
+    static void dropImage(uint64_t id);                 // the picture is gone: no canvas keeps its bitmaps
     void pushClip(CuRect r);
     void popClip();
 
@@ -210,6 +225,7 @@ private:
     HRESULT drawFrame();               // BeginDraw is the caller's; clears, runs the mod's paint, EndDraw
     void ensureTarget();
     void releaseTarget();
+    void trimImages();
     IDWriteTextFormat* format(CuFontRole f);
     IDWriteTextFormat* iconFormat(float size);
     ID2D1SolidColorBrush* brush(CuColor c);
@@ -238,6 +254,11 @@ private:
     float w_ = 800, h_ = 352, scale_ = 1.f;
     ID2D1HwndRenderTarget* hwndRt_ = nullptr;   // the window's target
     ID2D1SolidColorBrush* hwndBrush_ = nullptr;
+    // Bitmaps of hwndRt_ (gone with it, also on device loss) for the pictures drawn last, so that a still picture is
+    // uploaded once. An offscreen target makes its own and drops them.
+    struct ImageBitmap { uint64_t id; uint32_t frame; int level; ID2D1Bitmap* bmp; uint64_t bytes, lastPaint; };
+    std::vector<ImageBitmap> images_;
+    uint64_t paintNo_ = 0;
     ID2D1RenderTarget* rt_ = nullptr;           // what drawing goes to: hwndRt_, or an offscreen target in a snapshot
     ID2D1SolidColorBrush* brush_ = nullptr;
     IDWriteTextFormat* formats_[CU_FONT_COUNT]{};

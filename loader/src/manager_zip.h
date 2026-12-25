@@ -147,6 +147,9 @@ bool moveDirRetrying(const std::wstring& from, const std::wstring& to);
 // Moves `staged` into `live`, parking any existing `live` under `<modsRoot>\.trash`
 // so a failure can roll back. If rollback fails, sets `*rollbackFailed = true` and
 // fills `*error` with the `.trash` path where the previous mod folder remains.
+// A `live` that cannot be renamed and holds a program (*.exe, which may be running
+// with the folder as its working directory) has its files moved one by one instead,
+// with the same all or nothing result.
 bool swapStagedFolder(const std::wstring& modsRoot, const std::wstring& staged, const std::wstring& live,
                       std::string* error = nullptr, bool* rollbackFailed = nullptr,
                       const MoveDirFn& moveFn = {});
@@ -158,7 +161,9 @@ InstallZipResult installZipTo(const std::wstring& zipPath, const std::wstring& m
                               const InstallZipOptions& opts = {});
 
 // Moves `modsRoot\.staging\<id>` into `modsRoot\<id>` (called at startup before
-// discovery). Returns the number of staged mods applied; invokes `onEntry` (if
+// discovery), and deletes what earlier installs and uninstalls left in `.trash` (a
+// program that was still running; a successful installZipTo does the same).
+// Returns the number of staged mods applied; invokes `onEntry` (if
 // provided) for each attempted entry with (id, applied, detail). A staged folder without a parseable mod.json naming
 // that id (a partial extraction) is deleted instead (applied = false); unfinished `.<id>.tmp` folders are deleted.
 int applyStagedInstallsIn(const std::wstring& modsRoot,

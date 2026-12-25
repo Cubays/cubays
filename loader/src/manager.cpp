@@ -75,14 +75,14 @@ std::string statusOf(const ModInfo& m, CuColor& col)
     if (!m.compatible) { col = style::color(CU_COL_WARNING); return "not made for this Cubase version"; }
     if (m.faultStop == FaultStop::NestedUnstable || m.faultStop == FaultStop::NestedNoUnstable) {
         col = style::color(CU_COL_WARNING);
-        return "stopped after Cubase fault in dialog (not this mod's fault): " + m.error;
+        return "stopped, error inside Cubase: " + m.error;
     }
     if (m.faultStop == FaultStop::CoreFault) {
         col = style::color(CU_COL_WARNING);
-        return "stopped after Cubays core fault (not this mod's fault): " + m.error;
+        return "stopped, Cubays core error: " + m.error;
     }
     if (!m.error.empty()) { col = style::color(CU_COL_WARNING); return m.error; }
-    if (!m.crashed.empty()) { col = style::color(CU_COL_WARNING); return "off since Cubase ended while it ran (" + m.crashed + ")"; }
+    if (!m.crashed.empty()) { col = style::color(CU_COL_WARNING); return "off after Cubase ended unexpectedly (" + m.crashed + ")"; }
     if (!m.enabled) { col = style::color(CU_COL_TEXT_DIM); return "disabled"; }
     if (safestart::safeMode() != safestart::Safe::No) { col = style::color(CU_COL_TEXT_DIM); return "not started (safe mode)"; }
     col = style::color(CU_COL_ACCENT);
@@ -100,6 +100,15 @@ CuColor fg()
     bool light = ((style::color(CU_COL_TEXT) >> 8) & 255u) < ((style::color(CU_COL_BACKGROUND) >> 8) & 255u);
     return light ? CU_BLACK : CU_WHITE;
 }
+
+// The status line under the list: empty when there is nothing to say, and then it takes no room.
+std::string footerText()
+{
+    if (!g_message.empty()) return g_message;
+    if (safestart::safeMode() != safestart::Safe::No) return "Cubays safe mode: no mod runs this session. Restart Cubase normally.";
+    return restartNeeded() ? "Restart Cubase to apply the changes." : "";
+}
+float footerHeight() { return footerText().empty() ? 0 : kFooter; }
 
 const char* gearTip() { return strcmp(i18n::uiLanguage(), "zh") == 0 ? "\xE8\xAE\xBE\xE7\xBD\xAE" : "Settings"; }   // 设置
 
@@ -136,7 +145,7 @@ void paint(void*, CuCanvas c)
     button("Install .zip", "insertIcon", BTN_INSTALL);
 
     // list
-    CuRect list{ 0, kHeader, w, v.h - kHeader - kFooter };
+    CuRect list{ 0, kHeader, w, v.h - kHeader - footerHeight() };
     k->pushClip(list);
     float y = kHeader - v.scroll;
     int i = 0;
@@ -186,16 +195,14 @@ void paint(void*, CuCanvas c)
     }
     if (userModCount() == 0)
         k->text({ kPad, kHeader + 10, w - 2 * kPad, 24 },
-                "No mods installed. Use \"Install .zip\" or unpack a mod folder into %APPDATA%\\Cubays\\mods.",
+                "No mods installed.",
                 CU_FONT_LABEL, style::color(CU_COL_TEXT_DIM), CU_ALIGN_LEFT);
     k->popClip();
 
     // footer
+    const std::string foot = footerText();
+    if (foot.empty()) return;
     bool restart = restartNeeded() || safestart::safeMode() != safestart::Safe::No;
-    std::string foot = !g_message.empty() ? g_message
-                     : safestart::safeMode() != safestart::Safe::No ? "Cubays safe mode: no mod runs this session. Restart Cubase normally to run them."
-                     : restart ? "Some changes need a Cubase restart (see status)."
-                               : "Hot reload is on: rebuild or replace a mod's files and it reloads by itself.";
     k->fillRect({ 0, v.h - kFooter, w, kFooter }, style::color(CU_COL_PANEL), 0);
     k->text({ kPad, v.h - kFooter, w - 2 * kPad, kFooter }, foot.c_str(), CU_FONT_SMALL,
             restart ? style::color(CU_COL_WARNING) : style::color(CU_COL_TEXT_DIM), CU_ALIGN_LEFT);
@@ -212,7 +219,7 @@ void resized(void*, CuCanvas c, float w, float h) { V(c).w = w; V(c).h = h; }
 
 int rowAt(const View& v, CuPoint p)
 {
-    if (p.y < kHeader || p.y > v.h - kFooter) return -1;
+    if (p.y < kHeader || p.y > v.h - footerHeight()) return -1;
     int r = (int)((p.y - kHeader + v.scroll) / kRow);
     return (r >= 0 && r < (int)v.rows.size()) ? r : -1;
 }
@@ -385,7 +392,7 @@ void mouse(void*, CuCanvas c, const CuMouseEvent* e)
         return;
     }
     if (e->kind == CU_MOUSE_WHEEL) {
-        float maxScroll = std::max(0.f, userModCount() * kRow - (v.h - kHeader - kFooter));
+        float maxScroll = std::max(0.f, userModCount() * kRow - (v.h - kHeader - footerHeight()));
         v.scroll = std::clamp(v.scroll - e->wheelY * kRow, 0.f, maxScroll);
         k->invalidate();
         return;

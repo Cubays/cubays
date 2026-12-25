@@ -41,20 +41,54 @@ Cubays 鼓励大家免费分享作品，也理解公网中继、云存储等服�
 
 | 你想做什么 | 从哪里开始 |
 | --- | --- |
-| 报告核心故障 | 用 Bug report 表单，写清版本、复现步骤和预期结果。先从日志中移除个人信息、凭据和无关路径。 |
+| 报告核心故障 | 用 **Bug report** 表单开 issue，写清版本、复现步骤和预期结果。先从日志中移除个人信息、凭据和无关路径。 |
 | 报告某个 mod 的故障 | 到该 mod 自己的仓库联系作者。 |
+| 修复我们某个 mod 的问题 | 到该 mod 自己的仓库[提交 PR](#提交-pr)，按与核心相同的规则采纳。 |
 | 报告安全问题 | 请私下报告，不要开公开的 issue。参见 [SECURITY.zh-CN.md](SECURITY.zh-CN.md)。 |
-| 提议新增或扩展核心服务 | 先查现有服务、核心已挂钩的函数和已有提案，再用 Service proposal 表单。 |
-| 提出 Cubays 可以做的事，或说说接下来该做什么 | 用 Idea 表单。先看看已有的想法（标签 `idea`），如果有和你相同的，给它点个赞。 |
-| 提交 PR | 公开仓库是发布镜像。外部 PR 作为提案审阅，采纳后由维护者整合，发布后附上对应版本链接。 |
+| 提议新增或扩展核心服务，且[达到门槛](#给需要直接访问-cubase-内部的作者) | 用 **Service proposal** 表单开 issue，只走这一个入口。先查现有服务、核心已挂钩的函数和已有提案。 |
+| 提出 Cubays 可以做的事，或说说接下来该做什么 | [Discussions > Ideas](https://github.com/Cubays/cubays/discussions/categories/ideas)。先看看已有的想法，有和你相同的就给它投票。 |
+| 提问，或在动手做大东西之前先问一声 | [Discussions > Q&A](https://github.com/Cubays/cubays/discussions/categories/q-a) |
+| 展示你的 mod | [Discussions > Show and tell](https://github.com/Cubays/cubays/discussions/categories/show-and-tell) |
+| 提交真正的改动：核心改动或 SDK 示例 | [提交 PR](#提交-pr)。 |
+
+Cubays 和所有 mod 的讨论都在[主仓库](https://github.com/Cubays/cubays/discussions)。mod 的故障仍到该 mod 自己的仓库报告。
+
+每个提案或 PR 只谈一个主题。要写大东西，先在 Q&A 问一声。对提案、PR 和这类提问，我们会在 7 天内给出首次答复：结论或追问。这不表示工作到那时就能完成。
+
+### 提交 PR
+
+PR 只用于真正的改动：对我们某个 mod 的修复（发到该 mod 自己的仓库），或在本仓库中的以下两类：
+
+- **核心改动**：修复或改进，或者已被采纳的提案的代码；
+- **SDK 示例**：演示如何使用 SDK 的代码。示例单独放在一个文件夹里，附一份简短的 README；最终放在哪里由我们在采纳时决定。
+
+新服务要先有被采纳的提案。只有接口草案、没有可运行实现的内容，不算 PR。审阅所需的信息见 [PR 模板](.github/pull_request_template.md)。
+
+请证明你提交的这一版在真实的 Cubase 里能用：做了什么、预期什么、结果如何、在哪个确切版本上测的，并附上证据（日志、截图或录屏）。如果效果看得见，请再附一份演示，例如录屏或 HTML 页面，并注明哪些部分是真实的 Cubase。仍会失败或没有测过的地方也请写明。缺少这些时，我们会先请你补上，再开始审阅。
+
+每个版本都由我们自己的仓库生成，只在 GitHub 上合并的改动会丢失。我们审阅你的 PR，采纳的 PR 有两种处理方式：
+
+- **可以原样使用**（已测试，无需改动）：我们先并入自己的仓库，等包含它的版本发布时再在 GitHub 上合并，这样公开仓库里没有未发布的代码。在那之前 PR 保持打开，我们会在里面说明已采纳。它仍是你自己的提交，显示为 Merged。
+- **只需小改**（整理、优化、对齐我们的规范，我们花的时间最多约一小时）：我们在并入自己的仓库时改好，随某个版本发布，然后附上该版本的链接并关闭 PR。**这样关闭就表示已采纳**，我们也会在 PR 里写明。
+
+两种方式都算采纳。署名方式见[第 4 节](#4-作品或贡献被采纳后)。
+
+如果要改的不止这些，例如换一套接口或重写大块代码，就还不算采纳：我们会列出要改的地方，由你来改。PR 保持打开，改好后我们再审。
 
 ### 给需要直接访问 Cubase 内部的作者
 
-请优先使用已有服务。确需自行访问时，遵循 `docs/MODS.md` 中的 [Internals (layer 3)](docs/MODS.md#internals-layer-3) 和 [Rules for a mod's own internals](docs/MODS.md#rules-for-a-mods-own-internals)。同一类别有第二个 mod 需要，**或**已在两个 Cubase 构建上验证成立时，请向核心提案该类别。
+请优先使用已有服务。确需自行访问时，遵循 `docs/MODS.md` 中的 [Internals (layer 3)](docs/MODS.md#internals-layer-3) 和 [Rules for a mod's own internals](docs/MODS.md#rules-for-a-mods-own-internals)。同一类别有第二个 mod 需要，**或**已在两个 Cubase 构建上验证成立时，请向核心提案该类别。两条都还不满足时，不要写接口草案，到 [Discussions > Ideas](https://github.com/Cubays/cubays/discussions/categories/ideas) 发帖。
 
 ### 一份服务提案需要什么
 
-Service proposal 表单会列出提案所需的内容；相关规则只在上述 `docs/MODS.md` 章节中写一处。
+Service proposal 表单会列出提案所需的内容；相关规则只在上述 `docs/MODS.md` 章节中写一处。提案应按[可直接并入](docs/MODS.md#merge-ready-internals)的形式提交，并且你自己的 mod 里已有可运行的实现。
+
+提案和制作分两步，免得白费功夫：
+
+1. **先提案。** 这个类别已经在你自己的 mod 里拆好并跑通，附上在真实 Cubase 里的证据。这时还不用做核心版本。我们决定是否采纳，并在 Issue 里和你谈好接口：名称、功能和返回结果。
+2. **采纳后再做。** 在你自己的 Cubays fork 里按谈好的接口做出服务，用你的 mod 跑通，再[提交 PR](#提交-pr)。我们审阅，并随某个版本发布。如果我们自己也需要这个服务，可能会由我们来做，并在 Issue 里说明。
+
+如果没有采纳，你的 mod 继续用自己的实现。
 
 提案前，请先查看 `docs/MOD-TOUCHPOINTS.md` 确认有无重复。这是自动生成的公开清单，列出官方 mod 接触的 Cubase 函数，与 `docs/MODS.md` 中“核心挂钩的 Cubase 函数”并列。你也可以在本机运行 Cubays 仓库中的 `scripts/reuse_scan.py`，报告不会自动上传，是否粘贴由你决定。
 
@@ -68,7 +102,9 @@ Service proposal 表单会列出提案所需的内容；相关规则只在上述
 
 ## 4. 作品或贡献被采纳后
 
-官方版本免费、开源。我们尊重作者的署名意愿，保留许可要求保留的声明，在已获授权范围内决定如何整合、修改、发布、替换或停止支持官方内容。
+官方版本免费、开源。我们保留许可要求保留的声明，在已获授权范围内决定如何整合、修改、发布、替换或停止支持官方内容。
+
+**署名。** 采纳你的成果时，CHANGELOG 中会致谢；需要我们改写的，发布提交还会把你列为共同作者。不想署名的话告诉我们即可。原样合并的 PR 保留的是你自己的提交。请在提案或 PR 里写明要用的名字或 GitHub 账号。
 
 | 合作方式 | 谁来维护 |
 | --- | --- |

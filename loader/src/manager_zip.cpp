@@ -168,6 +168,113 @@ bool createDirsForParent(const std::wstring& rootPrefix, const std::wstring& dst
     return true;
 }
 
+// A mod folder that holds a program (an MCP server, say) may have it running with the folder as its working directory.
+// Windows then refuses to rename the folder, and to overwrite or delete the program's file, but lets each file be moved.
+
+// The files and folders under `dir`, relative to it; a link is listed as a file (moved as itself, never followed), folders
+// inner ones first.
+bool listTree(const std::wstring& dir, const std::wstring& rel, std::vector<std::wstring>& files, std::vector<std::wstring>& dirs)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + rel + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    bool ok = true;
+    do {
+        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+        std::wstring child = rel + L"\\" + fd.cFileName;
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            ok = listTree(dir, child, files, dirs);
+            dirs.push_back(child);
+        } else {
+            files.push_back(child);
+        }
+    } while (ok && FindNextFileW(h, &fd));
+    FindClose(h);
+    return ok;
+}
+
+bool holdsProgram(const std::wstring& dir)
+{
+    const DWORD attr = GetFileAttributesW(dir.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_REPARSE_POINT)) return false;   // a linked build folder is left alone
+    std::vector<std::wstring> files, dirs;
+    listTree(dir, L"", files, dirs);
+    for (const std::wstring& f : files)
+        if (f.size() > 4 && _wcsicmp(f.c_str() + f.size() - 4, L".exe") == 0) return true;
+    return false;
+}
+
+// Moves every file of `live` into `parked` and every file of `staged` into `live`, or puts all of them back. mod.json goes
+// out of `live` first and comes in last, and `staged` holds it under another name meanwhile: what a killed process leaves half
+// way has no mod.json, so it is neither loaded nor applied. `rollbackFailed`: not everything could be put back.
+bool swapFiles(const std::wstring& staged, const std::wstring& live, const std::wstring& parked, const MoveDirFn& move,
+               bool& rollbackFailed)
+{
+    const std::wstring manifest = L"\\mod.json", held = L"\\mod.json.new";
+    std::vector<std::wstring> oldFiles, oldDirs, newFiles, newDirs;
+    if (!listTree(live, L"", oldFiles, oldDirs) || !listTree(staged, L"", newFiles, newDirs)) return false;
+    auto isManifest = [&](const std::wstring& f) { return _wcsicmp(f.c_str(), manifest.c_str()) == 0; };
+    std::stable_partition(oldFiles.begin(), oldFiles.end(), isManifest);
+    newFiles.erase(std::remove_if(newFiles.begin(), newFiles.end(), isManifest), newFiles.end());
+
+    std::vector<std::pair<std::wstring, std::wstring>> done;     // from, to
+    auto step = [&](const std::wstring& from, const std::wstring& root, const std::wstring& to) {
+        if (!createDirsForParent(root, to) || !move(from, to)) return false;
+        done.emplace_back(from, to);
+        return true;
+    };
+    const std::wstring trash = parked.substr(0, parked.find_last_of(L'\\'));
+    bool ok = step(staged + manifest, staged, staged + held);
+    for (size_t i = 0; ok && i < oldFiles.size(); ++i) ok = step(live + oldFiles[i], trash, parked + oldFiles[i]);
+    // a folder of the old version may stand where a file of the new one goes
+    if (ok) for (const std::wstring& d : oldDirs) RemoveDirectoryW((live + d).c_str());
+    for (size_t i = 0; ok && i < newFiles.size(); ++i) ok = step(staged + newFiles[i], live, live + newFiles[i]);
+    if (ok) ok = step(staged + held, live, live + manifest);
+    if (ok) return true;
+
+    // Undone in reverse order: the old mod.json comes back last, and not at all when something else did not.
+    for (auto it = done.rbegin(); it != done.rend(); ++it) {
+        if (rollbackFailed && _wcsicmp(it->first.c_str(), (live + manifest).c_str()) == 0) continue;
+        // an emptied folder of the old version was removed above
+        if (!createDirsForParent(live, it->first) || !move(it->second, it->first)) rollbackFailed = true;
+    }
+    return false;
+}
+
+// The mod id of a folder name in `.trash` (`<id>-<tick>-<pid>`); empty when the name is not one.
+std::wstring parkedId(const std::wstring& name)
+{
+    size_t end = name.size();
+    for (int part = 0; part < 2; ++part) {
+        const size_t dash = name.find_last_of(L'-', end - 1);
+        if (dash == std::wstring::npos || dash == 0 || dash + 1 >= end) return {};
+        if (name.find_first_not_of(L"0123456789", dash + 1) < end) return {};
+        end = dash;
+    }
+    return name.substr(0, end);
+}
+
+// What earlier installs and uninstalls could not delete: a program that was still running. A parked folder goes when its
+// mod is in place again, or when only the remains of a delete are left of it (no mod.json): else it may be the only copy
+// (a failed roll back, a process that died in the middle of a swap). No retry: what is still in use waits for the next time.
+void sweepTrash(const std::wstring& modsCanon)
+{
+    const std::wstring trash = modsCanon + L"\\.trash";
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((trash + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        const std::wstring id = parkedId(fd.cFileName);
+        if (id.empty()) continue;
+        const std::wstring dir = trash + L"\\" + fd.cFileName;
+        const auto exists = [](const std::wstring& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; };
+        if (!exists(modsCanon + L"\\" + id + L"\\mod.json") && exists(dir + L"\\mod.json")) continue;
+        if (isAllowedDeleteTarget(dir, modsCanon)) removeTreeImpl(dir);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
 struct ParsedVersion {
     bool ok = false;
     std::vector<uint64_t> nums;
@@ -368,17 +475,27 @@ bool swapStagedFolder(const std::wstring& modsRoot, const std::wstring& staged, 
     std::wstring old = trash + L"\\" + leaf + L"-" + std::to_wstring(GetTickCount64()) +
                        L"-" + std::to_wstring(GetCurrentProcessId());
     bool hadOld = GetFileAttributesW(live.c_str()) != INVALID_FILE_ATTRIBUTES;
-    if (hadOld && !doMove(live, old)) return false;
-    if (!doMove(staged, live)) {
-        if (hadOld && !doMove(old, live)) {
-            if (rollbackFailed) *rollbackFailed = true;
-            if (error)
-                *error = "could not replace the existing mod folder and rollback failed; previous folder left at " +
-                         wideToUtf8(old);
+    auto stuck = [&] {
+        if (rollbackFailed) *rollbackFailed = true;
+        if (error)
+            *error = "could not replace the existing mod folder and rollback failed; previous folder left at " +
+                     wideToUtf8(old);
+    };
+    if (hadOld && !doMove(live, old)) {
+        // The folder is held, perhaps only as the working directory of a program in it: then its files move one by one.
+        if (!holdsProgram(live)) return false;
+        bool left = false;
+        if (!swapFiles(staged, live, old, doMove, left)) {
+            if (left) stuck();
+            else removeTreeSafe(old, modsCanon);
+            return false;
         }
+        removeTreeSafe(staged, modsCanon);
+    } else if (!doMove(staged, live)) {
+        if (hadOld && !doMove(old, live)) stuck();
         return false;
     }
-    if (hadOld) removeTreeSafe(old, modsCanon);
+    if (hadOld) removeTreeSafe(old, modsCanon);      // a running program's file stays behind: sweepTrash
     return true;
 }
 
@@ -462,16 +579,16 @@ OverwritePrompt formatOverwritePrompt(const OverwriteInfo& info, bool zh)
         p.cancelFirst = true;
         p.text = zh
             ? "\xE8\xAD\xA6\xE5\x91\x8A\xEF\xBC\x9A\xE8\xA6\x81\xE5\xAE\x89\xE8\xA3\x85\xE7\x9A\x84\xE7\x89\x88\xE6\x9C\xAC " + newV + " \xE6\xAF\x94\xE5\xB7\xB2\xE5\xAE\x89\xE8\xA3\x85\xE7\x9A\x84 " + name + " \xE7\x89\x88\xE6\x9C\xAC " + oldV +
-              " \xE6\x97\xA7\xE3\x80\x82\xE7\xBB\xA7\xE7\xBB\xAD\xE4\xBC\x9A\xE7\x94\xA8\xE6\x97\xA7\xE7\x89\x88\xE6\x9C\xAC\xE6\x9B\xBF\xE6\x8D\xA2\xE8\xBE\x83\xE6\x96\xB0\xE7\x9A\x84\xE7\x89\x88\xE6\x9C\xAC\xE3\x80\x82\xE8\xA6\x81\xE7\xBB\xA7\xE7\xBB\xAD\xE5\x90\x97\xEF\xBC\x9F"
+              " \xE6\x97\xA7\xE3\x80\x82\xE4\xBB\x8D\xE8\xA6\x81\xE5\xAE\x89\xE8\xA3\x85\xE5\x90\x97\xEF\xBC\x9F"
             : "Warning: version " + newV + " is older than the installed version " + oldV + " of " + name +
-              ". Continuing replaces the newer version with an older one. Continue?";
+              ". Install it anyway?";
         p.confirmButton = zh ? "\xE5\xAE\x89\xE8\xA3\x85\xE6\x97\xA7\xE7\x89\x88\xE6\x9C\xAC" : "Install Older Version";
         break;
     case VersionOrder::Same:
         if (oldV != newV)      // equal by the comparison but written differently: show both as they are
             p.text = zh
-                ? name + " \xE5\xB7\xB2\xE5\xAE\x89\xE8\xA3\x85\xE4\xB8\xBA\xE7\x89\x88\xE6\x9C\xAC " + oldV + "\xEF\xBC\x8C\xE5\xAE\x89\xE8\xA3\x85\xE5\x8C\x85\xE7\x9A\x84\xE7\x89\x88\xE6\x9C\xAC " + newV + " \xE4\xB8\x8E\xE5\xAE\x83\xE7\x9B\xB8\xE5\xBD\x93\xE3\x80\x82\xE8\xA6\x81\xE9\x87\x8D\xE6\x96\xB0\xE5\xAE\x89\xE8\xA3\x85\xE5\x90\x97\xEF\xBC\x9F"
-                : name + " is installed as version " + oldV + "; the package says " + newV + ", which ranks the same. Install it again?";
+                ? name + " \xE5\xB7\xB2\xE5\xAE\x89\xE8\xA3\x85\xE7\x89\x88\xE6\x9C\xAC " + oldV + "\xEF\xBC\x8C\xE5\xAE\x89\xE8\xA3\x85\xE5\x8C\x85\xE6\x98\xAF " + newV + "\xE3\x80\x82\xE8\xA6\x81\xE9\x87\x8D\xE6\x96\xB0\xE5\xAE\x89\xE8\xA3\x85\xE5\x90\x97\xEF\xBC\x9F"
+                : name + " version " + oldV + " is installed; the package is " + newV + ". Install it again?";
         else
             p.text = zh
                 ? name + " \xE7\x9A\x84\xE7\x89\x88\xE6\x9C\xAC " + oldV + " \xE5\xB7\xB2\xE5\xAE\x89\xE8\xA3\x85\xE3\x80\x82\xE8\xA6\x81\xE9\x87\x8D\xE6\x96\xB0\xE5\xAE\x89\xE8\xA3\x85\xE5\x90\x97\xEF\xBC\x9F"
@@ -845,6 +962,7 @@ InstallZipResult installZipTo(const std::wstring& zipPath, const std::wstring& m
         removeTreeSafe(work, modsCanon);
     }
 
+    if (err.empty() && !cancelled) sweepTrash(modsCanon);
     if (err.empty()) res.id = top;
     else res.error = err;
     res.cancelled = cancelled;
@@ -856,6 +974,7 @@ int applyStagedInstallsIn(const std::wstring& modsRoot,
 {
     std::wstring modsCanon = stripTrailingSlash(canonicalPath(modsRoot));
     if (modsCanon.empty()) return 0;
+    sweepTrash(modsCanon);
     std::wstring stagingRoot = modsCanon + L"\\.staging";
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((stagingRoot + L"\\*").c_str(), &fd);

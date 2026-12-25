@@ -23,6 +23,7 @@
 #include "hooks.h"
 #include "i18n.h"
 #include "json.h"
+#include "kept_walk.h"
 #include "keycmd.h"
 #include "log.h"
 #include "manager.h"
@@ -103,6 +104,7 @@ void apiPostToUi(const CuHost* self, void (*fn)(void*), void* ctx)
     Table* t = tableOf(self);
     HMODULE m = t ? t->module.load() : nullptr;
     if (!fn || !m) return;                 // unknown caller or unloaded build
+    hooks::enableStartHooks(t->id);        // its hooks are active before the core may call it
     postToUi([fn, ctx] { fn(ctx); }, m);   // dropped if that build is gone by then
 }
 
@@ -248,12 +250,20 @@ bool parseSettingEntry(const std::string& id, size_t index, const json::Value& e
     else if (type == "choice") p.type = CU_SETTING_CHOICE;
     else if (type == "int") p.type = CU_SETTING_INT;
     else if (type == "text") p.type = CU_SETTING_TEXT;
+    else if (type == "button") p.type = CU_SETTING_BUTTON;
     else { settingsWarn(id, where + " has unknown type \"" + type + "\" - skipped"); return false; }
 
     textPair(e["label"], p.labelEn, p.labelZh, kMaxLabelBytes);
     textPair(e["hint"], p.hintEn, p.hintZh, kMaxHintBytes);
     if (p.labelEn.empty()) p.labelEn = !p.labelZh.empty() ? p.labelZh : p.key;
     if (p.hintEn.empty()) p.hintEn = p.hintZh;
+    if (p.type == CU_SETTING_BUTTON) return true;
+    if (p.type == CU_SETTING_CHOICE && e["liveOptions"].b) {       // the mod supplies the options while it runs
+        p.type = CU_SETTING_LIST;
+        textPair(e["empty"], p.unitsEn, p.unitsZh, kMaxLabelBytes);
+        if (p.unitsEn.empty()) p.unitsEn = p.unitsZh;
+        return true;
+    }
 
     const json::Value& def = e["default"];
     if (p.type == CU_SETTING_BOOL) {
@@ -525,6 +535,7 @@ int restoreModSettings(const std::string& id)
     std::vector<ParsedSetting> decl;
     if (!declaredAll(id, decl)) return -2;
     std::set<std::string> keys;
+    std::erase_if(decl, [](const ParsedSetting& d) { return d.type == CU_SETTING_BUTTON || d.type == CU_SETTING_LIST; });   // no defaults
     for (const auto& d : decl) keys.insert(d.key);
     std::vector<std::string> changed;
     settingsfile::Restore r;
@@ -612,6 +623,7 @@ int apiSettingSubscribe(const CuHost* self, CuSettingChangedFn fn, void* user)
     Table* t = liveTableOf(self);
     HMODULE m = t ? t->module.load() : nullptr;
     if (!t || !m || !fn) return 0;
+    hooks::enableStartHooks(t->id);
     return modsettings::subscribe(t->id, m, fn, user);
 }
 
@@ -769,6 +781,7 @@ int apiCommandSetHandler(const CuHost* self, const char* commandId, CuCommandFn 
     Table* t = tableOf(self);
     HMODULE m = t ? t->module.load() : nullptr;
     if (!t || !m) return 0;                // unknown caller or a retired build
+    hooks::enableStartHooks(t->id);
     return keycmd::setHandler(t->id, m, commandId, fn, user);
 }
 CuEmbed apiEmbedOpen(const CuHost* self, CuCanvas c, CuInsert i, const CuEmbedDesc* d, CuEmbedInfo* out)
@@ -955,6 +968,13 @@ int uiModSettingCount(const char* modId)
     dst = m ? parseModSettings(id, m->dir + L"\\mod.json") : std::vector<ParsedSetting>();
     for (auto& p : dst) {
         p.opts.clear();
+        if (p.type == CU_SETTING_LIST) {
+            for (const auto& live : modsettings::options(id, p.key)) {
+                p.optValue.push_back(live.value);
+                p.optEn.push_back(live.label);
+                p.optZh.emplace_back();
+            }
+        }
         for (size_t i = 0; i < p.optValue.size(); ++i)
             p.opts.push_back({ p.optValue[i].c_str(), p.optEn[i].c_str(), p.optZh[i].c_str() });
     }
@@ -991,6 +1011,13 @@ int uiModSettingGet(const char* modId, const char* key, char* buf, int cap)
 void uiModSettingSet(const char* modId, const char* key, const char* value)
 {
     if (modId && key && userMod(modId)) commitSetting(modId, key, value ? value : "", true);
+}
+
+int uiPressModSetting(const char* modId, const char* key)
+{
+    ParsedSetting d;
+    if (!modId || !key || !userMod(modId) || !declaredSetting(modId, key, d) || d.type != CU_SETTING_BUTTON) return 0;
+    return modsettings::press(modId, key) ? 1 : 0;
 }
 
 int uiRestoreModSettings(const char* modId)
@@ -1123,8 +1150,8 @@ void runUninstall(const std::string& id, int flags)
         const char* why = clearResult == projectdata::kBusy
             ? (zh ? "Cubase 正在保存项目，没有清除任何数据。请等保存完成后再试。"
                   : "Cubase is saving the project, so nothing was cleared. Try again when the save is done.")
-            : (zh ? "有些数据没能删除（文件被占用或只读）。详情见 Cubays 日志。"
-                  : "Some of the data could not be deleted (a file is in use or read-only). The Cubays log has the details.");
+            : (zh ? "有些数据没能删除（文件被占用或只读）。"
+                  : "Some of the data could not be deleted (a file is in use or read-only).");
         say("\"" + name + (zh ? "\"的数据：" : "\" data: ") + why + (zh ? "没有卸载这个 Mod。" : " The mod was not uninstalled."));
         break;
     }
@@ -1389,6 +1416,7 @@ const CuUiApi g_uiApi = {
     uiValueAddScroll, uiFlushViewUpdates,
     uiModIntro, uiOpenModIntro,
     uiRestoreModSettings, uiRestoreCubaysSettings, uiCubaysSettingsAtDefault,
+    uiPressModSetting,
 };
 
 const void* apiLoaderApi(const CuHost* self, uint32_t version)
@@ -1406,13 +1434,18 @@ void* apiFindPattern(const char* p)
 {
     if (!p) return nullptr;
     auto r = hooks::scan(p);
-    return r.size() == 1 ? (void*)r[0] : nullptr;
+    return r.count == 1 ? (void*)r.first : nullptr;
 }
 void markHooks(const std::string& id) { if (ModInfo* m = findMod(id)) m->usesHooks = true; }
 void markPatches(const std::string& id) { if (ModInfo* m = findMod(id)) m->usesPatches = true; }
 bool keepsHooksOnExit(const std::string& id) { ModInfo* m = findMod(id); return m && m->keepHooksOnExit; }
 
-int apiSubscribe(const CuHost* self, CuEventFn fn, void* user) { return model::subscribe(fn, user, idOf(self)); }
+int apiSubscribe(const CuHost* self, CuEventFn fn, void* user)
+{
+    std::string id = idOf(self);
+    hooks::enableStartHooks(id);
+    return model::subscribe(fn, user, id);
+}
 
 int apiHook(const CuHost* self, void* target, void* detour, void** orig)
 {
@@ -1485,6 +1518,11 @@ int apiRepatchCodeBatch(const CuHost* self, const CuRepatchItem* items, size_t c
 } // namespace
 
 int modsettings::declaredCount(const std::string& modId) { return declaredSettingCount(modId); }
+bool modsettings::takesOptions(const std::string& modId, const std::string& key)
+{
+    ParsedSetting d;
+    return declaredSetting(modId, key, d) && d.type == CU_SETTING_LIST;
+}
 
 // A fresh table for this load of the mod (module must already be loaded).
 const CuHost* makeHostTable(ModInfo& mod)
@@ -1771,6 +1809,7 @@ static_assert(CU_HOST_COMMON_SIZE_GEN(3) == 1520 && CU_HOST_COMMON_SIZE_GEN(4) =
 // build's), -1 not a CuHost table of the loader's.
 int hostTableOwner(const CuHost* self, std::string* id, HMODULE* module)
 {
+    kept::end();            // as in liveHostId
     Table* t = tableOf(self);
     if (!t) return -1;
     HMODULE m = t->module.load();
@@ -1791,6 +1830,7 @@ void retireHostTable(const std::string& id)
 
 bool liveHostId(const CuHost* self, std::string& idOut)
 {
+    kept::end();            // every service function that changes the project comes by here first
     Table* t = liveTableOf(self);
     if (!t) return false;
     idOut = t->id;

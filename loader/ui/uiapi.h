@@ -40,6 +40,9 @@ enum { CU_SETTING_CHOICE = 3 };      /* beside CuSettingType's CU_SETTING_BOOL /
 /* Free text (a text-entry). A core older than 0.4.0 skips "text" entries when it parses mod.json, so a newer
    ui.dll never sees this type there. Mods read it with settingGet (the declared default when missing or bad). */
 enum { CU_SETTING_TEXT = 4 };
+/* mod.json "button" and a "choice" with "liveOptions" (1.3.0; a core that lists them has pressModSetting). Neither has a default.
+   The options of a list are what the mod supplied last (cubays.exp.settings), their labels as they are in every language. */
+enum { CU_SETTING_BUTTON = 5, CU_SETTING_LIST = 6 };
 
 typedef struct CuModSettingOption {
     const char* value;          /* stored text */
@@ -49,16 +52,16 @@ typedef struct CuModSettingOption {
 
 typedef struct CuModSetting {
     const char* key;
-    int type;                   /* CU_SETTING_BOOL, CU_SETTING_INT, CU_SETTING_CHOICE or CU_SETTING_TEXT */
+    int type;                   /* CU_SETTING_ BOOL, INT, CHOICE, TEXT, BUTTON or LIST */
     const char* labelEn;
     const char* labelZh;
     const char* hintEn;         /* "" when none */
     const char* hintZh;
-    const char* unitsEn;        /* CU_SETTING_INT: shown beside the box; "" when none */
+    const char* unitsEn;        /* CU_SETTING_INT: shown beside the box; CU_SETTING_LIST: shown while there are no options; "" when none */
     const char* unitsZh;
     const char* defaultValue;   /* stored text: "true" / "false", an integer, an option's value, the default text */
     int min, max;               /* CU_SETTING_INT; CU_SETTING_TEXT: 0 and the longest text in bytes */
-    int optionCount;            /* CU_SETTING_CHOICE: at least 1 */
+    int optionCount;            /* CU_SETTING_CHOICE: at least 1; CU_SETTING_LIST: 0 or more */
     const CuModSettingOption* options;
 } CuModSetting;
 
@@ -323,6 +326,12 @@ typedef struct CuUiApi {
     int  (*restoreCubaysSettings)(void);
     /* 1 when Cubays' own section shows the defaults throughout (what Restore defaults would leave unchanged). */
     int  (*cubaysSettingsAtDefault)(void);
+
+    /* --- A mod's own button (1.3.0; check CU_UI_API_HAS before use) ----------------------------------------------------- */
+    /* A CU_SETTING_BUTTON was clicked: the mod's settingSubscribe callbacks run with its key, queued. 1 = started, 0 = not: the mod
+       is not running or does not listen, or a click of this mod is still being handled. Call it inside the click, not from queued
+       work, which stands still while the mod has a dialog open (settinglist.h clickButton). UI thread. */
+    int  (*pressModSetting)(const char* modId, const char* key);
 } CuUiApi;
 
 enum { CU_UI_SURFACE_SETTINGS = 0, CU_UI_SURFACE_ZONE = 1 };

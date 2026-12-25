@@ -31,10 +31,6 @@ constexpr uint8_t kIDependentIid[16] = {
     0xAE, 0x7A, 0x2B, 0xF5, 0x72, 0xDE, 0x6D, 0x41,
     0x8A, 0xF1, 0x8A, 0xCE, 0x9D, 0xD7, 0xBD, 0x5E,
 };
-constexpr uint8_t kIWin32WindowIid[16] = {
-    0x43, 0xBE, 0x06, 0xC4, 0xB9, 0xAD, 0x43, 0xC8,
-    0x90, 0xBA, 0x16, 0x14, 0xD9, 0xB9, 0x2B, 0x62,
-};
 constexpr int32_t kComResultOk       = 0;
 constexpr int32_t kComNoInterface    = static_cast<int32_t>(0x80004002u);
 constexpr int32_t kDepMsgChanged     = 1;
@@ -566,26 +562,6 @@ CuColorPopupHit hitTestNodeRec(void* node, void* skipView, void* useDefaultVal,
     return { CU_COLOR_HIT_NONE, -1 };
 }
 
-HWND hwndOfUWindow(void* win)
-{
-    if (!win) return nullptr;
-    const int holderOff = sym::off("UWindow.platformHolder", 0x50);
-    const int pwinOff   = sym::off("UWindow.platformWindow", 0x80);
-    const int hwndSlot  = sym::off("IWin32Window.vslot.hwnd", 3);
-    void* holder = nullptr;
-    void* pwin = nullptr;
-    if (!sehRead(win, holderOff, holder) || !holder) return nullptr;
-    if (!sehRead(holder, pwinOff, pwin) || !pwin) return nullptr;
-    void* w32 = nullptr;
-    int32_t qr = kComNoInterface;
-    HWND hwnd = nullptr;
-    if (sehCallR(qr, vslotFn(pwin, 0), pwin, kIWin32WindowIid, &w32) && qr == kComResultOk && w32) {
-        sehCallR(hwnd, vslotFn(w32, hwndSlot), w32);
-        sehCallV(vslotFn(w32, 2), w32);
-    }
-    return (hwnd && IsWindow(hwnd) && GetWindowThreadProcessId(hwnd, nullptr) == GetCurrentThreadId()) ? hwnd : nullptr;
-}
-
 // The first CuColorPopupInfo (before `watched`): a mod built against that header gets the fields it has.
 constexpr uint32_t kPopupInfoV1 = offsetof(CuColorPopupInfo, watched);
 static_assert(kPopupInfoV1 == 36, "CuColorPopupInfo: the first layout's fields moved");
@@ -1019,7 +995,7 @@ int svcHitTest(CuColorPopup popup, CuView anyView, CuView skipView, int32_t clie
     void* winVt = safeVtable(win);
     if (winVt != s.vtUPanel && winVt != s.vtUPopupWindow) return CU_COLOR_OK;
 
-    HWND hwnd = hwndOfUWindow(win);
+    HWND hwnd = static_cast<HWND>(cb::windowHandle(win));
     if (!hwnd) return CU_COLOR_OK;
     RECT rc{};
     if (!GetClientRect(hwnd, &rc)) return CU_COLOR_OK;

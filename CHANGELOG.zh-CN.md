@@ -2,6 +2,63 @@
 
 # 更新日志
 
+## 1.3.0 - 2026-12-24
+
+### 改动
+- 装了 Cubays 后，Cubase 启动快约十秒，有没有开 mod 都一样
+- 开着 Cuantify 和 Currentern 时，Cubase 启动快几秒；在运行中的 Cubase 里打开它们，也不再卡住几秒
+- Cubays 的页面、通知、对话框和提示只写名称、状态和错误，不再写解释性的句子
+
+### 新增
+- 为 mod 作者扩展实验性的核心服务 `cubays.exp.plugins`：mod 可以找到轨道上的乐器，读取乐器或插入效果的名称与参数（数值、文本、是否被调制、自动化读取与写入），并修改乐器的参数；`statePrint` 用一个数字代表插件的整个状态，并给出预设名称（内部改动，对用户没有变化）
+- 为 mod 作者新增实验性的核心服务 `cubays.exp.arrange`：mod 可以在小节、拍与秒之间换算，读取 MIDI 分段和音符，并创建或编辑轨道、MIDI 分段和音符，在 Cubase 的编辑历史中只占一行；还可以读取、写入和删除 MIDI 分段里的控制器（CC、弯音、触后、音色切换），支持渐变和曲线，复制、移动、重命名和静音分段，调整轨道顺序和颜色，管理轨道版本（Track Versions），列出每条轨道所在的文件夹和 Cubase 显示的编号（包括隐藏的和收起的文件夹里的），新建文件夹轨和其他各种轨道并把轨道移进文件夹，还能列出编辑历史里的各行，一次退回到自己某一行之前（前提是比它新的行也都是它自己的）；`partContent` 和 `trackContent` 可以查出分段或它自己创建的轨道里是否还有其他读取方式看不到的内容，以及一个分段的内容被几处共享；Cubase 中有文本框打开时，`trackDelete` 和 `rowUndo` 返回 BUSY（内部改动，对用户没有变化）
+- 为 mod 作者新增实验性的核心服务 `cubays.exp.mixer`：mod 可以读取和设置混音通道的音量、声像、静音与独奏，并在写入前得知自动化或独奏是否会让该值失效、哪些链接的通道会一起变动；`CuMixChannelInfo.leadsValues` 说明通道的哪些值即使只想改它自己也会带动其他通道（内部改动，对用户没有变化）
+- 为 mod 作者新增实验性的核心服务 `cubays.exp.image`（`cubays/service_image.h`）：mod 可以加载图片文件（PNG、动态 PNG、GIF、WebP、JPEG），以静止或循环动画的形式画到自己的画布里，支持柔和的半透明边缘和任意大小（内部改动，对用户没有变化）
+- 为 mod 作者新增实验性的核心服务 `cubays.exp.chain`：mod 可以查找已安装的插件，载入、替换和移除插入效果器与乐器，连同状态一起放回原来的插件，读取和设置混音通道的发送与输出，把插入效果器移到别的插槽，读取和设置轨道的 MIDI 输出与通道（内部改动，对用户没有变化）
+- 为 mod 作者新增实验性的核心服务 `cubays.exp.modulation`（`cubays/service_modulation.h`）：mod 可以把调制器连接到插件参数、音量、声像或发送，并设定深度和极性；`cubays.exp.chain` 可以添加、移除和旁通调制器，`cubays.exp.plugins` 可以修改它们的数值（内部改动，对用户没有变化）
+- 为 mod 作者新增实验性的核心服务 `cubays.exp.quick_controls`（`cubays/service_quick_controls.h`）：mod 可以读取任意轨道和插件的 Quick Controls 指向什么、改变指向，并得知用户在插件窗口里动了哪个控件（内部改动，对用户没有变化）
+- 为 mod 作者新增实验性的核心服务 `cubays.exp.automation`（`cubays/service_automation.h`）：mod 可以读取和写入音量、声像、静音、发送以及插入效果器和乐器参数的自动化曲线，并开关 Read 与 Write；曲线在 `cubays.exp.arrange` 的一次编辑里写入，所以曲线和它的轨道、音符可以在 Cubase 的编辑历史中只占一行（内部改动，对用户没有变化）
+- 为 mod 作者新增实验性的核心服务 `cubays.exp.song`（`cubays/service_song.h`）：mod 可以播放、停止和定位，设置定位点与循环，修改乐曲开头的速度和拍号，把 WAV 或 AIFF 文件放到一条新的音频轨道上，并把总混音或选定轨道的某一段渲染成 WAV 文件（内部改动，对用户没有变化）
+- 为 mod 作者新增实验性的核心服务 `cubays.exp.audio`（`cubays/service_audio.h`）：mod 可以读取工程里的音频事件，并剪切、移动、复制、修剪、删除、找回、淡入淡出、交叉淡化、移调、拉伸、静音和命名它们，可与轨道、音符、自动化合为 Cubase 编辑历史中的一行（内部改动，对用户没有变化）
+- 为 mod 作者新增实验性的核心服务 `cubays.exp.global`（`cubays/service_global.h`）：mod 可以读取和写入乐曲任意位置的速度变化、速度渐变和拍号，和弦轨道的和弦与编排轨道的段落，并新增、修改和删除标记（内部改动，对用户没有变化）
+- 为 mod 作者新增实验性的核心服务 `cubays.exp.time`（`cubays/service_time.h`）：mod 可以在歌曲里插入空小节、删除小节、把小节复制到另一处，作用于全部或部分轨道，连同自动化、速度、拍号、标记、和弦和段落；`cubays.exp.arrange` 和 `cubays.exp.audio` 可以分割、粘合和重复 MIDI 分段和音频事件（内部改动，对用户没有变化）
+- 为 mod 作者新增实验性的核心服务 `cubays.exp.expression`（`cubays/service_expression.h`）：mod 可以读写歌曲中音符和分段的音符表达、表达映射和发音法（内部改动，对用户没有变化）
+- 为 mod 作者新增实验性的核心服务 `cubays.exp.pattern`（`cubays/service_pattern.h`）：mod 可以看到轨道上的 Pattern 事件，并读取它们播放的 Pattern 及其中的轨道和步（内部改动，对用户没有变化）
+- 为 mod 作者新增实验性的核心服务 `cubays.exp.view`（`cubays/service_view.h`）：mod 可以查看当前选中了什么，为用户选中轨道、MIDI 分段和音符并把原来的选择放回去，还可以把某条轨道、某段时间或编辑器里的某个分段显示出来（内部改动，对用户没有变化）
+- 为 mod 作者新增实验性的核心服务 `cubays.exp.history`（`cubays/service_history.h`）：mod 可以读取 MixConsole 历史和编辑历史里改了什么；`cubays.exp.mixer_history` 的 `keepApart` 让 mod 的改动和用户对同一数值的下一次操作各占一行（内部改动，对用户没有变化）
+- 为 mod 作者新增实验性的核心服务 `cubays.exp.project`（`cubays/service_project.h`）：mod 可以询问当前活动的是哪个项目文件，并在编辑前确认预览是否仍然属于它；`key` 是每个打开的项目（包括从未保存过的）的编号，在项目关闭前保持不变，Cubase 运行期间也不会再分给别的项目；`name` 是窗口标题中显示的项目名称，仅用于显示（感谢 CartersofBarbel）（内部改动，对用户没有变化）
+- 核心服务 `cubays.internals` 新增 `enableHooks`（面向 mod 作者）：mod 启动时装的钩子现在一起生效，调用它可以让这些钩子立即生效（内部改动，用户无感）
+- 为 mod 作者新增实验性的核心服务 `cubays.exp.backdrop`（`cubays/service_backdrop.h`）：mod 可以在项目窗口的事件后面和 Key Editor 的音符后面放一张图片，内容滚动、缩放或播放时它停在原处（内部改动，对用户没有变化）
+- 为 mod 作者新增实验性的核心服务 `cubays.exp.marks`（`cubays/service_marks.h`）：mod 可以在项目窗口里给事件和轨道加上细边框，不改动它们的颜色（内部改动，对用户没有变化）
+- 为 mod 作者新增实验性的核心服务 `cubays.exp.commands`（`cubays/service_commands.h`）：mod 可以列出 Cubase 自己的命令、用户的宏及其快捷键，查询 Cubase 当前是否接受某个命令、命令会交给哪个窗口，并像按下快捷键一样运行它（内部改动，对用户没有变化）
+- 为 mod 作者新增实验性的核心服务 `cubays.exp.sampler`（`cubays/service_sampler.h`）：mod 可以新建采样器轨道、把声音载入其中，并读取和设置它的控制项（内部改动，对用户没有变化）
+- 为 mod 作者扩展实验性的核心服务 `cubays.exp.arrange`：mod 可以给轨道版本改名、用 `trackCreate` 新建采样器轨道，并把 Cubase 的编辑历史撤销到自己的某一行为止，压在上面的别人的行一并撤销（内部改动，对用户没有变化）
+- 为 mod 作者扩展实验性的核心服务 `cubays.exp.audio`：mod 可以像 Sample Editor > Definition 那样修改事件所用的音频片段（Follow Tempo、速度、拍号、小节长度），读写事件内部的音量曲线和淡入淡出的形状，对事件运行 Cubase 的 Direct Offline Processing（直接离线处理），也可以把跟随速度的音频分段和片段移到速度不同的地方（内部改动，对用户没有变化）
+- 为 mod 作者扩展实验性的核心服务 `cubays.exp.song`：导入时可以指定声音保持原长度还是跟随速度，渲染使用工程的采样率和 24 bit（内部改动，对用户没有变化）
+- 为 mod 作者新增实验性的核心服务 `cubays.exp.mixdown`（`cubays/service_mixdown.h`）：mod 可以让 Cubase 一次导出多个通道的某一段，每个通道一个 WAV 文件，可带尾音，并可选用导出音频混音里的各种效果模式（内部改动，对用户没有变化）
+- 为 mod 作者新增：mod 的设置里可以有按钮，也可以有运行时才由 mod 提供选项的单选项（`mod.json` 中的 `button` 和 `liveOptions`，实验性的核心服务 `cubays.exp.settings`）（内部改动，对用户没有变化）
+- 在日志和“设置 > Mods”中显示 Cubays 预发布版的完整版本号（例如 1.3.0-pre.1）
+- 为 mod 作者新增 `CU_FLOATWIN_TASKBAR`：mod 的窗口可以在任务栏里有自己的按钮，打开、关闭或切换工程时窗口保持打开
+
+### 修复
+- 修复在备份项目、另存为、另存为新版本之后，同时打开两个项目时，或在已删除的项目旁保存新项目时，mod 为项目保存的数据（例如 Terminal 的历史记录）丢失或串到别的项目上的问题
+- 修复其他程序让处理器持续忙碌时，装有 Cubays 的 Cubase 启动或关闭可能多花长达几分钟的问题
+- 设置、快捷键或项目数据因文件正被短暂占用而存不进去时，现在会自动重试，不再直接丢掉这次改动
+- 修复 mod 的窗口重新打开时回到上上次的位置、要重启 Cubase 才恢复正常的问题
+- 修复 Cubase 切换到另一个工程时，mod 的窗口还停在屏幕上的问题
+- 修复 mod 把展开的自动化分轨或 take 分轨当成独立轨道的问题：轨道列表（SDK `trackList`）不再包含这些分轨，选中分轨时，活动轨道是它所属的那条轨道
+- 修复之前的 Cubase 关闭时卡住、还没退干净时，新开的 Cubase 崩溃或卡死不会被 Cubays 记录的问题
+- 修复 Cubase 停止时，mod 在 HALion 7、HALion Sonic 和 Groove Agent SE 里改的参数又变回旧值的问题
+- 修复 mod 第一次用到 Cubays 的某个部分（例如读取轨道、分段或音频事件）时，Cubase 会卡住几秒的问题
+- 修复推子刚动过、紧接着移除它的轨道后，MixConsole History 不再记录的问题
+- 修复 mod（例如 Cunductor）用过某个分段或音频事件之后，Cubase 把它从历史记录里丢掉时可能崩溃的问题
+- 修复 mod（例如 Cunductor）刚改过某条轨道的 Channel Strip、插入效果或乐器就移除它时（例如撤回一轮），Cubase 可能崩溃的问题
+- 修复 mod（例如 Cunductor）新建的编组轨道和 FX 通道轨道没有音频通道的问题：发送到这种 FX 通道没有声音，把轨道输出到这种编组后，导出音频缩混会让 Cubase 卡死
+- 防止 Cunductor 等 Mod 给曾经有过调制器的推子再次添加调制器时，推子回到更早的设置
+- 当发送电平由调制器控制时，保持 Cunductor 等 Mod 写入的电平
+- 防止由调制器控制的推子或其他数值自行跳到另一个被调制数值的设置上（例如贝斯从 -3 dB 跳到编组的 +1 dB）：这是 Cubase 自身在有两个或更多被调制数值时的问题
+- Cunductor 等 Mod 给正被调制器推动的数值写曲线时，曲线范围之外保持该数值原来的设置，而不是调制器当时把它推到的位置
+
 ## 1.2.1 - 2026-12-20
 
 ### 改动
