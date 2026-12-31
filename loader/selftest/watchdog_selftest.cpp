@@ -108,10 +108,12 @@ static DWORD WINAPI helperThreadProc(void* arg)
     return 0;
 }
 
-static bool addrNear(DWORD64 pc, const void* fn, size_t span = 0x400)
+// pc lies inside fn, up to its real end (its unwind entry): optimised functions are short and sit close together.
+static bool addrNear(DWORD64 pc, const void* fn)
 {
-    DWORD64 base = reinterpret_cast<DWORD64>(fn);
-    return pc >= base && pc < base + span;
+    DWORD64 base = reinterpret_cast<DWORD64>(fn), image = 0;
+    const RUNTIME_FUNCTION* rf = RtlLookupFunctionEntry(base, &image, nullptr);
+    return rf && pc >= base && pc < image + rf->EndAddress;
 }
 
 int main()

@@ -15,6 +15,9 @@ const char* coreVersion();
 // Called from the Service's IPluginBase::initialize / terminate (UI thread).
 void runtimeStart(Steinberg::FUnknown* hostContext);
 void runtimeStop();
+// The context Cubase gave our Service at its start: a door to Cubase's own interfaces (IHostClasses). Borrowed; valid until
+// the core services are down in runtimeStop, nullptr after that. UI thread.
+Steinberg::FUnknown* hostContext();
 
 // UI-thread dispatch through a message-only window created on the UI thread.
 // Tasks never run while mod code is on the stack (e.g. inside a modal dialog a

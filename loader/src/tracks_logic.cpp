@@ -42,6 +42,8 @@ Kind classify(std::string_view eventClass, std::string_view deviceClass, Kind la
     return Kind::Other;
 }
 
+bool isLane(std::string_view eventClass) { return eventClass == "MAutomationTrackEvent" || eventClass == "MLaneTrackEvent"; }
+
 Life lifeOf(bool listed, bool hasChannel, bool channelAlive, bool trackHoldsChannel)
 {
     if (listed) return Life::Listed;

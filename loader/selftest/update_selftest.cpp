@@ -153,6 +153,44 @@ int main()
     CHECK(!coreSatisfies("1.0.0", "1.0.0-rc.1"));
     CHECK(!coreSatisfies("one point oh", "1.0.0"));
 
+    // --- pre-release cores (CU_VERSION_SUFFIX): 1.2.x < 1.3.0-pre.1 < -pre.2 < -pre.10 < 1.3.0 ------------------------
+    CHECK(coreSatisfies("1.3.0-pre.1", "1.3.0-pre.1") && coreSatisfies("1.3.0-pre.1", "1.3.0-pre.2"));
+    CHECK(coreSatisfies("1.3.0-pre.9", "1.3.0-pre.10") && !coreSatisfies("1.3.0-pre.10", "1.3.0-pre.9"));
+    CHECK(coreSatisfies("1.3.0-pre.2", "1.3.0") && !coreSatisfies("1.3.0", "1.3.0-pre.2"));   // "1.3.0" waits for the release
+    CHECK(coreSatisfies("1.2.0", "1.3.0-pre.1") && !coreSatisfies("1.3.0-pre.1", "1.2.1"));
+    CHECK(targetAllows(AutoTarget::FixesOnly, "1.3.0-pre.2", "1.3.0"));
+    // This build's own version: the plain numbers plus the suffix, rankable, below the plain numbers only with a suffix.
+    const std::string built = CU_CORE_VERSION, numbers = CU_CORE_NUMBERS, suffix = CU_CORE_SUFFIX;
+    CHECK(built == numbers + suffix && (suffix.empty() || suffix[0] == '-'));
+    CHECK(coreSatisfies(built, built) && coreSatisfies(built, numbers) && coreSatisfies("1.2.0", built));
+    CHECK(coreSatisfies(numbers, built) == suffix.empty());
+
+    // --- a published pre-release, as GitHub answers beside it: "latest" leaves pre-releases out, the list marks them --------
+    {
+        auto entry = [](const std::string& v, bool pre) {
+            const std::string base = "https://github.com/Cubays/cubays/releases/download/v" + v + "/Cubays-Setup-" + v + ".exe";
+            return R"({"tag_name":"v)" + v + R"(","prerelease":)" + (pre ? "true" : "false") + R"(,"assets":[{"name":"Cubays-Setup-)" + v +
+                   R"(.exe","size":1,"browser_download_url":")" + base + R"("},{"name":"Cubays-Setup-)" + v +
+                   R"(.exe.sha256","size":1,"browser_download_url":")" + base + R"(.sha256"}]})";
+        };
+        Release stable, final;
+        std::vector<Release> list;
+        CHECK(latestReleaseUrl("Cubays/cubays").ends_with("/releases/latest"));
+        CHECK(parseRelease(parsed(entry("1.2.1", false)), stable, "Cubays/cubays") && parseRelease(parsed(entry("1.3.0", false)), final, "Cubays/cubays"));
+        CHECK(parseReleaseList(parsed("[" + entry("1.3.0-pre.11", true) + "," + entry("1.2.1", false) + "," + entry("1.2.0", false) + "]"), list, "Cubays/cubays"));
+        // 1.2.1 and 1.3.0-pre.11 both hear "up to date", and the list of versions offers the pre-release to nobody.
+        CHECK(relationTo(stable.version, "1.2.1") == Relation::Same && relationTo(stable.version, "1.3.0-pre.11") == Relation::Older);
+        for (const char* core : { "1.2.1", "1.3.0-pre.11" }) {
+            const auto c = buildVersionChoices(list, true, "", {}, core, 15);
+            CHECK(c.size() == 2 && c[0].version == "1.2.1" && c[1].version == "1.2.0" && c[0].why == Why::Ok);
+        }
+        // 1.3.0 is offered to both.
+        CHECK(relationTo(final.version, "1.3.0-pre.11") == Relation::Newer && relationTo(final.version, "1.2.1") == Relation::Newer);
+        CHECK(pickCoreInstaller(final) && pickChecksum(final, *pickCoreInstaller(final)));
+        const std::string log = "## 1.3.0 - d\n- new\n\n## 1.2.1 - d\n- old\n";
+        CHECK(sliceChangelog(log, "1.3.0-pre.11", "1.3.0").find("new") != std::string::npos && sliceChangelog(log, "1.3.0-pre.11", "1.3.0").find("old") == std::string::npos);
+    }
+
     // --- release ------------------------------------------------------------------------------------------------------
     CHECK(versionFromTag("v1.2.3") == "1.2.3");
     CHECK(versionFromTag("V0.16.3") == "0.16.3");
@@ -656,6 +694,13 @@ int main()
         CHECK(viewText(zhLocal, "1.0.0", "", "") == "V1.0.0 - 2026-12-15\nG\xE6\x96\xB0\xE5\xA2\x9E\nI\xE6\x96\xB0\xE5\xA2\x9E\xE6\x9B\xB4\xE6\x96\xB0\xE6\xA3\x80\xE6\x9F\xA5\n");
         // a prerelease below the installed version still ranks as history
         CHECK(viewText("## 1.0.0-rc.1 - d\n- a\n## 1.0.0 - d\n- b\n", "1.0.0", "", "").find("1.0.0-rc.1") != std::string::npos);
+        // an installed pre-release shows the section of the version it leads to, not later ones; once that version is out
+        // it is an update like any other
+        const std::string pre = "## 1.4.0 - d\n- c\n## 1.3.0 - d\n- b\n## 1.2.0 - d\n- a\n";
+        CHECK(viewText(pre, "1.3.0-pre.1", "", "") == "V1.3.0 - d\nIb\nV1.2.0 - d\nIa\n");
+        CHECK(viewText(pre, "1.3.0-pre.1", "", "") == viewText(pre, "1.3.0", "", ""));
+        CHECK(viewText(pre, "1.3.0-pre.1", "## 1.3.0 - d\n- b2\n", "1.3.0") == "N1.3.0 - d\nIb2\nV1.2.0 - d\nIa\n");
+        CHECK(viewText(pre, "1.2.0+b-1", "", "") == "V1.2.0 - d\nIa\n");       // "-" in build metadata is no pre-release
         // the view is capped at whole sections, the newest first
         std::string big;
         for (int i = 3000; i >= 1; --i) big += "## 1.0." + std::to_string(i) + " - d\n\n### Added\n- " + std::string(100, 'x') + "\n\n";

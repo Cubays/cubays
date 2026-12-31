@@ -1,5 +1,6 @@
 #include "host.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -11,6 +12,7 @@
 #include "json.h"
 #include "log.h"
 #include "runtime.h"
+#include "service_popup_logic.h"
 #include "style.h"
 
 namespace preview {
@@ -29,6 +31,7 @@ PreviewHost* PreviewHost::instance_ = nullptr;
 namespace {
 
 cucu::Canvas* C(CuCanvas c) { return reinterpret_cast<cucu::Canvas*>(c); }
+uint8_t kMockViewSentinel = 0;
 
 int copyStr(const std::string& src, char* buf, int cap)
 {
@@ -67,10 +70,49 @@ PreviewHost::PreviewHost()
 PreviewHost::~PreviewHost()
 {
     setModExitWake(nullptr);
+    closeAllPopups();
     beginExit();
     freeModule();
     DeleteCriticalSection(&postCs_);
     if (instance_ == this) instance_ = nullptr;
+}
+
+CuView PreviewHost::mockView() const
+{
+    return reinterpret_cast<CuView>(&kMockViewSentinel);
+}
+
+const CuHost* PreviewHost::host() const
+{
+    return (table_ && table_->valid) ? &table_->h : nullptr;
+}
+
+const CuHost* PreviewHost::initStandalone(HWND ownerHwnd, const std::string& modId,
+                                          const std::string& lang, float viewW, float viewH)
+{
+    closeAllPopups();
+    beginExit();
+    freeModule();
+
+    ownerHwnd_ = ownerHwnd;
+    viewportW_ = viewW > 0.f ? viewW : 1280.f;
+    viewportH_ = viewH > 0.f ? viewH : 800.f;
+    scene_.language = (lang == "zh") ? "zh" : "en";
+    modId_ = modId.empty() ? "standalone" : modId;
+    modDir_.clear();
+    dllPath_.clear();
+    manifestPath_.clear();
+    ++generation_;
+
+    if (table_) table_->valid = false;
+    auto* t = new HostTable();
+    t->id = modId_;
+    t->dir = modDir_;
+    t->gen = generation_;
+    t->valid = true;
+    table_ = t;
+    populateHostTable(t);
+    return &t->h;
 }
 
 // Handles for `next`. A scene carries no identity, so the committed scene's handles are kept the way
@@ -339,7 +381,31 @@ bool PreviewHost::loadMod(const std::wstring& modDir, const std::wstring& shadow
     t->gen = generation_;
     t->valid = true;
     table_ = t; // retained for the process lifetime like loader/src/api.cpp
+    populateHostTable(t);
 
+    int rc = 0;
+    {
+        cucu::ModCall mc(&modId_);
+        rc = mainFn(&t->h);
+    }
+    if (rc != 0) {
+        err = "CubaysModMain returned " + std::to_string(rc);
+        beginExit();
+        freeModule();
+        return false;
+    }
+    if (!hasTab_ || !tabCanvas_.paint) {
+        err = "mod did not register a canvas zone tab";
+        beginExit();
+        freeModule();
+        return false;
+    }
+    CU_LOGI("preview: loaded mod '%s' (gen %llu)", modId_.c_str(), (unsigned long long)generation_);
+    return true;
+}
+
+void PreviewHost::populateHostTable(HostTable* t)
+{
     CuHost& h = t->h;
     memset(&h, 0, sizeof h);
     h.apiVersion = CUBAYS_API_VERSION;
@@ -458,31 +524,16 @@ bool PreviewHost::loadMod(const std::wstring& modDir, const std::wstring& shadow
     h.floatWindowSetAlwaysOnTop = cucu::childview::floatSetAlwaysOnTop;
 
     h.projectDir = apiProjectDir;
-
-    int rc = 0;
-    {
-        cucu::ModCall mc(&modId_);
-        rc = mainFn(&t->h);
-    }
-    if (rc != 0) {
-        err = "CubaysModMain returned " + std::to_string(rc);
-        beginExit();
-        freeModule();
-        return false;
-    }
-    if (!hasTab_ || !tabCanvas_.paint) {
-        err = "mod did not register a canvas zone tab";
-        beginExit();
-        freeModule();
-        return false;
-    }
-    CU_LOGI("preview: loaded mod '%s' (gen %llu)", modId_.c_str(), (unsigned long long)generation_);
-    return true;
+    h.service = apiService;
 }
 
 void PreviewHost::beginExit()
 {
-    if (!module_) return;
+    closeAllPopups();
+    if (!module_) {
+        if (table_) table_->valid = false;
+        return;
+    }
     if (table_) table_->valid = false;
     subs_.clear();
     embeds_.clear();
@@ -1223,6 +1274,264 @@ int PreviewHost::apiCubaseTranslate(const char* englishKey, char* buf, int cap)
 {
     std::string s = englishKey ? englishKey : "";
     return copyStr(s, buf, cap);
+}
+
+bool PreviewHost::computePopupScreenRect(const CuRect& rect, RECT& outScreen) const
+{
+    if (!ownerHwnd_ || !IsWindow(ownerHwnd_)) return false;
+    if (!(rect.w > 0.f && rect.h > 0.f)) return false;
+    POINT origin{ 0, 0 };
+    ClientToScreen(ownerHwnd_, &origin);
+    UINT dpi = GetDpiForWindow(ownerHwnd_);
+    double scale = dpi ? dpi / 96.0 : 1.0;
+    auto first = cucu::service::popup::placed(origin.x + rect.x * scale, origin.y + rect.y * scale,
+                                              rect.w, rect.h, scale);
+    if (!first) return false;
+    cucu::service::popup::Px at = *first;
+    MONITORINFO mi{ sizeof mi };
+    RECT r{ at.l, at.t, at.r, at.b };
+    if (GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mi)) {
+        double monScale = cucu::Canvas::monitorScaleForPoint(
+            { (mi.rcWork.left + mi.rcWork.right) / 2, (mi.rcWork.top + mi.rcWork.bottom) / 2 });
+        if (auto there = cucu::service::popup::placed(origin.x + rect.x * scale, origin.y + rect.y * scale,
+                                                      rect.w, rect.h, monScale))
+            at = *there;
+        at = cucu::service::popup::keptIn(at, { mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom });
+    }
+    outScreen = { at.l, at.t, at.r, at.b };
+    return true;
+}
+
+void PreviewHost::onPopupClosed(cucu::Canvas* c)
+{
+    auto it = std::find_if(popups_.begin(), popups_.end(), [c](const PopupEntry& p) { return p.canvas == c; });
+    if (it != popups_.end()) popups_.erase(it);
+    c->release();
+}
+
+void PreviewHost::closeAllPopups()
+{
+    std::vector<cucu::Canvas*> all;
+    all.reserve(popups_.size());
+    for (const auto& p : popups_) all.push_back(p.canvas);
+    for (cucu::Canvas* c : all) {
+        auto it = std::find_if(popups_.begin(), popups_.end(), [c](const PopupEntry& p) { return p.canvas == c; });
+        if (it != popups_.end()) c->closePopup();
+    }
+}
+
+std::vector<CuCanvas> PreviewHost::openPopups(bool shownOnly) const
+{
+    std::vector<CuCanvas> out;
+    out.reserve(popups_.size());
+    for (const auto& p : popups_) {
+        if (!shownOnly || p.shown) out.push_back(reinterpret_cast<CuCanvas>(p.canvas));
+    }
+    return out;
+}
+
+bool PreviewHost::sendPopupMouse(CuCanvas c, CuMouseKind kind, CuPoint posDip, int button,
+                                 int modifiers, float wheelY, float wheelX)
+{
+    if (!c) return false;
+    auto it = std::find_if(popups_.begin(), popups_.end(),
+                           [c](const PopupEntry& p) { return reinterpret_cast<CuCanvas>(p.canvas) == c; });
+    if (it == popups_.end() || !it->canvas || !it->canvas->binding()) return false;
+    const CuCanvasClass& cls = it->canvas->binding()->cls;
+    if (!cls.mouse) return false;
+    cucu::ModCall mc(&it->modId);
+    CuMouseEvent e{ kind, posDip, button, modifiers, wheelY, wheelX };
+    cls.mouse(cls.user, c, &e);
+    return true;
+}
+
+bool PreviewHost::renderPopupPng(CuCanvas c, const std::wstring& outPath, unsigned int* outW, unsigned int* outH)
+{
+    if (!c) return false;
+    auto it = std::find_if(popups_.begin(), popups_.end(),
+                           [c](const PopupEntry& p) { return reinterpret_cast<CuCanvas>(p.canvas) == c; });
+    if (it == popups_.end() || !it->canvas) return false;
+    std::vector<uint32_t> px;
+    UINT w = 0, h = 0;
+    const char* how = "none";
+    if (!it->canvas->renderOffscreen(px, w, h, how) || !savePng(outPath, px, w, h)) return false;
+    if (outW) *outW = w;
+    if (outH) *outH = h;
+    return true;
+}
+
+bool PreviewHost::renderPopupsComposited(const std::wstring& outPath, int pad, unsigned int* outW, unsigned int* outH)
+{
+    struct Tile {
+        LONG left = 0, top = 0;
+        UINT w = 0, h = 0;
+        std::vector<uint32_t> px;
+    };
+    std::vector<Tile> tiles;
+    for (const auto& p : popups_) {
+        if (!p.shown || !p.canvas) continue;
+        Tile t;
+        const char* how = "none";
+        if (!p.canvas->renderOffscreen(t.px, t.w, t.h, how) || t.w == 0 || t.h == 0) return false;
+        t.left = p.screenRect.left;
+        t.top = p.screenRect.top;
+        tiles.push_back(std::move(t));
+    }
+    if (tiles.empty()) return false;
+
+    LONG minX = tiles[0].left, minY = tiles[0].top;
+    LONG maxX = tiles[0].left + (LONG)tiles[0].w, maxY = tiles[0].top + (LONG)tiles[0].h;
+    for (size_t i = 1; i < tiles.size(); ++i) {
+        minX = std::min(minX, tiles[i].left);
+        minY = std::min(minY, tiles[i].top);
+        maxX = std::max(maxX, tiles[i].left + (LONG)tiles[i].w);
+        maxY = std::max(maxY, tiles[i].top + (LONG)tiles[i].h);
+    }
+    int safePad = std::max(0, pad);
+    UINT totalW = (UINT)std::max<LONG>(1, (maxX - minX) + 2 * safePad);
+    UINT totalH = (UINT)std::max<LONG>(1, (maxY - minY) + 2 * safePad);
+    uint32_t bg = cucu::style::color(CU_COL_BACKGROUND) | 0xFF000000u;
+    std::vector<uint32_t> out((size_t)totalW * totalH, bg);
+    for (const auto& t : tiles) {
+        int ox = (int)(t.left - minX) + safePad;
+        int oy = (int)(t.top - minY) + safePad;
+        for (UINT y = 0; y < t.h; ++y) {
+            memcpy(&out[(size_t)(oy + (int)y) * totalW + ox], &t.px[(size_t)y * t.w], (size_t)t.w * 4);
+        }
+    }
+    if (!savePng(outPath, out, totalW, totalH)) return false;
+    if (outW) *outW = totalW;
+    if (outH) *outH = totalH;
+    return true;
+}
+
+const void* PreviewHost::apiService(const CuHost* self, const char* name, uint32_t version)
+{
+    if (!instance_ || !self || !name) return nullptr;
+    const auto* t = reinterpret_cast<const HostTable*>(self);
+    if (t->magic != 0x50524556 || !t->valid) return nullptr;
+    static const CuPopupApi s_popupApi = {
+        CU_POPUP_API_VERSION,
+        (uint32_t)sizeof(CuPopupApi),
+        0,
+        0,
+        apiPopupOpen,
+        apiPopupPlace,
+        apiPopupClose,
+        apiPopupSpace,
+    };
+    if (strcmp(name, CU_SVC_POPUP_NAME) == 0 && version == CU_POPUP_API_VERSION) return &s_popupApi;
+    return nullptr;
+}
+
+int PreviewHost::apiPopupOpen(const CuHost* self, const CuPopupDesc* desc, CuCanvas* out)
+{
+    if (out) *out = nullptr;
+    if (!instance_ || !self || !desc || !out || desc->structSize < sizeof(CuPopupDesc) || !desc->canvas ||
+        desc->keyCount < 0 || desc->keyCount > CU_POPUP_KEYS_MAX || (desc->keyCount && !desc->keys))
+        return CU_POPUP_BAD_ARG;
+    const auto* t = reinterpret_cast<const HostTable*>(self);
+    if (t->magic != 0x50524556 || !t->valid) return CU_POPUP_BAD_ARG;
+    if (desc->view != instance_->mockView() || !instance_->ownerHwnd_ || !IsWindow(instance_->ownerHwnd_))
+        return CU_POPUP_NO_VIEW;
+
+    bool shown = (desc->rect.w > 0.f && desc->rect.h > 0.f);
+    RECT screenRect{};
+    if (shown) {
+        if (!instance_->computePopupScreenRect(desc->rect, screenRect)) return CU_POPUP_BAD_ARG;
+    } else {
+        POINT corner{ 0, 0 };
+        ClientToScreen(instance_->ownerHwnd_, &corner);
+        screenRect = { corner.x, corner.y, corner.x + 1, corner.y + 1 };
+    }
+
+    auto b = std::make_shared<cucu::CanvasBinding>();
+    b->owner = t->id;
+    b->cls = *desc->canvas;
+    auto* c = new cucu::Canvas(b);
+
+    PopupEntry entry;
+    entry.canvas = c;
+    entry.modId = t->id;
+    entry.flags = desc->flags;
+    entry.rect = shown ? desc->rect : CuRect{};
+    entry.screenRect = screenRect;
+    entry.shown = shown;
+    entry.keys.assign(desc->keys, desc->keys + desc->keyCount);
+    instance_->popups_.push_back(std::move(entry));
+
+    PreviewHost* host = instance_;
+    if (!c->attachPopup(instance_->ownerHwnd_, screenRect, [host, c]() {
+            if (instance_ == host) host->onPopupClosed(c);
+            else c->release();
+        }, /*passive=*/true, /*shadow=*/false)) {
+        if (instance_ == host) host->onPopupClosed(c);
+        else c->release();
+        return CU_POPUP_FAILED;
+    }
+    if ((!shown || instance_->virtualInput_) && c->hwnd()) ShowWindow(c->hwnd(), SW_HIDE);
+    *out = reinterpret_cast<CuCanvas>(c);
+    return CU_POPUP_OK;
+}
+
+int PreviewHost::apiPopupPlace(const CuHost* self, CuCanvas popup, CuView view, const CuRect* rect)
+{
+    if (!instance_ || !self || !rect) return CU_POPUP_BAD_ARG;
+    const auto* t = reinterpret_cast<const HostTable*>(self);
+    if (t->magic != 0x50524556 || !t->valid) return CU_POPUP_BAD_ARG;
+    auto it = std::find_if(instance_->popups_.begin(), instance_->popups_.end(),
+                           [&](const PopupEntry& p) { return reinterpret_cast<CuCanvas>(p.canvas) == popup; });
+    if (it == instance_->popups_.end() || it->modId != t->id) return CU_POPUP_BAD_ARG;
+
+    HWND h = it->canvas->hwnd();
+    if (!(rect->w > 0.f && rect->h > 0.f)) {
+        it->shown = false;
+        it->rect = {};
+        if (h) ShowWindow(h, SW_HIDE);
+        return CU_POPUP_OK;
+    }
+    if (view != instance_->mockView() || !instance_->ownerHwnd_ || !IsWindow(instance_->ownerHwnd_))
+        return CU_POPUP_NO_VIEW;
+
+    RECT screenRect{};
+    if (!instance_->computePopupScreenRect(*rect, screenRect)) return CU_POPUP_BAD_ARG;
+    bool samePx = it->shown &&
+                  it->screenRect.left == screenRect.left && it->screenRect.top == screenRect.top &&
+                  it->screenRect.right == screenRect.right && it->screenRect.bottom == screenRect.bottom;
+    it->rect = *rect;
+    if (samePx) return CU_POPUP_OK;
+    it->shown = true;
+    it->screenRect = screenRect;
+    if (h) {
+        UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | (instance_->virtualInput_ ? 0u : SWP_SHOWWINDOW);
+        SetWindowPos(h, nullptr, screenRect.left, screenRect.top,
+                     screenRect.right - screenRect.left, screenRect.bottom - screenRect.top, flags);
+    }
+    return CU_POPUP_OK;
+}
+
+int PreviewHost::apiPopupClose(const CuHost* self, CuCanvas popup)
+{
+    if (!instance_ || !self) return CU_POPUP_BAD_ARG;
+    const auto* t = reinterpret_cast<const HostTable*>(self);
+    if (t->magic != 0x50524556 || !t->valid) return CU_POPUP_BAD_ARG;
+    auto it = std::find_if(instance_->popups_.begin(), instance_->popups_.end(),
+                           [&](const PopupEntry& p) { return reinterpret_cast<CuCanvas>(p.canvas) == popup; });
+    if (it == instance_->popups_.end() || it->modId != t->id) return CU_POPUP_BAD_ARG;
+    it->canvas->closePopup();
+    return CU_POPUP_OK;
+}
+
+int PreviewHost::apiPopupSpace(CuView view, CuRect* shown, CuRect* window)
+{
+    if (shown) *shown = {};
+    if (window) *window = {};
+    if (!instance_ || view != instance_->mockView() || !instance_->ownerHwnd_ || !IsWindow(instance_->ownerHwnd_))
+        return CU_POPUP_NO_VIEW;
+    CuRect vp{ 0.f, 0.f, instance_->viewportW_, instance_->viewportH_ };
+    if (shown) *shown = vp;
+    if (window) *window = vp;
+    return CU_POPUP_OK;
 }
 
 } // namespace preview

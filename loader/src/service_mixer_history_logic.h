@@ -34,6 +34,45 @@ inline int carrierFinishDiag(bool hasChannel, int changeCount)
     return CU_CAR_OK;
 }
 
+// keepApart: Cubase notes the time of a row when it makes it, some 0.3 seconds after the last move, and joins the next move of
+// the same values to it for 10 seconds. So the time is taken away after that row was made. Armed until the values that were
+// waiting are in the history, or kIdles idles went by without any (the write changed nothing).
+class KeepApart {
+public:
+    void arm(uintptr_t project) { project_ = project; sawPending_ = false; idles_ = 0; }
+    bool armed() const { return project_ != 0; }
+    // Cubase's idle has run: was a value waiting before it, is one after it. True: take the time away now.
+    bool afterIdle(uintptr_t project, bool pendingBefore, bool pendingAfter)
+    {
+        if (!armed()) return false;
+        if (project != project_) { project_ = 0; return false; }
+        sawPending_ = sawPending_ || pendingBefore || pendingAfter;
+        if (pendingAfter) return false;
+        if (sawPending_ || ++idles_ >= kIdles) project_ = 0;
+        return true;
+    }
+private:
+    static constexpr int kIdles = 3;
+    uintptr_t project_ = 0;
+    bool      sawPending_ = false;
+    int       idles_ = 0;
+};
+
+// Cubase makes a row only when no value waits any more, and it never takes one off its list whose device is gone (written, and its
+// track removed within the 0.3 seconds): no row at all then until the project is closed. So these, as soon as another value is ready.
+template <class StatusOf> std::vector<CuMixerValueKey> keysInTheWay(const std::vector<CuMixerValueKey>& pending, StatusOf statusOf)
+{
+    std::vector<CuMixerValueKey> gone;
+    bool ready = false;
+    for (const CuMixerValueKey& k : pending) {
+        const CuMixerKeyStatus s = statusOf(k);
+        if (!s.alive) gone.push_back(k);
+        else if (!s.isEditing) ready = true;
+    }
+    if (!ready) gone.clear();
+    return gone;
+}
+
 // Gate decision precedence: CU_MH_DENY > CU_MH_ALLOW > CU_MH_PASS (falls back to origResult).
 inline uint8_t combineGateDecisions(uint8_t origResult, const std::vector<int>& decisions)
 {

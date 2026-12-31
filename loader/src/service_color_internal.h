@@ -261,6 +261,10 @@ struct CoreSyms {
 bool            ensureCoreSyms(bool needPopupAndDependents, std::string& whyOut);
 const CoreSyms& syms();
 
+// One History step (an open undo group takes it in) with this colour of the palette, -1: the default colour. The symbols
+// have to be there (ensureCoreSyms). False: it did not run.
+bool            setTrackColorSlot(void* root, void* trackEvent, int32_t slot, const char16_t* title);
+
 // --- Shared project / palette / Binding::Value / command helpers ---
 void*   activeProjectRoot();
 void*   activeProjectPalette(void* root);

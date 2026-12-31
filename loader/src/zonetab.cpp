@@ -148,6 +148,7 @@ struct Tab {
     std::shared_ptr<CanvasBinding> binding = std::make_shared<CanvasBinding>();
     CuControllerClass ctrl{};
     bool hasCanvas = false, hasCtrl = false, bound = false;
+    int32_t light = 0;
     bool detachedSinceLoad = false;         // reset supportedZones on first register after unload
     bool pendingLoadReconcile = false;      // deferred until endOwnerLoad() finishes CubaysModMain
     bool pendingNewTab = false;             // newly created during beginOwnerLoad(), not yet published
@@ -186,6 +187,7 @@ struct Tab {
     {
         if (!bound) return;
         bound = false;
+        light = 0;
         // Placeholder first, so anything the old class triggers (repaint, timers)
         // already lands on loader code; then let the old class clean up.
         CuCanvasClass old = binding->cls;
@@ -731,6 +733,7 @@ void endOwnerLoad(const std::string& owner, bool succeeded)
     if (!succeeded) {
         for (auto& t : pending) {
             t->pendingLoadReconcile = false;
+            t->light = 0;
             if (t->pendingNewTab) g_tabs.erase(t->id);
         }
         return;
@@ -917,13 +920,27 @@ void startZones()
     CU_LOGI("channel column available (CU_ZONE_CHANNEL)");
 }
 
+bool setLight(const std::string& owner, const std::string& id, int32_t light)
+{
+    const auto it = g_tabs.find(id);
+    if (it == g_tabs.end() || it->second->owner != owner) return false;
+    Tab& t = *it->second;
+    // Registration from CubaysModMain is published by endOwnerLoad. Keep the initial light with that tab.
+    if (!t.bound && !t.pendingLoadReconcile) return false;
+    if (t.light != light) {
+        t.light = light;
+        if (!t.pendingLoadReconcile && !t.native) tabhost::lightChanged(t.activeZone, id, light);
+    }
+    return true;
+}
+
 std::vector<TabInfo> tabs(uint32_t zone)
 {
     std::vector<TabInfo> v;
     for (auto& [id, t] : g_tabs) {
         if (t->forceNative || t->pendingNewTab || t->activeZone != zone) continue;
         v.push_back({ t->id, t->owner, utf8(t->title), t->priority, t->activeZone, t->supportedZones,
-                      t->embeddable(), t->native != nullptr, t->bound });
+                      t->embeddable(), t->native != nullptr, t->light, t->bound });
     }
     return v;
 }

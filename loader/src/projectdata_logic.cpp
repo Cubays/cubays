@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include "projectdata_logic.h"
+#include "replacefile.h"
 
 #pragma comment(lib, "bcrypt.lib")
 
@@ -529,6 +530,12 @@ bool isTemplatePath(std::wstring_view path)
     return false;
 }
 
+bool keepsActiveFile(std::wstring_view dst, std::wstring_view active, bool otherDocument)
+{
+    if (dst.size() > 4 && sameName(dst.substr(dst.size() - 4), L".bak")) return true;    // the active file never is one
+    return isProjectFile(dst) && !active.empty() && !samePath(dst, active) && (otherDocument || isTemplatePath(dst));
+}
+
 std::wstring idFilePath(std::wstring_view dir) { return join(join(dir, kFolder), kIdFile); }
 
 std::wstring sharedFilePath(std::wstring_view dir, std::string_view modId)
@@ -622,8 +629,12 @@ bool writeAtomic(const std::wstring& path, std::string_view bytes)
     bool ok = (bytes.empty() || (WriteFile(h, bytes.data(), (DWORD)bytes.size(), &put, nullptr) && put == bytes.size()))
               && FlushFileBuffers(h);
     CloseHandle(h);
-    if (ok) ok = MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-    if (!ok) DeleteFileW(tmp.c_str());
+    if (ok) ok = replaceFile(tmp, path);
+    if (!ok) {
+        const DWORD err = GetLastError();      // the callers log it
+        DeleteFileW(tmp.c_str());
+        SetLastError(err);
+    }
     return ok;
 }
 

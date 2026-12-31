@@ -6,31 +6,25 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 #include "json.h"
 #include "log.h"
 #include "mods.h"
 #include "product.h"
 #include "safestart.h"
+#include "sentinel_logic.h"
 
 namespace cucu::safestart {
 
 namespace {
 
-// session.dat: written in place through the mapping, read back with ReadFile at the next start.
-struct Sentinel {
-    char magic[8];                     // "CUBAYSS1"
-    DWORD pid;
-    DWORD uncleanBefore;               // unclean exits in a row without a mod frame, before this session
-    ULONGLONG started;                 // FILETIME (UTC)
-    char owner[64];                    // the mod id of the outermost mod frame on the UI thread now, "" none
-};
-constexpr char kMagic[8] = { 'C', 'U', 'B', 'A', 'Y', 'S', 'S', '1' };
+using sentinel::Sentinel;
 
 HANDLE g_file = INVALID_HANDLE_VALUE;
 HANDLE g_map = nullptr;
 Sentinel* g_view = nullptr;
-bool g_ownsSentinel = false;           // N3: only delete session.dat on stop() when this process created it
-std::wstring g_path;
+bool g_ownsSentinel = false;           // N3: only delete the record on stop() when this process created it
+std::wstring g_path;                   // this session's record (sentinel_logic.h)
 Safe g_safe = Safe::No;
 
 enum class Choice { WithoutMod, NoMods, Normal };
@@ -114,20 +108,6 @@ ULONGLONG now()
     FILETIME ft;
     GetSystemTimeAsFileTime(&ft);
     return ((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
-}
-
-// The last session's sentinel: false when there is none (a clean exit, or the first start).
-bool readLast(Sentinel& s, bool& valid)
-{
-    HANDLE f = CreateFileW(g_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                           OPEN_EXISTING, 0, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return false;
-    DWORD got = 0;
-    memset(&s, 0, sizeof s);
-    valid = ReadFile(f, &s, sizeof s, &got, nullptr) && got == sizeof s && !memcmp(s.magic, kMagic, sizeof kMagic);
-    CloseHandle(f);
-    s.owner[sizeof s.owner - 1] = 0;
-    return true;
 }
 
 // The id the sentinel holds, when it is an installed mod (a torn write or a removed mod counts as none).
@@ -279,8 +259,7 @@ Choice ask(Prompt& p)
     std::wstring body;
     if (!p.modName.empty()) {
         body = std::wstring(T(L"The mod “", L"Cubase 结束时，Mod “")) + p.modName +
-               T(L"” was running when Cubase ended. Cubays can keep it switched off; Settings > Mods switches it on again.",
-                 L"”正在运行。Cubays 可以让它保持关闭；在“设置 > Mods”里可以重新打开它。");
+               T(L"” was running when Cubase ended.", L"”正在运行。");
     } else {
         wchar_t n[96];
         swprintf_s(n, T(L"No mod was running at that moment (%d time(s) in a row).", L"当时没有 Mod 在运行（连续 %d 次）。"), p.unclean);
@@ -288,12 +267,11 @@ Choice ask(Prompt& p)
         if (p.def == Choice::NoMods) body += T(L" Cubays suggests starting without mods this time.", L"建议这次不带 Mod 启动。");
     }
     std::wstring without = std::wstring(T(L"Start without ", L"不带 ")) + p.modName + T(L"", L" 启动");
-    std::wstring withoutNote = T(L"\nIt stays off until you switch it on in Settings > Mods.", L"\n在“设置 > Mods”里打开之前，它保持关闭。");
+    std::wstring withoutNote = T(L"\nYou can switch it on again in Settings > Mods.", L"\n可在“设置 > Mods”中重新打开。");
     std::wstring w1 = without + withoutNote;
     std::wstring w2 = std::wstring(T(L"Start without mods", L"不带 Mod 启动")) +
-                      T(L"\nThis session only: no mod runs; Settings > Mods says why.", L"\n仅本次：不运行任何 Mod；“设置 > Mods”里会说明原因。");
-    std::wstring w3 = std::wstring(T(L"Start normally", L"正常启动")) +
-                      T(L"\nEvery switched-on mod starts.", L"\n所有已打开的 Mod 都会启动。");
+                      T(L"\nThis session only.", L"\n仅本次。");
+    std::wstring w3 = T(L"Start normally", L"正常启动");
     TASKDIALOG_BUTTON buttons[3];
     UINT nb = 0;
     if (!p.modName.empty()) buttons[nb++] = { kWithout, w1.c_str() };
@@ -339,17 +317,55 @@ const char* choiceName(Choice c)
     return c == Choice::WithoutMod ? "start without that mod" : c == Choice::NoMods ? "start without mods" : "start normally";
 }
 
+std::string recordName(const std::wstring& path) { return narrow(sentinel::fileName(path)); }
+
+// The record of the first session in the list whose Cubase is still running, nullptr when there is none.
+const sentinel::Record* firstRunning(const std::vector<sentinel::Record>& records)
+{
+    for (const sentinel::Record& r : records)
+        if (sentinel::running(r, &previousProcessAlive)) return &r;
+    return nullptr;
+}
+
+// Every record there is, once a Cubase that was about to exit has had its time to do so.
+std::vector<sentinel::Record> readRecords()
+{
+    std::vector<sentinel::Record> records = sentinel::readAll(dataDir());
+    const sentinel::Record* r = firstRunning(records);
+    if (!r) return records;
+    // Rework R11: if an overlapping previous Cubase process (e.g. Restart Application) is still shutting down, wait
+    // briefly for it to exit and delete its record before going on.
+    std::wstring path = r->path;
+    CU_LOGI("crash sentinel: previous session pid %lu is still exiting, waiting up to 3 s", r->s.pid);
+    ULONGLONG t0 = GetTickCount64();
+    while (GetTickCount64() - t0 < 3000) {
+        Sleep(100);
+        records = sentinel::readAll(dataDir());
+        if (!firstRunning(records)) break;
+    }
+    bool removed = true;
+    for (const sentinel::Record& left : records) {
+        if (left.path == path) removed = false;
+        if (sentinel::running(left, &previousProcessAlive))   // two Cubase at once, or one that hangs: not ours to judge
+            CU_LOGW("crash sentinel: previous session pid %lu is still running after 3 s - leaving its %s untouched",
+                    left.s.pid, recordName(left.path).c_str());
+    }
+    if (removed) CU_LOGI("crash sentinel: previous session exited cleanly and removed %s", recordName(path).c_str());
+    return records;
+}
+
 // This session's sentinel, mapped; `unclean` carried over.
 void open(DWORD unclean)
 {
-    // Rework R11: share read+delete so an overlapping cleanup or relaunch never hits a sharing violation.
-    g_file = CreateFileW(g_path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
-                         CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (g_file == INVALID_HANDLE_VALUE) { CU_LOGW("crash sentinel: cannot create session.dat (%lu)", GetLastError()); return; }
+    g_file = sentinel::create(dataDir(), GetCurrentProcessId(), g_path);
+    if (g_file == INVALID_HANDLE_VALUE) {
+        CU_LOGW("crash sentinel: cannot create %s (%lu)", recordName(g_path).c_str(), GetLastError());
+        return;
+    }
     g_map = CreateFileMappingW(g_file, nullptr, PAGE_READWRITE, 0, sizeof(Sentinel), nullptr);
     g_view = g_map ? static_cast<Sentinel*>(MapViewOfFile(g_map, FILE_MAP_WRITE, 0, 0, sizeof(Sentinel))) : nullptr;
     if (!g_view) {
-        CU_LOGW("crash sentinel: cannot map session.dat (%lu)", GetLastError());
+        CU_LOGW("crash sentinel: cannot map %s (%lu)", recordName(g_path).c_str(), GetLastError());
         if (g_map) CloseHandle(g_map);
         CloseHandle(g_file);
         g_map = nullptr;
@@ -358,7 +374,7 @@ void open(DWORD unclean)
         return;
     }
     memset(g_view, 0, sizeof *g_view);
-    memcpy(g_view->magic, kMagic, sizeof kMagic);
+    memcpy(g_view->magic, sentinel::kMagic, sizeof sentinel::kMagic);
     g_view->pid = GetCurrentProcessId();
     g_view->uncleanBefore = unclean;
     g_view->started = now();
@@ -369,35 +385,19 @@ void open(DWORD unclean)
 
 void start()
 {
-    g_path = dataDir() + L"\\session.dat";
     bool key = safeKeyHeld();
     bool env = envVar("CUBAYS_SAFE") == "1";
     Safe deliberate = key ? Safe::Key : env ? Safe::Env : Safe::No;
     if (key) CU_LOGI("safe mode: Shift+C held at start");
     else if (env) CU_LOGI("safe mode: CUBAYS_SAFE=1 (the safe-mode shortcut or the environment)");
 
-    Sentinel last;
-    bool valid = false;
     DWORD unclean = 0;
-    bool prevStillAlive = false;
-    bool haveLast = readLast(last, valid);
-    // Rework R11: if an overlapping previous Cubase process (e.g. Restart Application) is still shutting down, wait
-    // briefly for it to exit and delete session.dat before treating the file as a crash sentinel.
-    if (haveLast && valid && previousProcessAlive(last.pid, last.started)) {
-        CU_LOGI("crash sentinel: previous session pid %lu is still exiting, waiting up to 3 s", last.pid);
-        ULONGLONG t0 = GetTickCount64();
-        while (GetTickCount64() - t0 < 3000) {
-            Sleep(100);
-            haveLast = readLast(last, valid);
-            if (!haveLast || !valid || !previousProcessAlive(last.pid, last.started)) break;
-        }
-        prevStillAlive = haveLast && valid && previousProcessAlive(last.pid, last.started);
-        if (prevStillAlive)
-            CU_LOGW("crash sentinel: previous session pid %lu is still running after 3 s - leaving its session.dat untouched (this session has no crash sentinel)", last.pid);
-        else if (!haveLast)
-            CU_LOGI("crash sentinel: previous session exited cleanly and removed session.dat");
-    }
-    if (haveLast && !prevStillAlive) {
+    // Records left by sessions that are gone: none after a clean exit and at the first start.
+    std::vector<sentinel::Record> left = sentinel::gone(readRecords(), &previousProcessAlive);
+    if (!left.empty()) {
+        const Sentinel& last = left.front().s;
+        bool valid = left.front().valid;
+        std::string record = recordName(left.front().path);
         std::string name;
         std::string owner = valid ? ownerOf(last, name) : std::string();
         unclean = owner.empty() ? (valid ? last.uncleanBefore : 0) + 1 : 0;
@@ -406,8 +406,9 @@ void start()
                     "callback of mod %s ran", last.pid, timeText(last.started).c_str(), owner.c_str());
         else
             CU_LOGW("crash sentinel: the last session (pid %lu, started %s) ended without Cubays stopping, no mod callback "
-                    "running (%lu unclean exit(s) in a row%s)", valid ? last.pid : 0, valid ? timeText(last.started).c_str() : "?",
-                    unclean, valid ? "" : "; session.dat unreadable");
+                    "running (%lu unclean exit(s) in a row%s%s%s)", valid ? last.pid : 0,
+                    valid ? timeText(last.started).c_str() : "?", unclean, valid ? "" : "; ",
+                    valid ? "" : record.c_str(), valid ? "" : " unreadable");
         Prompt p;
         p.modName = widen(name);
         p.unclean = (int)unclean;
@@ -435,6 +436,8 @@ void start()
         }
         if (c == Choice::NoMods && deliberate == Safe::No) g_safe = p.defaulted ? Safe::Unclean : Safe::Prompt;
     }
+    // Judged, so removed: after the prompt, a Cubase ended while it is open is asked about again.
+    for (const sentinel::Record& r : left) sentinel::remove(r);
     if (deliberate != Safe::No) g_safe = deliberate;
     if (g_safe != Safe::No) CU_LOGW("safe mode: no mod runs this session");
     // Rework R3 / N11: clear one-shot launch variables so Cubase's Restart Application never inherits safe mode or
@@ -444,10 +447,9 @@ void start()
     SetEnvironmentVariableW(L"CUBAYS_GUARD_FALLBACK", nullptr);
     if (!testInstance() || envVar("CUBAYS_GUARD") != "normal")
         SetEnvironmentVariableW(L"CUBAYS_GUARD", nullptr);
-    if (!prevStillAlive) {
-        open(unclean);
-        if (g_view) CU_LOGI("crash sentinel: session.dat open (%lu unclean exit(s) before this session)", unclean);
-    }
+    open(unclean);
+    if (g_view)
+        CU_LOGI("crash sentinel: %s open (%lu unclean exit(s) before this session)", recordName(g_path).c_str(), unclean);
 }
 
 void stop()
@@ -461,7 +463,7 @@ void stop()
     g_map = nullptr;
     g_file = INVALID_HANDLE_VALUE;
     if (owned && !g_path.empty() && DeleteFileW(g_path.c_str()))
-        CU_LOGI("crash sentinel: session.dat deleted (clean exit)");
+        CU_LOGI("crash sentinel: %s deleted (clean exit)", recordName(g_path).c_str());
 }
 
 Safe safeMode() { return g_safe; }

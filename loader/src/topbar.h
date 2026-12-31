@@ -31,6 +31,9 @@ PollContext beginPoll();
 
 // Snapshot & readouts (valid for any live effect pointer)
 bool        readState(void* effect, CuInsertTopbarState* out, const PollContext* ctx = nullptr);
+// The automation switches alone, strictly: false when the plug-in has none or any of the three cannot be read
+// (readState reports those as off).
+bool        readAutomation(void* effect, bool& read, bool& write, bool& writeActive);
 std::string presetName(void* effect);
 std::string qcFocusLockedName(void* effect, const PollContext* ctx = nullptr);
 

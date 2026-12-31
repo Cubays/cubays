@@ -14,6 +14,7 @@
 #include "cubase.h"
 #include "hooks.h"
 #include "log.h"
+#include "modulated_setting.h"
 #include "qc.h"
 #include "runtime.h"
 #include "symbols.h"
@@ -95,15 +96,17 @@ bool sehParamExists(IEditController* c, uint32_t id)
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
-// The ParamIDs of an effect's controller, collected in one pass (fault: what was read so far).
-void sehParamIds(IEditController* c, std::vector<uint32_t>& ids)
+struct Param { uint32_t id; double value; };
+
+// The ParamIDs of an effect's controller and their values now, collected in one pass (fault: what was read so far).
+void sehParams(IEditController* c, std::vector<Param>& params)
 {
     __try {
         int32 n = c->getParameterCount();
-        ids.reserve((size_t)std::max<int32>(n, 0));
+        params.reserve((size_t)std::max<int32>(n, 0));
         for (int32 k = 0; k < n; ++k) {
             ParameterInfo pi{};
-            if (c->getParameterInfo(k, pi) == kResultOk) ids.push_back(pi.id);
+            if (c->getParameterInfo(k, pi) == kResultOk) params.push_back({ pi.id, c->getParamNormalized(pi.id) });
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
@@ -219,10 +222,11 @@ struct Session;
 // (same rules as the model's LifeDep).
 class LearnDep final : public IDependent {
 public:
-    void arm(void* object, uint32_t pid, Session* s)
+    void arm(void* object, const Param& p, Session* s)
     {
         session_.store(s, std::memory_order_release);
-        pid_ = pid;
+        pid_ = p.id;
+        before_ = p.value;
         gone_.store(false, std::memory_order_release);
         object_.store(object, std::memory_order_release);
     }
@@ -245,10 +249,12 @@ private:
     std::atomic<Session*> session_{ nullptr };
     std::atomic<bool> gone_{ false };       // the object reported kDestroyed: already detached by update()
     uint32_t pid_ = 0;
+    double before_ = 0;
 };
 
 struct Session {
     CuInsert handle = nullptr;
+    Named named = Named::Insert;
     void* effect = nullptr;
     std::string owner;
     bool active = false;                    // UI thread
@@ -261,7 +267,7 @@ struct Session {
     ULONGLONG gStart = 0;                   // when the open gesture was touched; 0: none
     ULONGLONG gOpenUntil = 0;               // other controls still count as part of it until then (kGestureMs / kGestureCapMs)
     ULONGLONG gRepeatUntil = 0;             // the touched control reporting again is the same gesture until then (kRepeatMs)
-    std::vector<uint32_t> hits;
+    std::vector<Param> hits;                // with the value there was when the session began
     std::map<uint32_t, ULONGLONG> own;
 };
 
@@ -303,7 +309,7 @@ void LearnDep::update(FUnknown* changed, int32 message)
             return;
         }
     }
-    if (s->hits.size() < 16) s->hits.push_back(pid_);
+    if (s->hits.size() < 16) s->hits.push_back({ pid_, before_ });
     s->gPid = pid_;
     s->gPidA.store(pid_, std::memory_order_release);
     s->gStart = now;
@@ -324,10 +330,10 @@ LearnDep* takeParked()
 }
 
 // Sessions belong to the mod that started them: another mod's learn on the same insert is its own session.
-Session* sessionOf(CuInsert h, const std::string& owner)
+Session* sessionOf(CuInsert h, const std::string& owner, Named named = Named::Insert)
 {
     for (Session* s : g_sessions)
-        if (s->active && s->handle == h && s->owner == owner) return s;
+        if (s->active && s->handle == h && s->named == named && s->owner == owner) return s;
     return nullptr;
 }
 
@@ -337,6 +343,23 @@ Session* freeSession()
         if (!s->active) return s;
     g_sessions.push_back(new Session());
     return g_sessions.back();
+}
+
+const char* noun(Named named) { return named == Named::Device ? "plug-in" : "insert"; }
+
+struct OwnEdit { void* effect; std::string owner; uint32_t paramId; ULONGLONG until; };
+std::vector<OwnEdit> g_ownEdits;            // UI thread; for a session that starts before their "editing started" arrives
+
+void noteOwnEdit(void* effect, const std::string& owner, uint32_t paramId)
+{
+    const ULONGLONG now = GetTickCount64();
+    std::erase_if(g_ownEdits, [&](const OwnEdit& e) { return e.until <= now; });
+    g_ownEdits.push_back({ effect, owner, paramId, now + kOwnEditMs });
+    for (Session* s : g_sessions) {
+        if (!s->active || s->effect != effect || s->owner != owner) continue;
+        std::lock_guard<std::mutex> lock(s->mx);
+        s->own[paramId] = now + kOwnEditMs;
+    }
 }
 
 // Detaches every listener of `s`. A listener whose object reported kDestroyed is already off. The others sit on
@@ -367,8 +390,8 @@ void finish(Session* s, const char* why)
     }
     s->active = false;
     s->dying.store(false, std::memory_order_release);
-    CU_LOGI("qc learn ended (%s): insert %llu, owner '%s', %zu listeners detached (%zu had already reported kDestroyed, %zu detach fallbacks), %u touches ignored as the same gesture",
-            why, (unsigned long long)(uintptr_t)s->handle, s->owner.c_str(), total, already, failed, s->ignored);
+    CU_LOGI("qc learn ended (%s): %s %llu, owner '%s', %zu listeners detached (%zu had already reported kDestroyed, %zu detach fallbacks), %u touches ignored as the same gesture",
+            why, noun(s->named), (unsigned long long)(uintptr_t)s->handle, s->owner.c_str(), total, already, failed, s->ignored);
     s->handle = nullptr;
     s->effect = nullptr;
 }
@@ -431,6 +454,15 @@ int read(void* effect, CuQcSlot* out, int cap, int* flags)
     return count;
 }
 
+void* destination(void* effect, int slot)
+{
+    Node n;
+    int count = 0;
+    void* dest = nullptr;
+    if (!resolve(effect, n) || slot < 0 || !sehCount(n.iq, O("IQuickControls.vslot.count"), count) || slot >= count) return nullptr;
+    return sehGetDest(n.iq, O("IQuickControls.vslot.getDestination"), slot, dest) ? dest : nullptr;
+}
+
 int assign(void* effect, int slot, uint32_t paramId)
 {
     Node n;
@@ -476,23 +508,38 @@ int removeAll(void* effect)
     return sehVoid(n.node, O("QcNode.vslot.removeAll")) ? 0 : -1;
 }
 
-int learnStart(void* effect, CuInsert handle, const std::string& owner)
+namespace {
+// What a modulator moves: the user's setting, not where it is this moment.
+void settingsOfModulated(void* effect, std::vector<Param>& params)
+{
+    uint64_t id = 0;
+    std::vector<cb::ModConnRec> moved;
+    if (!cb::modConnectionsAvailable() || !cb::deviceInstanceId(effect, &id) || !cb::modConnectionsOf(nullptr, (int64_t)id, moved)) return;
+    for (const auto& c : moved)
+        for (Param& p : params)
+            if ((int32_t)(p.id + (uint32_t)O("VstParam.tagBase")) == c.target.tag) modulated_setting::read(effect, c.target, &p.value);
+}
+} // namespace
+
+int learnStart(void* effect, CuInsert handle, const std::string& owner, Named named)
 {
     if (!onUiThread() || !handle || !effect) return -1;
     Node n;
     if (!resolve(effect, n)) return -1;
-    if (Session* old = sessionOf(handle, owner)) {
+    if (Session* old = sessionOf(handle, owner, named)) {
         if (old->effect == effect) return 0;
         finish(old, "insert changed");
     }
     auto* ec = static_cast<IEditController*>(cb::effectEditController(effect));
     if (!ec) return -1;
-    std::vector<uint32_t> ids;
-    sehParamIds(ec, ids);
-    if (ids.empty()) return -1;
+    std::vector<Param> params;
+    sehParams(ec, params);
+    if (params.empty()) return -1;
+    settingsOfModulated(effect, params);
 
     Session* s = freeSession();
     s->handle = handle;
+    s->named = named;
     s->effect = effect;
     s->owner = owner;
     s->dying.store(false, std::memory_order_release);
@@ -501,6 +548,8 @@ int learnStart(void* effect, CuInsert handle, const std::string& owner)
         std::lock_guard<std::mutex> lock(s->mx);
         s->hits.clear();
         s->own.clear();
+        for (const OwnEdit& e : g_ownEdits)
+            if (e.effect == effect && e.owner == owner) s->own[e.paramId] = e.until;
         s->gStart = s->gOpenUntil = s->gRepeatUntil = 0;
         s->gPid = 0xFFFFFFFFu;
         s->gPidA.store(0xFFFFFFFFu, std::memory_order_release);
@@ -509,12 +558,12 @@ int learnStart(void* effect, CuInsert handle, const std::string& owner)
 
     int tagBase = O("VstParam.tagBase"), slotVT = O("PDeviceNode.vslot.getValueByTag");
     std::set<void*> seen;
-    for (uint32_t id : ids) {
-        void* v = sehValueByTag(effect, slotVT, (int32_t)(id + (uint32_t)tagBase));
+    for (const Param& p : params) {
+        void* v = sehValueByTag(effect, slotVT, (int32_t)(p.id + (uint32_t)tagBase));
         if (!v || !seen.insert(v).second) continue;
         LearnDep* d = takeParked();
         if (!d) d = new LearnDep();
-        d->arm(v, id, s);
+        d->arm(v, p, s);
         if (cb::addDependent(v, d)) {
             s->deps.push_back(d);
         } else {
@@ -527,43 +576,42 @@ int learnStart(void* effect, CuInsert handle, const std::string& owner)
         s->active = false;
         s->handle = nullptr;
         s->effect = nullptr;
-        CU_LOGW("qc learn: no parameter value of insert %llu accepted a listener", (unsigned long long)(uintptr_t)handle);
+        CU_LOGW("qc learn: no parameter value of %s %llu accepted a listener", noun(named), (unsigned long long)(uintptr_t)handle);
         return -1;
     }
-    CU_LOGI("qc learn started: insert %llu, owner '%s', %zu of %zu parameter values listened to",
-            (unsigned long long)(uintptr_t)handle, s->owner.c_str(), s->deps.size(), ids.size());
+    CU_LOGI("qc learn started: %s %llu, owner '%s', %zu of %zu parameter values listened to",
+            noun(named), (unsigned long long)(uintptr_t)handle, s->owner.c_str(), s->deps.size(), params.size());
     return 0;
 }
 
-int learnPoll(CuInsert handle, const std::string& owner, uint32_t* paramId)
+int learnPoll(CuInsert handle, const std::string& owner, uint32_t* paramId, Named named, double* before)
 {
-    Session* s = sessionOf(handle, owner);
+    Session* s = sessionOf(handle, owner, named);
     if (!s) return -1;
     if (s->dying.load(std::memory_order_acquire)) { finish(s, "a watched parameter value is going away"); return -1; }
     std::lock_guard<std::mutex> lock(s->mx);
     if (s->hits.empty()) return 0;
-    if (paramId) *paramId = s->hits.front();
+    if (paramId) *paramId = s->hits.front().id;
+    if (before) *before = s->hits.front().value;
     s->hits.erase(s->hits.begin());
     return 1;
 }
 
-void learnStop(CuInsert handle, const std::string& owner, const char* why)
+void learnStop(CuInsert handle, const std::string& owner, const char* why, Named named)
 {
-    if (Session* s = sessionOf(handle, owner)) finish(s, why ? why : "stopped");
+    if (Session* s = sessionOf(handle, owner, named)) finish(s, why ? why : "stopped");
 }
 
 void learnStopAll(CuInsert handle, const char* why)
 {
     for (Session* s : g_sessions)
-        if (s->active && s->handle == handle) finish(s, why ? why : "stopped");
+        if (s->active && s->named == Named::Insert && s->handle == handle) finish(s, why ? why : "stopped");
 }
 
-void noteOwnEdit(CuInsert handle, const std::string& owner, uint32_t paramId)
+void beginOwnEdit(void* effect, const std::string& owner, uint32_t paramId)
 {
-    Session* s = sessionOf(handle, owner);
-    if (!s) return;
-    std::lock_guard<std::mutex> lock(s->mx);
-    s->own[paramId] = GetTickCount64() + kOwnEditMs;
+    noteOwnEdit(effect, owner, paramId);
+    cb::effectParamEdit(effect, paramId, true);
 }
 
 void cleanupOwner(const std::string& id)
@@ -590,14 +638,15 @@ void onTrackChanged()
 {
     if (!onUiThread()) return;
     g_trackCache = {};
-    for (Session* s : g_sessions) finish(s, "track changed");
+    for (Session* s : g_sessions)
+        if (s->named == Named::Insert) finish(s, "track changed");
 }
 
 void pruneLiveInserts(const std::vector<void*>& liveEffects)
 {
     if (!onUiThread()) return;
     for (Session* s : g_sessions) {
-        if (!s->active) continue;
+        if (!s->active || s->named != Named::Insert) continue;
         if (std::find(liveEffects.begin(), liveEffects.end(), s->effect) == liveEffects.end()) finish(s, "insert gone");
     }
 }
@@ -666,6 +715,16 @@ std::string ownerName(void* value, void* channel, const std::string& channelName
         return {};
     if (cb::isTypeOfCached(owner, "VstCtrlInternalEffect")) return cb::effectName(owner);
     return cb::nodeName(owner);
+}
+
+// The gesture that begins on a slot is one on the parameter it drives.
+void noteOwnDestination(void* dest, const std::string& owner)
+{
+    void* effect = nullptr;
+    int32_t tag = 0;
+    const char* value = (char*)dest - O("BindingValue.ivalue");
+    if (hooks::safeCopy(value + O("BindingValue.owner"), &effect, sizeof effect) && hooks::safeCopy(value + O("BindingValue.tag"), &tag, sizeof tag) && tag >= O("VstParam.tagBase"))
+        noteOwnEdit(effect, owner, (uint32_t)(tag - O("VstParam.tagBase")));
 }
 
 // The QuickControl<n> value: its proxy (the only class whose slots kTrackQcSlotUses verified), else nullptr.
@@ -750,17 +809,22 @@ bool trackState(void* channel, tracks::QcState& out)
     return true;
 }
 
-int trackAssign(void* channel, int slot, void* effect, uint32_t paramId)
+int trackPoint(void* channel, int slot, void* v)
 {
     Node n;
-    if (!resolveTrack(channel, n) || slot < 0 || slot >= trackCount(n) || !cb::guard(effect, "VstCtrlInternalEffect")) return -1;
-    auto* ec = static_cast<IEditController*>(cb::effectEditController(effect));
-    if (!ec || !sehParamExists(ec, paramId)) return -1;
-    void* v = sehValueByTag(effect, O("PDeviceNode.vslot.getValueByTag"), (int32_t)(paramId + (uint32_t)O("VstParam.tagBase")));
-    if (!v) return -1;
+    if (!v || !resolveTrack(channel, n) || slot < 0 || slot >= trackCount(n)) return -1;
     int32_t hr = -1;
     if (!sehSetDest(n.iq, O("IQuickControls.vslot.setDestination"), slot, (char*)v + 0x10, hr)) return -1;
     return hr == 0 ? 0 : -1;
+}
+
+int trackAssign(void* channel, int slot, void* effect, uint32_t paramId)
+{
+    if (!cb::guard(effect, "VstCtrlInternalEffect")) return -1;
+    auto* ec = static_cast<IEditController*>(cb::effectEditController(effect));
+    if (!ec || !sehParamExists(ec, paramId)) return -1;
+    void* v = sehValueByTag(effect, O("PDeviceNode.vslot.getValueByTag"), (int32_t)(paramId + (uint32_t)O("VstParam.tagBase")));
+    return trackPoint(channel, slot, v);
 }
 
 int trackClear(void* channel, int slot)
@@ -782,7 +846,7 @@ void* trackDestination(void* channel, int slot)
     return sehGetDest(n.iq, O("IQuickControls.vslot.getDestination"), slot, dest) ? dest : nullptr;
 }
 
-int trackEditBegin(void* channel, int slot, void** destOut)
+int trackEditBegin(void* channel, int slot, const std::string& owner, void** destOut)
 {
     Node n;
     void* dest = nullptr;
@@ -790,7 +854,9 @@ int trackEditBegin(void* channel, int slot, void** destOut)
         !sehGetDest(n.iq, O("IQuickControls.vslot.getDestination"), slot, dest) || !dest)
         return -1;
     void* qv = proxyValue(n, slot);
-    if (!qv || !sehEdit((char*)qv + 0x10, O("IValue.vslot.edit"), true)) return -1;
+    if (!qv) return -1;
+    noteOwnDestination(dest, owner);
+    if (!sehEdit((char*)qv + 0x10, O("IValue.vslot.edit"), true)) return -1;
     if (destOut) *destOut = dest;
     return 0;
 }

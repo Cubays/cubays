@@ -1,7 +1,10 @@
 #pragma once
 #include <string>
+#include <vector>
 #include <cubays/cubays.h>
 #include "tracks_logic.h"
+
+namespace cucu::cb { struct ListedTrack; }
 
 namespace cucu::model {
 
@@ -11,11 +14,12 @@ void stop();
 void notifyOwner(const std::string& owner, CuEvent ev);
 
 CuTrack  activeTrack();
+uint64_t projectActivation(void* root);  // UI thread. Goes up each time a project becomes active; 0 unless root is the committed project
 // Every track (UI thread; CuHost.trackList / trackInfo / trackWatch). trackList: the tracks the project window lists,
 // in project order; the total count (may exceed cap). trackInfo: 1 filled, 0 gone (deleted), not a track, or neither
 // listed nor watched. trackWatch: counted per mod; while watched, a track's snapshot reads and live operations work
-// like the active track's. Returns the mod's count after the call, -1 when refused (not a listed track, not watched by
-// it, no owner, listeners not detachable on this build). `owner`: the calling mod; CU_EVENT_TRACKS_CHANGED goes only
+// like the active track's. Returns the mod's count after the call, -1 when refused (no track of everyTrack, not listed and
+// without a live channel, not watched by it, no owner, listeners not detachable on this build). `owner`: the calling mod; CU_EVENT_TRACKS_CHANGED goes only
 // to mods that called one of the three.
 int      trackList(const std::string& owner, CuTrack* out, int cap);
 int      trackInfo(const std::string& owner, CuTrack t, CuTrackInfo* out);
@@ -121,7 +125,8 @@ void endEditsOf(const std::string& owner);   // mod unload: close that mod's ges
 
 // Shared VstCtrlInternalEffect::restartComponent detour (for cubays.exp.plugins):
 // restartHooked() is true iff model::start() installed the chained detour on this session;
-// setRestartPreListener installs/clears a pre-orig UI-thread callback (gated on g_running).
+// setRestartPreListener installs/clears a pre-orig callback (gated on g_running). It is called on whichever thread the
+// plug-in calls restartComponent on: off the UI thread it may only touch atomics.
 bool restartHooked();
 void setRestartPreListener(void (*fn)(void* effect, int32_t flags));
 void announceInsertsChanged();               // the next refresh announces CU_EVENT_INSERTS_CHANGED (a view of an insert the core held is gone: mods may embed it again)
@@ -130,7 +135,35 @@ void broadcast(CuEvent ev);
 
 // --- Step 2 colour service helper (custom-step2) ---
 // Resolves a CuTrack handle to its live MTrackEvent* in the active project via a live cb::listedTracks walk
-// (works for activeTrack() before trackList() is called, and returns nullptr for deleted/stale tracks). UI thread.
+// (works for activeTrack() before trackList() is called, and returns nullptr for deleted/stale tracks), else of everyTrack.
+// UI thread.
 void* resolveTrackEvent(CuTrack t);
+
+// Track <-> channel for cubays.exp.plugins (UI thread). channelOfTrack: the live VSTChannel of `t` (the active, a watched
+// or a listed track, or another one of everyTrack), nullptr for a track without one and for a stale handle. trackOfChannel:
+// the handle of the first listed track that holds `channel`, else of a watched one, else of any other one of everyTrack, an
+// input or output as well; nullptr when none does or it has no handle yet.
+void*   channelOfTrack(CuTrack t);
+CuTrack trackOfChannel(void* channel);
+
+// For cubays.exp.arrange (UI thread). trackListReady: the active project's track list has been read (call trackList first),
+// so handles resolve. trackOfEvent: the handle of a track event the caller just found in the active project itself, with
+// its MTrack; a new one for a track just created (the Track List shows it only after the edit). eventOfTrack: the address
+// a handle stands for, only to compare with: the event may be gone. projectSerial: another number for every change of the
+// active project; 0 when there is none, or the change was not announced yet.
+bool        trackListReady();
+CuTrack     trackOfEvent(void* trackEvent, void* track);
+const void* eventOfTrack(CuTrack t);
+uint64_t    projectSerial();
+// What trackInfo and trackName would say of such a track, read now, in sight or not. trackType: one CuTrackType.
+// trackFlags: CuTrackInfo.flags, all but CU_TRACK_LISTED.
+tracks::Info infoOfEvent(CuTrack t, void* trackEvent, void* track);
+int32_t      trackType(tracks::Kind kind);
+int32_t      trackFlags(const tracks::Info& info);
+// The tracks of the active project that are not in the Track List (hidden, in a closed folder) come from here, once a service
+// that walks the whole project has set it: every track of the project; false: not read. everyTrack: the listed ones, then those;
+// false, as cb::listedTracks, while the project opens or closes.
+void setProjectTracks(bool (*walk)(std::vector<cb::ListedTrack>& out));
+bool everyTrack(std::vector<cb::ListedTrack>& out);
 
 } // namespace cucu::model

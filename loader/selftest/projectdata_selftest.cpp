@@ -220,6 +220,16 @@ int main()
         }
     }
 
+    // Which project writes leave the active project's file as it is.
+    {
+        const std::wstring a = L"E:\\Songs\\Song\\a.cpr", b = L"E:\\Songs\\b.cpr", t = L"E:\\Project Templates\\t.cpr";
+        CHECK(keepsActiveFile(L"E:\\Songs\\Song\\a.bak", a, false) && keepsActiveFile(L"E:\\x\\A-01.BAK", {}, false));   // auto save
+        CHECK(keepsActiveFile(b, a, true) && keepsActiveFile(t, a, false));
+        CHECK(!keepsActiveFile(b, a, false) && !keepsActiveFile(a, a, false));               // Save As, Save
+        CHECK(!keepsActiveFile(L"e:/songs/song/A.CPR", a, true) && !keepsActiveFile(t, t, false));
+        CHECK(!keepsActiveFile(b, {}, true) && !keepsActiveFile({}, a, true) && !keepsActiveFile(L"E:\\Songs\\b", a, true));
+    }
+
     // Atomic write in a temp folder.
     {
         wchar_t tmp[MAX_PATH];

@@ -1,10 +1,12 @@
 #include <windows.h>
 #include <algorithm>
+#include <map>
 #include <vector>
 #include "cubase.h"
 #include "mods.h"
 #include "modsettings.h"
 #include "runtime.h"
+#include "settings.h"
 
 namespace cucu::modsettings {
 
@@ -20,6 +22,8 @@ struct Sub {
 
 std::vector<Sub> g_subs;
 int g_nextSubToken = 1;
+settinglist::Presses g_presses;
+std::map<std::string, std::map<std::string, std::vector<settinglist::Option>>> g_options;     // mod id -> key -> options
 
 bool subAlive(int token, HMODULE expectedMod)
 {
@@ -65,6 +69,36 @@ void notify(const std::string& modId, const std::string& key)
     }
 }
 
+bool press(const std::string& modId, const std::string& key)
+{
+    ModInfo* m = findMod(modId);
+    if (!m || !m->module) return false;
+    HMODULE ownerMod = m->module;
+    std::vector<Sub> targets;
+    for (const auto& s : g_subs)
+        if (s.owner == modId && s.module == ownerMod && s.fn) targets.push_back(s);
+    if (targets.empty()) return false;
+    return settinglist::pressOnce(g_presses, modId, ownerMod, [ownerMod](auto task) { postToUi(std::move(task), ownerMod); },
+                                  [targets, ownerMod, key, modId] {
+        for (const auto& s : targets)
+            if (subAlive(s.token, ownerMod)) callMod(modId, "settings button", [&] { s.fn(s.user, key.c_str()); });
+    });
+}
+
+void setOptions(const std::string& modId, const std::string& key, std::vector<settinglist::Option> list)
+{
+    for (auto& o : list) o.label = sanitizeText(o.label, 256);
+    auto& have = g_options[modId][key];
+    if (have == list) return;
+    have = std::move(list);
+    postToUi([] { settings::syncPage(); });
+}
+
+const std::vector<settinglist::Option>& options(const std::string& modId, const std::string& key)
+{
+    return g_options[modId][key];
+}
+
 int subscribe(const std::string& owner, void* module, CuSettingChangedFn fn, void* user)
 {
     if (owner.empty() || !module || !fn) return 0;
@@ -83,6 +117,7 @@ void unsubscribe(int token)
 
 void unsubscribeOwner(const std::string& owner)
 {
+    g_presses.forget(owner);
     g_subs.erase(std::remove_if(g_subs.begin(), g_subs.end(),
                                 [&](const Sub& s) { return s.owner == owner; }),
                  g_subs.end());

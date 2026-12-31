@@ -120,3 +120,4 @@ cubays-preview.exe <scene.json> [--out <dir>] [--window]
 - **DPI scaling (`canvas.scale`)**: Windows binds `GetDpiForWindow` to the monitor the window occupies and provides no API to force an arbitrary per-HWND DPI. The tool picks a monitor matching `round(scale * 96)` DPI if present; otherwise it renders at the monitor's actual DPI and records the actual scale in `manifest.json`.
 - **Fonts & language**: `style.cpp` evaluates `style::font()` once per process, so switching `language` on live reload updates `uiLanguage()` strings but keeps the initial skin font table.
 - **Cubase UI**: only the mod canvas is drawn (no Lower Zone frame or native plug-in selector popup).
+- **Popups (`cubays.exp.popup` v1)**: `PreviewHost` serves `cubays.exp.popup` v1 backed by `cucu::Canvas::attachPopup` over the preview window's mock `CuView`. Any shown popups during a `shot` are saved alongside it as `<shot>-popup-<i>.png` (existing 0-popup scenes are unchanged).

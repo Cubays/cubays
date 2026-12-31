@@ -69,16 +69,31 @@ int   dropLeftZoneItem(const char* focusId);
 void* activeRoot();                          // MRoot* or nullptr
 bool  activeProjectDir(std::string& out);    // active project's folder (UTF-8, no trailing slash unless root)
 // Per-project data (projectdata.cpp). activeProjectFile: the active project's saved file (.cpr / .npr, full path); false
-// with no project, an unsaved one, or project reads off on this build. activeProjectPathObject: the FNPath that names it
-// (identity only). fnpathFile: a Cubase FNPath's full path, checked to be one.
+// with no project, an unsaved one, or project reads off on this build. projectFile: the same for an open project (MRoot).
+// activeProjectPathObject: the FNPath that names it (identity only). fnpathFile: a Cubase FNPath's full path, checked to
+// be one.
 bool  projectFileAvailable();                // project reads verified on this build
 bool  activeProjectFile(std::wstring& path);
+bool  projectFile(void* root, std::wstring& path);
+// The same, saying why there is no path. None: Cubase names no project file (a new project without a folder or file name yet).
+// Unknown: it cannot be told (no project, a read failed, a project opened from an auto save).
+enum class ProjectPath { Unknown, None, File };
+ProjectPath activeProjectPath(std::wstring& path);
 void* activeProjectPathObject();
 bool  fnpathFile(void* fnpath, std::wstring& path);
-// Which document Cubase writes: the active project's, another open project's, or a copy that belongs to no open project
-// (Back up Project writes one). Unknown when the layout does not check out (log it, do nothing).
+// The name Cubase shows for an open project (MRoot) in its window title, also for one never saved. For display: names repeat.
+bool  projectName(void* root, std::wstring& name);
+// Which document Cubase writes: the active project's, another open project's, or a copy that belongs to no open project.
+// Unknown when the layout does not check out (log it, do nothing).
 enum class DocKind { Unknown, Active, OtherProject, Copy };
 DocKind documentKind(void* doc, void** rootOut = nullptr);
+// The HWND a UWindow of this thread draws in (a project window's is a child of its frame); nullptr while Cubase has not made
+// it yet.
+void* windowHandle(void* uwindow);
+// The project window (top-level HWND) of the active project, found the way Cubase finds it: by the document the window shows. False:
+// it cannot be asked (no active project, not mapped). True with nullptr: that project has no window yet.
+bool  activeProjectWindow(void*& hwnd);
+bool  projectOpen(void* root);               // `root` is in Cubase's list of open projects; false also when it cannot be asked
 // Cubase's own question box (the alert service behind Alert::ask, modal, UI thread): 1 = the first button, 2 = the
 // second, 3 = the third (only when `third` is given), 0 = closed without a button (Esc, the title bar's X), -1 =
 // unavailable on this build.
@@ -101,13 +116,16 @@ int uiLanguage();
 // ---- every track of the active project ----
 // The Track List walk of Tracks::collectSelected without its isSelected filter: the tracks the project window lists,
 // in project order (an expanded folder's children after it). Hidden tracks and children of a collapsed folder are
-// not in it, though they live on. Runs only while collectSelected's code is the verified one (the slots and offsets
-// used here are the ones it uses) and checks every object's class before a call on it. False = not available on this
-// build, or a step failed or faulted (`out` then holds what was read before it; trust none of it).
+// not in it, though they live on; nor are the rows of open lanes (tracks::isLane). Runs only while collectSelected's
+// code is the verified one (the slots and offsets used here are the ones it uses) and checks every object's class
+// before a call on it. False = not available on this build, or a step failed or faulted (`out` then holds what was read
+// before it; trust none of it).
 struct ListedTrack {
     void* trackEvent = nullptr;     // MTrackEvent* (the track's identity: kept across Disable Track and undo of a delete)
     void* track = nullptr;          // its MTrack*
     uintptr_t vtable = 0;           // the event's vtable when listed
+    bool laneSelected = false;      // one of its open lanes is selected; Cubase's Inspector then shows this track
+    bool upper = false;             // in the upper part of a divided Track List
 };
 bool trackWalkAvailable();
 bool listedTracks(std::vector<ListedTrack>& out);
@@ -130,6 +148,9 @@ void  slotSetBypassed(void* slot, bool on);
 void* effectEditController(void* effect);    // Vst::IEditController* (borrowed) or nullptr
 bool  isVst2Controller(void* ec);            // true when ec's vtable lives inside VSTPlugManager.dll
 void* effectComponentHandler(void* effect);  // Vst::IComponentHandler*
+// Opens (on) or closes an edit of the plug-in's parameter as Cubase's own controls do; false: no such parameter. Between
+// the two the value goes to the controller and to the handler's performEdit.
+bool  effectParamEdit(void* effect, uint32_t paramId, bool on);
 void  effectOpenEditor(void* effect);
 bool  effectEditorShown(void* effect);          // the slot's "edit" value (Cubase's e button) is on, or window exists
 bool  effectHasEditorWindow(void* effect);      // live UWindow on desktop (visible or hidden)
@@ -305,6 +326,7 @@ bool  modulatorsPanelBindWindow(void* ctrl, void* uwindow);
 
 // Modulation learn (Modulators::Service, one learn at a time for all of Cubase).
 struct ModParam { int64_t device; int32_t tag; int32_t pad; };   // Cubase's DeviceParamID: runtime device id + parameter tag
+inline bool same(const ModParam& x, const ModParam& y) { return x.device == y.device && x.tag == y.tag; }
 bool  modulationLearnAvailable();                     // the calls below can run (own layout rows)
 bool  modulatorDeviceId(void* device, int64_t* out);   // a VstCtrlInternalEffect's runtime id (IInstance vslot 3)
 bool  modulatorSources(void* device, std::vector<ModParam>& out);   // all its outputs (IService vslot 30)
@@ -322,7 +344,8 @@ int   modConnect(const ModParam& source, const ModParam& target, bool checkOnly)
 bool  modRemoveConnection(const ModParam& source, const ModParam& target);
 bool  modActivateConnection(const ModParam& source, const ModParam& target, bool on);
 bool  modUpdateConnection(const ModConnRec& c);                 // depth, polarity, on (one history entry)
-int   modRootValue(void* device, const ModParam& p, double* out);   // the target effect; 1 found, 0 not modulated, -1
+int   modRootValue(void* device, const ModParam& p, double* out);   // the target device, a plug-in or a channel; 1 found, 0 no modulator is on it, -1
+void  modSetRootValue(void* device, const ModParam& p, double v);   // of a modulated one, else nothing; see modulated_setting.h
 bool  modConnListen(void (*onChange)());                       // Cubase's change listener on; onChange: UI thread, under its lock
 void  modConnUnlisten();
 

@@ -66,5 +66,6 @@ int uiLanguage()
     return preview::g_uiLang;
 }
 
+bool activeProjectWindow(void*& hwnd) { hwnd = nullptr; return false; }
 } // namespace cb
 } // namespace cucu

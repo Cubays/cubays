@@ -16,6 +16,7 @@ class Canvas;
 
 namespace tabhost {
 
+void lightChanged(uint32_t zone, const std::string& id, int32_t light);
 void start();                                                  // load tabs.json, register Lower Zone host
 void shutdown();                                               // process exit: close popups, drop child canvases
 void changed(uint32_t zone = CU_ZONE_LOWER);                   // tab list or state in `zone` changed

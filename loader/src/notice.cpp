@@ -103,7 +103,7 @@ ULONGLONG g_inactiveAt = 0;                      // when to show it; 0 = not wai
 std::string g_inactiveRunning, g_inactiveSupported;
 
 // The attention popup (attention()): items that stay until the cross closes the popup; several in one popup.
-struct Attn { std::string key, title; std::vector<std::string> lines; std::string footer; };
+struct Attn { std::string key, title; std::vector<std::string> lines; };
 constexpr size_t kMaxAttn = 4;                   // items shown at once; the rest is "and N more"
 constexpr float kItemGap = 6;
 std::vector<Attn> g_attn;
@@ -334,14 +334,13 @@ Proceed askSaveCopy()
     }
     std::wstring text = widen(canProtect
         ? T("Cubays found an error. Save a copy of the project before restarting?\n\n"
-            "The copy is saved next to the project as a new version; the project file itself is not changed.",
+            "The project file is not changed.",
             "检测到错误。重启前要保存项目的副本吗？\n\n"
-            "副本会作为新版本保存在项目旁边；项目文件本身不会被改动。")
+            "项目文件不会改动。")
         : T("Cubays found an error. Save a copy of the project before restarting?\n\n"
-            "The copy is saved next to the project as a new version. If Cubase then asks to save the project itself, "
-            "choose Don't Save to keep the file as it is.",
+            "If Cubase then asks to save the project, choose Don't Save to keep the file as it is.",
             "检测到错误。重启前要保存项目的副本吗？\n\n"
-            "副本会作为新版本保存在项目旁边。此后若询问是否保存项目本身，请选择“不保存”以保持原文件不变。"));
+            "之后若询问是否保存项目，请选择“不保存”以保持原文件不变。"));
     int a = cb::alertChoose(text.c_str(), widen(T("Save a Copy", "保存副本")).c_str(), cubaseWord(L"Don't Save", "不保存").c_str(),
                             cubaseWord(L"Cancel", "取消").c_str());
     CU_LOGI("notice: copy question answered %d (1 save a copy, 2 don't save, 3 cancel, 0 closed, -1 not shown)", a);
@@ -680,7 +679,7 @@ void tickToast()
 }
 
 // ------------------------------------------------------------------ attention popup
-// Same frame again: header, warning icon, the items' lines (the first of an item in the text colour, the rest dim), a dim footer.
+// Same frame again: header, warning icon, the items' lines (the first of an item in the text colour, the rest dim).
 // No button: only the cross closes it, and then every item in it is done with. It sits in the corner, above the restart notice
 // when that is up; the flash popup goes above it.
 std::string attnTitle()
@@ -704,14 +703,9 @@ std::vector<Row> attnRows()
     return r;
 }
 
-std::string attnFooter()
-{
-    return g_attn.empty() ? std::string() : g_attn.front().footer;
-}
-
 std::string attnFingerprint()
 {
-    std::string s = attnTitle() + "\n" + attnFooter();
+    std::string s = attnTitle();
     for (auto& r : attnRows()) s += "\n" + r.text;
     return s;
 }
@@ -731,7 +725,6 @@ void paintAttn(void*, CuCanvas c)
         k->text({ x, y, b.w - x - kPadX, kRow }, r.text.c_str(), CU_FONT_LABEL, r.dim ? style::color(CU_COL_TEXT_DIM) : style::color(CU_COL_TEXT), CU_ALIGN_LEFT);
         y += kRow;
     }
-    k->text({ x, y + kFootGap, b.w - x - kPadX, kFootH }, attnFooter().c_str(), CU_FONT_SMALL, style::color(CU_COL_TEXT_DIM), CU_ALIGN_LEFT);
     k->strokeRect(b, style::color(CU_COL_POPUP_BORDER), tabhost::kPaletteRad, 1);
 }
 
@@ -772,7 +765,7 @@ void mouseAttn(void*, CuCanvas c, const CuMouseEvent* e)
 
 void sizeForAttn(Canvas* k, float& w, float& h)
 {
-    float tw = std::max(k->measure(attnTitle().c_str(), CU_FONT_LABEL) + 60, k->measure(attnFooter().c_str(), CU_FONT_SMALL));
+    float tw = k->measure(attnTitle().c_str(), CU_FONT_LABEL) + 60;
     auto rows = attnRows();
     float gaps = 0;
     for (auto& r : rows) {
@@ -780,7 +773,7 @@ void sizeForAttn(Canvas* k, float& w, float& h)
         gaps += r.gapBefore;
     }
     w = std::clamp(kPadX + kIconW + 8 + tw + kPadX + 4, kMinW, kMaxW);
-    h = tabhost::kPaletteHead + kPadY + std::max<size_t>(rows.size(), 1) * kRow + gaps + kFootGap + kFootH + kPadY;
+    h = tabhost::kPaletteHead + kPadY + std::max<size_t>(rows.size(), 1) * kRow + gaps + kPadY;
 }
 
 RECT placeAttn(HWND owner, float sc, float w, float h)
@@ -844,17 +837,6 @@ void tickAttn()
     }
     if (GetTickCount64() - g_attnLast < kSettleMs) return;      // more may come together
     if (HWND owner = pickOwner()) showAttn(owner);
-}
-
-// The one way in (attention() passes the UI language, the inactive notice the Windows one: Cubase's cannot be read there).
-void attentionIn(const std::string& key, const std::string& title, const std::vector<std::string>& lines, bool z)
-{
-    if (g_stopped) return;
-    for (auto& a : g_attn) if (a.key == key) return;               // already there, not yet closed
-    g_attn.push_back({ key, title, lines,
-                       z ? "需要你点右上角的叉关闭，不会自动消失。" : "Stays until you close it with the cross." });
-    g_attnLast = GetTickCount64();
-    CU_LOGI("notice: attention %s: %s", key.c_str(), lines.empty() ? title.c_str() : lines[0].c_str());
 }
 
 // ------------------------------------------------------------------ installed core
@@ -923,7 +905,7 @@ void tick()
         // Without a map the Cubase language cannot be read (i18n is not up): the Windows UI language decides, as style.cpp's fonts do.
         bool z = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
         inactive::Text t = inactive::text(z, g_inactiveRunning, g_inactiveSupported);
-        attentionIn("inactive", t.title, t.lines, z);
+        attention("inactive", t.title, t.lines);
     }
     tickAttn();
     tickToast();
@@ -1007,7 +989,11 @@ void report(const std::string& key, const std::string& name, Change how)
 
 void attention(const std::string& key, const std::string& title, const std::vector<std::string>& lines)
 {
-    attentionIn(key, title, lines, zh());
+    if (g_stopped) return;
+    for (auto& a : g_attn) if (a.key == key) return;               // already there, not yet closed
+    g_attn.push_back({ key, title, lines });
+    g_attnLast = GetTickCount64();
+    CU_LOGI("notice: attention %s: %s", key.c_str(), lines.empty() ? title.c_str() : lines[0].c_str());
 }
 
 void flash(const std::string& title, const std::vector<std::string>& lines, bool failure, unsigned ms)

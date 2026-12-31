@@ -8,7 +8,8 @@ Cubays コアで開発中・計画中の内容です。これらは計画であ�
 
 ## 次の予定
 
-- **1.3.0（進行中）：Cunductor**：AI アシスタントが MCP（Model Context Protocol）を通じて Cubase を操作できるようにする。
+- **1.3.0：プレリリース版を公開中**、[1.3.0-pre.11](https://github.com/Cubays/cubays/releases/tag/v1.3.0-pre.11)。[Cunductor 0.7.0](https://github.com/Cubays/cubays-cunductor) と一緒に、AI クライアントが MCP（Model Context Protocol）を通じて、開いているプロジェクトを読み取り、変更できます。安定版は引き続き 1.2.1 です。
+- **1.3.0 正式版**：プレリリース版への報告への対応と、Cunductor にまだ足りない部分。Cunductor も同時に 1.0.0 になります。
 - **1.4.0（検討中）：Cunity、または別の案**：Cunity：1 つの Cubase プロジェクトを複数人でライブに共同編集する。どちらになるかは、ユーザーの要望に応じて選びます。
 - プロジェクトの切り替えや読み込み時の UI の停止を調査して修正する。
 
@@ -19,7 +20,6 @@ Cubays コアで開発中・計画中の内容です。これらは計画であ�
 - **UI の仕上げ**：Cubays のポップアップメニューでのキーボード操作、ノブの円弧の端の形状、ライトモードでの色のフォールバック。
 - **中国語のインストーラー**：Windows のセットアップインストーラーのウィザードで、簡体字中国語をオプションとして使えるようにします。
 - **mod 作者向けのチェックスクリプト**：mod が Cubase の内部を `src/cubase/` の中でだけ呼び出していること、タッチポイント表のすべての項目にアンカーと検証済みのビルドがあることを確認します。
-- **名前による Cubase キーコマンドの実行**：mod が、Cubase の Key Commands ダイアログに載っているカテゴリーと名前を指定して、Cubase 自身のキーコマンドを実行できるようにします。キー入力の合成に代わる、サポートされた方法です。
 - **コアのフックを同じチェーンに**：コアが Cubase の関数に付けるすべてのフックを、mod のフックと同じチェーンに加え、2 つのフックが実際に競合したときは、ログに両方を記録します。
 - **共有タッチポイントリスト**：mod が触れる Cubase の関数の一覧を mod ガイドに載せます。公式 mod と、`cubase.json` を公開しているコミュニティ mod のタッチポイント表から作成し、コアがフックする関数と並べて表示します。ほかの mod がすでに同じ関数に触れているときは、2 つ目のコピーを書かずにコアサービスを提案してください。サービス提案フォームには、作者自身のコンピューターで作成したタッチポイントのレポートを任意で添付できます（自動送信されるものはありません）。
 
@@ -27,7 +27,7 @@ Cubays コアで開発中・計画中の内容です。これらは計画であ�
 
 mod 作者から提案され、採用が決まったコアサービスを 1 行ずつ載せます。内容、目標バージョン、issue へのリンクです。今のところありません。
 
-どのサービスにもない Cubase の機能が必要ですか？ [Service proposal フォーム](https://github.com/Cubays/cubays/issues/new?template=service-proposal.yml)で提案してください。進め方は [MODS.md](docs/MODS.md#proposing-a-core-service)（英語）にあります。すべての提案とそのステータスは、ラベル [`service-proposal`](https://github.com/Cubays/cubays/issues?q=label%3Aservice-proposal) が付いた issue です。
+どのサービスにもない Cubase の機能が必要ですか？ アイデアとして投稿する場合と [Service proposal フォーム](https://github.com/Cubays/cubays/issues/new?template=service-proposal.yml)を使う場合の区別は [CONTRIBUTING.ja.md](CONTRIBUTING.ja.md#mod-から-cubase-の内部にアクセスする必要がある場合) に、提案の進め方は [MODS.md](docs/MODS.md#proposing-a-core-service)（英語）にあります。すべての提案とそのステータスは、ラベル [`service-proposal`](https://github.com/Cubays/cubays/issues?q=label%3Aservice-proposal) が付いた issue です。
 
 ## 将来／アイデア
 
@@ -37,3 +37,5 @@ mod 作者から提案され、採用が決まったコアサービスを 1 行�
 - **mod の内部利用の宣言**：mod が使う Cubase の内部を `mod.json` の `"internals"` で宣言します。コアは mod のコードが動く前にそれらを解決し、見つからないときは、その mod を無効のままにして **Settings > Mods** に通知を 1 つ表示します。
 - **Settings > Mods でのタッチポイント表示**：mod の Cubase のタッチポイントと、そのうちこの Cubase ビルドで失敗したものを一覧表示します。
 - **mod の一覧**：公式とコミュニティの Cubays mod の一覧。将来的には **Settings > Mods** がこれを読み込めるようにします。
+- **似た音色**：インストゥルメントトラックに対して、似た響きのプリセットを一覧表示し、クリックするだけで曲の中で試せるようにします。
+- **サンプラートラックへのリサンプリング**：選択した小節を、1 回の操作で新しいサンプラートラックにします。

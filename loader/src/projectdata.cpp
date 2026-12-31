@@ -2,9 +2,11 @@
 // the project to another file. Formats and identity rules: projectdata_logic.h. docs/MODS.md "Per-project data".
 #include <windows.h>
 #include <algorithm>
+#include <atomic>
 #include <cwctype>
 #include <map>
 #include <set>
+#include <utility>
 #include <cubays/cubays.h>
 #include "cubase.h"
 #include "hooks.h"
@@ -21,36 +23,56 @@ using namespace pdata;
 
 namespace {
 
-// The active project as last resolved. `file` empty: no project, or one never saved. `id` empty: no data written for it.
-struct Current {
+// What is known of an open project. Cubase's own path for it is only a claim: Back up Project and the start of a Save As
+// change it before anything is written, and Back up Project may set it back. So `file` changes when Cubase is seen writing
+// the project there, not when Cubase names another path.
+struct Project {
+    std::wstring file;          // its own file: opened from it, or written to it last; empty: a new project, not written yet
+    std::string id;             // the id of `file`; empty: no data written for it
+    bool resolved = false;      // `id` has been looked up
+    bool doubt = false;         // `file` may be another project's by now, until this one is written again (activeFile())
+};
+std::map<void*, Project> g_projects;    // the open ones that have been active or were seen written, by MRoot
+void* g_active = nullptr;               // the active one at the last look
+// Where Cubase wrote a project besides its own file, until the next look: Back up Project with "Keep Current Project
+// Active" off leaves the project there.
+struct Copy {
     void* root = nullptr;
     std::wstring file;
-    std::string id;
-    bool valid = false;
-};
-Current g_cur;
-// What Cubase last said the active project is, before the disk was asked whether the file is there (refresh() asks the
-// disk only when this changes, or about once a second while the file is missing: a slow or offline drive must not stall
-// the UI thread on every tick).
-struct Seen {
-    void* root = nullptr;
-    std::wstring file;
-    bool missing = false;
-    ULONGLONG checkedAt = 0;
-    bool any = false;
-};
-Seen g_seen;
+} g_copy;
 std::set<std::string> g_users;  // mods that called projectDataGet / Set / Delete: they hear CU_EVENT_PROJECT_FILE_CHANGED
 bool g_filePending = false;     // CU_EVENT_PROJECT_FILE_CHANGED to send at the next tick (never from inside a mod's call)
 int  g_saving = 0;              // > 0 while Cubase writes a project file (saveArrangement on the stack, UI thread)
 int  g_ticker = 0;
 int  g_tick = 0;
 bool g_hooked = false;
+std::atomic<uint64_t> g_fileWrites{ 0 };   // fileWrites()
 
 using SaveFn = bool(__fastcall*)(void* app, void* doc, void* path);
 SaveFn g_origSave = nullptr;
 
 std::wstring dataRoot() { return dataDir(); }
+
+bool insideBackup();
+
+// The active project's path may not be its own now: Cubase writes a project file, or is inside Back up Project after that.
+bool inTransit() { return g_saving > 0 || (g_copy.root && insideBackup()); }
+
+// The core sees every write of a project and can tell a backup. Otherwise a file that is there has to do as a sign that
+// the project was written to it.
+bool seesWrites()
+{
+    const uintptr_t writer = sym::get("PCubaseApplication::saveArrangement");
+    return g_hooked && hooks::coreHookEnabled(writer) && sym::get("PCubaseApplication::backupProject");
+}
+
+// The active project's record; an empty one without a project or a path.
+Project& active()
+{
+    static Project none;
+    auto it = g_projects.find(g_active);
+    return it != g_projects.end() ? it->second : none;
+}
 
 // ------------------------------------------------------------------------------------------------------------ files
 bool loadIdFile(const std::wstring& dir, IdFile& out)
@@ -214,16 +236,20 @@ void copyLocal(const std::string& from, const std::string& to)
 }
 
 // ------------------------------------------------------------------------------------------------------- identity
-// Resolves `file` (the active project's) to its id and applies what decide() found: a moved or renamed project's record
+// Resolves `file` (an open project's) to its id and applies what decide() found: a moved or renamed project's record
 // and id file are brought up to date, a copied folder gets a new id with the data carried over.
-std::string resolve(const std::wstring& file)
+// `opened`: the project was just opened from it, so it can have been renamed before. Later its name in the id file decides.
+std::string resolve(const std::wstring& file, bool opened)
 {
     std::wstring dir = parentOf(file), name = leafOf(file);
     IdFile ids;
     loadIdFile(dir, ids);
-    if (ids.empty()) return {};
+    if (ids.empty() || (!opened && !findName(ids, name))) return {};
     Probe probe;
-    probe.fileExists = [](const std::wstring& p) { return fileExists(p); };
+    probe.fileExists = [](const std::wstring& p) {          // the file of an open project is not up for adoption
+        return fileExists(p) || std::any_of(g_projects.begin(), g_projects.end(),
+                                            [&](const auto& e) { return samePath(e.second.file, p); });
+    };
     probe.meta = [](const std::string& id, Meta& m) { return loadMeta(id, m); };
     probe.idFile = [](const std::wstring& d, IdFile& f) { return loadIdFile(d, f); };
     Decision d = decide(file, ids, probe);
@@ -269,54 +295,71 @@ std::string resolve(const std::wstring& file)
 
 // The active project's folder may hold shared data this computer has no marker for (the folder came from elsewhere, or
 // was written before markers): mark it. Each time a project becomes active - one folder, the one resolve() just read.
-void noteShared()
+void noteShared(const Project& p)
 {
-    if (g_cur.id.empty()) return;
-    for (const auto& f : sharedFiles(parentOf(g_cur.file))) {
+    if (p.id.empty()) return;
+    for (const auto& f : sharedFiles(parentOf(p.file))) {
         std::string text;
         SharedFile s;
         if (!readFile(f, text) || !parseSharedFile(text, s)) continue;
-        auto it = s.find(g_cur.id);
+        auto it = s.find(p.id);
         if (it == s.end() || it->second.empty()) continue;
         std::wstring stem = leafOf(f);
         stem.resize(stem.size() - 5);                    // <mod>.json -> <mod>
-        markShared(g_cur.id, utf8(stem), true);
+        markShared(p.id, utf8(stem), true);
     }
 }
 
-// Brings g_cur up to date with Cubase's active project. Never while Cubase writes a project file: Back up Project points
-// the document at the backup's path for that time.
+void lookUp(Project& p, bool opened = false)
+{
+    if (p.resolved || p.file.empty()) return;
+    p.id = resolve(p.file, opened);
+    p.resolved = true;
+    noteShared(p);
+}
+
+// Brings the active project's record up to date. Never while its path is in transit.
 void refresh()
 {
-    if (g_saving > 0) return;
+    if (inTransit()) return;
     void* root = cb::activeRoot();
-    std::wstring file;
-    if (root) cb::activeProjectFile(file);
-    ULONGLONG now = GetTickCount64();
-    bool sameAnswer = g_seen.any && root == g_seen.root && file == g_seen.file;
-    if (g_cur.valid && sameAnswer && !(g_seen.missing && now - g_seen.checkedAt >= 1000)) return;
-    g_seen.root = root;
-    g_seen.file = file;
-    g_seen.checkedAt = now;
-    g_seen.any = true;
-    g_seen.missing = !file.empty() && !fileExists(file);
-    if (g_seen.missing) file.clear();                        // a new project Cubase has not written yet: no project until saved
-    if (g_cur.valid && root == g_cur.root && file == g_cur.file) return;
-    // The same project, now in another file: its first save, Save As / Save New Version, or a save Cubase redirected.
-    if (root != g_cur.root) g_filePending = false;          // another project: CU_EVENT_PROJECT_CHANGED tells the mods
-    else if (root && !file.empty() && !samePath(file, g_cur.file)) g_filePending = true;
-    g_cur.root = root;
-    g_cur.file = file;
-    g_cur.id = file.empty() ? std::string() : resolve(file);
-    g_cur.valid = true;
-    noteShared();
+    const Copy copy = std::exchange(g_copy, {});
+    const bool switched = root != g_active;
+    if (switched) g_filePending = false;                     // CU_EVENT_PROJECT_CHANGED tells the mods
+    g_active = root;
+    // A closed one's address can be reused.
+    std::erase_if(g_projects, [&](const auto& e) { return e.first != root && !cb::projectOpen(e.first); });
+    std::wstring named;
+    if (auto it = g_projects.find(copy.root); copy.root != root && it != g_projects.end() &&
+                                              cb::projectFile(copy.root, named) && samePath(named, copy.file))
+        it->second = { named };
+    if (!root) return;
+    if (!cb::activeProjectFile(named)) { g_projects[root] = {}; return; }    // a new project has no path until its first save
+    auto [it, first] = g_projects.try_emplace(root);
+    Project& p = it->second;
+    if (first || (switched && !p.file.empty() && !samePath(named, p.file))) {
+        p = {};
+        if (fileExists(named)) p.file = named;               // opened from it
+        lookUp(p, true);
+    } else if (switched) {
+        p.resolved = false;
+        if (!p.file.empty() && !fileExists(p.file)) p.doubt = true;
+    } else if (!samePath(named, p.file) && (samePath(named, copy.file) || !seesWrites()) && fileExists(named)) {
+        // Not for any file that is there: a Save As over a file names it before it is written.
+        p.doubt = !samePath(named, copy.file) && (p.doubt || p.file.empty());
+        p.file = named;
+        p.resolved = false;
+        g_filePending = true;
+    }
+    lookUp(p);
 }
 
 // The active project's id, given one when it has none (its first write). false: it cannot be written.
 bool ensureId()
 {
-    if (!g_cur.id.empty()) return true;
-    std::wstring dir = parentOf(g_cur.file), name = leafOf(g_cur.file);
+    Project& p = active();
+    if (!p.id.empty()) return true;
+    std::wstring dir = parentOf(p.file), name = leafOf(p.file);
     IdFile ids;
     if (!loadIdFile(dir, ids) && fileExists(idFilePath(dir))) {
         // Rewriting it would drop the ids of the other projects in that folder.
@@ -325,22 +368,21 @@ bool ensureId()
     }
     if (findName(ids, name)) {
         // The file has an id after all (written since the last look): use it, never replace it.
-        g_cur.id = resolve(g_cur.file);
-        if (!g_cur.id.empty()) return true;
-        CU_LOGE("project data: %s has an id entry that cannot be used - no id given", narrow(g_cur.file).c_str());
+        p.id = resolve(p.file, false);
+        if (!p.id.empty()) return true;
+        CU_LOGE("project data: %s has an id entry that cannot be used - no id given", narrow(p.file).c_str());
         return false;
     }
     std::string id = newId();
     setName(ids, name, id);
-    if (!saveIdFile(dir, ids) || !saveMeta(id, g_cur.file)) return false;
-    CU_LOGI("project data: %s gets id %s", narrow(g_cur.file).c_str(), id.c_str());
-    g_cur.id = id;
+    if (!saveIdFile(dir, ids) || !saveMeta(id, p.file)) return false;
+    CU_LOGI("project data: %s gets id %s", narrow(p.file).c_str(), id.c_str());
+    p.id = id;
     return true;
 }
 
-// Cubase wrote the active project (id `src` at `srcFile`) to `dst`, another file: that file gets its own id and a copy of
-// the data, local and shared (shared data of every mod, installed or not). The open project keeps or takes the id that
-// belongs to its file when it is resolved next.
+// Cubase wrote a project (id `src` at `srcFile`) to `dst`, another file: that file gets its own id and a copy of the data,
+// local and shared (shared data of every mod, installed or not).
 // Returns the new id (empty: nothing carried).
 std::string carryOver(const std::string& src, const std::wstring& srcFile, const std::wstring& dst)
 {
@@ -382,9 +424,41 @@ std::string carryOver(const std::string& src, const std::wstring& srcFile, const
     return id;
 }
 
+// Cubase wrote the project `root` (nullptr: none, or not known which) to `file`. `own`: that is the project's file now;
+// otherwise a copy (Back up Project, Save as Template). The data goes along from the project's own file so far; not for an
+// inactive project in doubt, whose file can have the active one's.
+void noteWrite(void* root, const std::wstring& file, bool own)
+{
+    std::string id;
+    bool same = false;
+    if (auto it = g_projects.find(root); it != g_projects.end() && !it->second.file.empty()) {
+        Project& p = it->second;
+        same = samePath(p.file, file);
+        if (!same && isTemplatePath(file)) {
+            CU_LOGI("project data: %s is a project template - its data is not copied there", narrow(file).c_str());
+        } else if (!same && fileExists(file) && (!p.doubt || root == g_active)) {
+            lookUp(p);
+            if (!p.id.empty()) id = carryOver(p.id, p.file, file);
+        }
+    }
+    for (auto& [other, p] : g_projects)
+        if (other != root && samePath(p.file, file)) { p.doubt = true; p.resolved = false; }    // the data is the file's
+    if (!own) {
+        if (root) g_copy = { root, file };
+        return;
+    }
+    Project& p = g_projects[root];
+    p.doubt = false;
+    if (same) return;
+    p.file = file;
+    p.id = id;
+    p.resolved = !id.empty();
+    if (root == g_active) g_filePending = true;
+}
+
 // --------------------------------------------------------------------------------------------------------- save hook
-// true when Cubase's Back up Project worker is on this thread's stack. Its copy document has a temporary MRoot of its own,
-// so documentKind() cannot tell it from another open project.
+// true when Cubase's Back up Project worker is on this thread's stack. It writes the document of its window: the active
+// project's, or another open project's (seen live), so documentKind() takes it for a save of that project.
 bool insideBackup()
 {
     uintptr_t fn = sym::get("PCubaseApplication::backupProject");
@@ -405,84 +479,64 @@ bool insideBackup()
 }
 
 struct SaveScope {
-    SaveScope() { ++g_saving; }
+    explicit SaveScope(bool keepsFile) { ++g_saving; if (!keepsFile) ++g_fileWrites; }
     ~SaveScope() { --g_saving; }
 };
 
 bool __fastcall hkSave(void* app, void* doc, void* path)
 {
-    if (!onUiThread()) return g_origSave(app, doc, path);    // Cubase writes projects on its UI thread; anything else passes
-    // carry: the active project has data (id `src` in `srcFile`); where it goes is decided after the write, because in
-    // unstable mode Cubase writes <name>-01.cpr instead of `path` and moves the project there.
-    struct Plan {
-        bool carry = false, active = false, unknown = false;
-        std::string src;
-        std::wstring srcFile, dst;
-    } plan;
+    if (!onUiThread()) {                                     // Cubase writes projects on its UI thread; anything else passes
+        ++g_fileWrites;                                      // not looked at, so it counts, before and after
+        bool ok = g_origSave(app, doc, path);
+        ++g_fileWrites;
+        return ok;
+    }
+    struct Write {
+        void* root = nullptr;       // the open project whose document is written; nullptr: none, or not known which
+        bool backup = false;        // written inside Back up Project: a copy
+        bool keepsFile = false;     // certain: the active project's file is not touched (fileWrites())
+        std::wstring dst, named;    // the path Cubase was given; the project's before the write
+    } w;
     callCore("project data: save begins", [&] {
         std::wstring dst;
-        if (!cb::fnpathFile(path, dst) || !isProjectFile(dst)) return;     // auto save (.bak) and the like
-        // Save / Save As / Save New Version write the active project's document; Back up Project writes a copy of it
-        // that belongs to no open project. Another open project's document (saved when it is closed) is left alone.
-        void* docRoot = nullptr;
-        cb::DocKind kind = cb::documentKind(doc, &docRoot);
-        bool backup = kind != cb::DocKind::Active && insideBackup();       // Back up Project's copy of the active project
-        if (backup) kind = cb::DocKind::Copy;
-        if (kind == cb::DocKind::Active && (!g_cur.valid || g_cur.root != cb::activeRoot())) {
-            // Not resolved since the last change (a Save As right after a save, before the next tick): resolve now. Should
-            // Cubase already point the project at the file it is about to write, keep what was known of the old one.
-            Current before = g_cur;
-            refresh();
-            if (g_cur.file.empty() && !before.file.empty() && before.root == g_cur.root) g_cur = before;
-        }
+        if (!cb::fnpathFile(path, dst)) return;
+        w.keepsFile = keepsActiveFile(dst, {}, false);
+        if (!isProjectFile(dst)) return;                                   // auto save (.bak) and the like
+        const cb::DocKind kind = cb::documentKind(doc, &w.root);
+        if (kind == cb::DocKind::Active) w.root = cb::activeRoot();
+        else if (kind != cb::DocKind::OtherProject) w.root = nullptr;
+        w.backup = insideBackup();
+        if (!w.backup) refresh();                                          // a project not looked at yet
+        w.dst = dst;
+        cb::projectFile(w.root, w.named);
         std::wstring now;
         cb::activeProjectFile(now);
-        const char* kindName = backup ? "Back up Project's copy of it" : kind == cb::DocKind::Active ? "the active project"
-                             : kind == cb::DocKind::Copy ? "a copy of it"
-                             : kind == cb::DocKind::OtherProject ? "another open project" : "unknown (layout check failed)";
-        CU_LOGD("project data: Cubase writes %s (document: %s; doc %p, its root %p, active root %p; Cubase's active file %s; "
-                "ours %s, id %s)", narrow(dst).c_str(), kindName, doc, docRoot, cb::activeRoot(), narrow(now).c_str(),
-                narrow(g_cur.file).c_str(), g_cur.id.empty() ? "none" : g_cur.id.c_str());
-        plan.unknown = kind == cb::DocKind::Unknown;
-        if (kind != cb::DocKind::Active && kind != cb::DocKind::Copy) return;
-        plan.active = kind == cb::DocKind::Active;
-        plan.dst = dst;
-        if (!g_cur.valid || g_cur.root != cb::activeRoot() || g_cur.id.empty() || g_cur.file.empty()) return;
-        plan.carry = true;
-        plan.src = g_cur.id;
-        plan.srcFile = g_cur.file;
+        const Project& p = active();
+        w.keepsFile = keepsActiveFile(dst, p.file.empty() ? now : p.file,
+                                      w.backup || kind == cb::DocKind::Copy || kind == cb::DocKind::OtherProject);
+        CU_LOGD("project data: Cubase writes %s%s (document: %s; doc %p, its root %p, active root %p; Cubase's active file "
+                "%s; ours %s, id %s)", narrow(dst).c_str(), w.backup ? " in Back up Project" : "",
+                kind == cb::DocKind::Active ? "the active project" : kind == cb::DocKind::Copy ? "of no project"
+                         : kind == cb::DocKind::OtherProject ? "another open project" : "unknown (layout check failed)",
+                doc, w.root, cb::activeRoot(), narrow(now).c_str(), narrow(p.file).c_str(),
+                p.id.empty() ? "none" : p.id.c_str());
     });
     bool ok;
     {
-        SaveScope s;
+        SaveScope s(w.keepsFile);
         ok = g_origSave(app, doc, path);
     }
     callCore("project data: save ends", [&] {
-        if (!ok || plan.unknown) { g_cur.valid = false; return; }
-        if (!plan.active && !plan.carry) return;                           // another open project: the active one is as it was
-        std::wstring target = plan.dst, now;
-        if (plan.active && cb::activeProjectFile(now) && !now.empty() && !samePath(now, plan.srcFile) &&
-            !samePath(now, plan.dst) && fileExists(now)) {
-            target = now;
-            CU_LOGI("project data: Cubase wrote the project to %s, not %s (unstable mode)", narrow(target).c_str(),
-                    narrow(plan.dst).c_str());
-        }
-        if (!plan.carry) { g_cur.valid = false; return; }                  // no data yet (or never saved): resolve again
-        if (samePath(target, plan.srcFile)) return;                        // Save: same file, same id
-        if (isTemplatePath(target)) {
-            CU_LOGI("project data: %s is a project template - its data is not copied there", narrow(target).c_str());
-            if (plan.active) g_cur.valid = false;
-            return;
-        }
-        std::string id = carryOver(plan.src, plan.srcFile, target);
-        if (!plan.active) return;                                          // Back up Project: the open project stays
-        if (!id.empty() && samePath(now, target)) {                        // the open project is now the new file
-            g_cur.file = target;
-            g_cur.id = id;
-            g_filePending = true;
-        } else {
-            g_cur.valid = false;                                           // resolved (and announced) when Cubase moves it
-        }
+        if (!ok || w.dst.empty()) return;
+        // The project is where Cubase names it after the write: the path given, or in unstable mode (<name>-01.cpr) another
+        // one. Still at the old path: a template.
+        std::wstring now;
+        const bool there = cb::projectFile(w.root, now) &&
+                           (samePath(now, w.dst) || !samePath(now, w.named)) && fileExists(now);
+        if (there && !samePath(now, w.dst))
+            CU_LOGI("project data: Cubase wrote the project to %s, not %s (unstable mode)", narrow(now).c_str(),
+                    narrow(w.dst).c_str());
+        noteWrite(w.root, there ? now : w.dst, there && !w.backup);
     });
     return ok;
 }
@@ -496,13 +550,13 @@ int checkCall(const std::string& mod, int place, const char* key)
     if (!key || !validKey(key) || (place != CU_PROJECT_LOCAL && place != CU_PROJECT_SHARED)) return CU_PD_BAD_ARG;
     if (!cb::projectFileAvailable()) return CU_PD_UNAVAILABLE;
     refresh();
-    if (g_cur.file.empty()) return CU_PD_NO_PROJECT;
+    if (active().file.empty()) return CU_PD_NO_PROJECT;
     return CU_PD_OK;
 }
 
 std::wstring setPath(const std::string& mod, int place)
 {
-    return place == CU_PROJECT_LOCAL ? localFilePath(dataRoot(), g_cur.id, mod) : sharedFilePath(parentOf(g_cur.file), mod);
+    return place == CU_PROJECT_LOCAL ? localFilePath(dataRoot(), active().id, mod) : sharedFilePath(parentOf(active().file), mod);
 }
 
 // Reads the mod's keys of the active project in `place`. false: the file is there but cannot be read.
@@ -517,7 +571,7 @@ bool loadSet(const std::string& mod, int place, RawObject& out)
     } else {
         SharedFile f;
         if (readFile(path, text) && parseSharedFile(text, f)) {
-            if (auto it = f.find(g_cur.id); it != f.end()) out = it->second;
+            if (auto it = f.find(active().id); it != f.end()) out = it->second;
             return true;
         }
     }
@@ -529,8 +583,8 @@ bool storeSet(const std::string& mod, int place, const RawObject& keys)
 {
     std::wstring path = setPath(mod, place);
     if (place == CU_PROJECT_SHARED) {
-        bool ok = editShared(path, [&](SharedFile& f) { f[g_cur.id] = keys; return true; });
-        if (ok) markShared(g_cur.id, mod, !keys.empty());
+        bool ok = editShared(path, [&](SharedFile& f) { f[active().id] = keys; return true; });
+        if (ok) markShared(active().id, mod, !keys.empty());
         return ok;
     }
     g_indexDirty = true;
@@ -556,7 +610,7 @@ bool hasData(const std::string& id, const std::wstring& file, const std::string&
 // The active project's name as Cubase shows it: its file name without the extension (empty: none).
 std::string activeName()
 {
-    std::wstring n = leafOf(g_cur.file);
+    std::wstring n = leafOf(active().file);
     if (size_t dot = n.rfind(L'.'); dot != std::wstring::npos && dot > 0) n.resize(dot);
     return utf8(n);
 }
@@ -572,7 +626,7 @@ void start()
         if (!g_filePending) return;
         g_filePending = false;
         CU_LOGI("project data: the active project is now %s - CU_EVENT_PROJECT_FILE_CHANGED to %zu mod(s)",
-                narrow(g_cur.file).c_str(), g_users.size());
+                narrow(active().file).c_str(), g_users.size());
         for (const std::string& m : std::set<std::string>(g_users)) model::notifyOwner(m, CU_EVENT_PROJECT_FILE_CHANGED);
     }, "project data");
     uintptr_t a = sym::get("PCubaseApplication::saveArrangement");
@@ -583,6 +637,27 @@ void start()
     }
     if (hooks::install(a, (void*)&hkSave, (void**)&g_origSave, "PCubaseApplication::saveArrangement")) g_hooked = true;
     else CU_LOGW("project data: hook on the project writer failed - Save As / Back up Project do not carry data over");
+}
+
+bool saving() { return inTransit(); }
+
+FileState activeFile(std::wstring& path)
+{
+    const cb::ProjectPath named = cb::activeProjectPath(path);
+    if (named != cb::ProjectPath::File) return named == cb::ProjectPath::None ? FileState::Unsaved : FileState::Unknown;
+    // refresh() may ask the disk; a network drive could hold up the UI thread.
+    if (path[1] != L':' || GetDriveTypeW(path.substr(0, 3).c_str()) == DRIVE_REMOTE) return FileState::Unknown;
+    refresh();
+    const Project& p = active();
+    if (p.file.empty()) return fileExists(path) ? FileState::Unknown : FileState::Unsaved;     // there, but not written by it
+    if (!samePath(p.file, path)) return FileState::Unsaved;
+    return p.doubt ? FileState::Unknown : FileState::Saved;
+}
+
+bool fileWrites(uint64_t& count)
+{
+    count = g_fileWrites;
+    return g_hooked && hooks::coreHookEnabled(sym::get("PCubaseApplication::saveArrangement"));
 }
 
 void stop()
@@ -596,7 +671,7 @@ int get(const std::string& mod, int place, const char* key, char* buf, int cap)
     if (buf && cap > 0) buf[0] = 0;
     int rc = checkCall(mod, place, key);
     if (rc != CU_PD_OK) return rc;
-    if (g_cur.id.empty()) return CU_PD_NOT_FOUND;
+    if (active().id.empty()) return CU_PD_NOT_FOUND;
     RawObject keys;
     if (!loadSet(mod, place, keys)) return CU_PD_IO;
     auto it = keys.find(key);
@@ -614,7 +689,7 @@ int set(const std::string& mod, int place, const char* key, const char* json)
     std::string_view v = trimJson(json);
     if (v.size() > kValueMax) return CU_PD_TOO_LARGE;
     if (!validJson(v)) return CU_PD_BAD_ARG;
-    if (g_saving > 0) return CU_PD_BUSY;
+    if (inTransit()) return CU_PD_BUSY;
     if (!ensureId()) return CU_PD_IO;
     RawObject keys;
     if (!loadSet(mod, place, keys)) return CU_PD_IO;
@@ -627,8 +702,8 @@ int remove(const std::string& mod, int place, const char* key)
 {
     int rc = checkCall(mod, place, key);
     if (rc != CU_PD_OK) return rc;
-    if (g_cur.id.empty()) return CU_PD_NOT_FOUND;
-    if (g_saving > 0) return CU_PD_BUSY;
+    if (active().id.empty()) return CU_PD_NOT_FOUND;
+    if (inTransit()) return CU_PD_BUSY;
     RawObject keys;
     if (!loadSet(mod, place, keys)) return CU_PD_IO;
     if (!keys.erase(key)) return CU_PD_NOT_FOUND;
@@ -643,17 +718,17 @@ int stored(const std::string& mod, std::string* project)
     if (project) *project = activeName();
     ensureIndex();                                  // no file opened per mod: the record index answers
     int bits = 0;
-    if (!g_cur.id.empty() && holds(g_cur.id, mod)) bits |= 1 | 2;
+    if (!active().id.empty() && holds(active().id, mod)) bits |= 1 | 2;
     if (!(bits & 2))
         for (const auto& [id, mods] : g_index)
-            if (id != g_cur.id && mods.count(holdKey(mod))) { bits |= 2; break; }
+            if (id != active().id && mods.count(holdKey(mod))) { bits |= 2; break; }
     return bits;
 }
 
 int clear(const std::string& mod, bool allProjects, const std::string& expectProject)
 {
     if (!onUiThread() || !validModId(mod)) return kNothing;
-    if (g_saving > 0) return kBusy;
+    if (inTransit()) return kBusy;
     refresh();
     if (!allProjects && activeName() != expectProject) {
         CU_LOGW("project data: not cleared - the active project is \"%s\" now, the question was about \"%s\"",
@@ -676,13 +751,13 @@ int clear(const std::string& mod, bool allProjects, const std::string& expectPro
         if (sharedGone) markShared(id, mod, false);
         g_indexDirty = true;
     };
-    if (!g_cur.id.empty()) clearOne(g_cur.id, g_cur.file);
+    if (!active().id.empty()) clearOne(active().id, active().file);
     if (allProjects) {
         // Only the records the index says hold something for this mod: their project folders are opened, no others.
         ensureIndex();
         std::vector<std::string> ids;
         for (const auto& [id, mods] : g_index)
-            if (id != g_cur.id && mods.count(holdKey(mod))) ids.push_back(id);
+            if (id != active().id && mods.count(holdKey(mod))) ids.push_back(id);
         for (const auto& id : ids) {
             Meta m;
             clearOne(id, loadMeta(id, m) ? m.path : std::wstring());

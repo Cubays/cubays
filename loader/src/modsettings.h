@@ -1,7 +1,9 @@
 #pragma once
 #include <string>
+#include <vector>
 #include <cubays/cubays.h>
 #include "json.h"
+#include "settinglist.h"
 
 namespace cucu::modsettings {
 
@@ -23,5 +25,15 @@ int declaredCount(const std::string& modId);
 
 // Tells the mod's subscribers (on Cubase's UI thread, queued) that the user changed `key`.
 void notify(const std::string& modId, const std::string& key);
+
+// A button of the mod was clicked: its subscribers hear of `key` like of a changed setting. One at a time per mod: while such a
+// callback runs (it may hold a file dialog open) every further click is dropped. False: nothing was started. UI thread.
+bool press(const std::string& modId, const std::string& key);
+
+// The options of a live choice (mod.json "liveOptions", cubays.exp.settings). They outlive the load that supplied them, so the
+// page of a mod that is switched off or reloaded keeps its list. UI thread.
+bool takesOptions(const std::string& modId, const std::string& key);       // api.cpp: declared so in its mod.json
+void setOptions(const std::string& modId, const std::string& key, std::vector<settinglist::Option> list);
+const std::vector<settinglist::Option>& options(const std::string& modId, const std::string& key);
 
 } // namespace cucu::modsettings

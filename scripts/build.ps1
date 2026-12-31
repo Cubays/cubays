@@ -8,7 +8,7 @@ $root = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot "vsenv.ps1")
 
 $build = Join-Path $root "build"
-cmake -S $root -B $build -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=$Config
+cmake -S $root -B $build -G "NMake Makefiles" "-DCMAKE_BUILD_TYPE=$Config"
 if ($LASTEXITCODE) { throw "configure failed" }
 if ($Clean) {
     cmake --build $build --clean-first

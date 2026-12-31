@@ -26,6 +26,7 @@
 #include "modsettings.h"
 #include "notice.h"
 #include "product.h"
+#include "replacefile.h"
 #include "runtime.h"
 #include "safestart.h"
 #include "service.h"
@@ -212,7 +213,7 @@ void savePrefs(const ModsPrefs& p)
             return;
         }
     }
-    if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    if (!replaceFile(tmp, path)) {
         CU_LOGW("mods.json: could not be replaced (error %lu), the change is not saved", GetLastError());
         DeleteFileW(tmp.c_str());
     }
@@ -672,11 +673,16 @@ bool loadMod(ModInfo& m)
     zone::beginOwnerLoad(m.id);
     inspector::beginOwnerLoad(m.id);
     keycmd::ownerLoading(m.id);        // commandSetHandler accepted again
+    std::string hookError;
+    hooks::beginModStart(m.id);
     int rc = guardedMain(m, main, makeHostTable(m));
-    zone::endOwnerLoad(m.id, rc == 0);
-    inspector::endOwnerLoad(m.id, rc == 0);
-    if (rc != 0) {
-        std::string e = "entry returned " + std::to_string(rc);
+    bool hooked = hooks::endModStart(rc == 0, hookError);   // its hooks still waiting become active, or go when it failed
+    bool ok = rc == 0 && hooked;
+    zone::endOwnerLoad(m.id, ok);
+    inspector::endOwnerLoad(m.id, ok);
+    if (!ok) {
+        std::string e = rc != 0 ? "entry returned " + std::to_string(rc) : "start failed";
+        if (!hookError.empty()) e += ": " + hookError;
         CU_LOGE("[%s] %s", m.id.c_str(), e.c_str());
         if (m.usesPatches) {
             if (hooks::revertPatchesOf(m.id)) {

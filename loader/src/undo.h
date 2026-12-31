@@ -3,6 +3,7 @@
 // generation 4): each accepted push is a core-owned GActionTarget clone inside a Cubase GAction, reached hook-free
 // through Cubase's vtables. UI thread. See docs/MODS.md "Edit History". Pure parts: undo_logic.h.
 #include <string>
+#include <vector>
 #include <cubays/cubays.h>
 
 namespace cucu {
@@ -20,6 +21,11 @@ int push(const CuHost* self, const char* nameUtf8, const void* data, size_t size
 int groupBegin(const CuHost* self);
 int groupEnd(const CuHost* self, const char* nameUtf8);
 int groupAbort(const CuHost* self, int rollback);
+// Cubase lists the commands that replaced events (cuts, events added or taken away) until its next deferred update, and an edit of
+// crossfaded events or of lanes walks that list. The groups of events (Edit > Group) that such a command ended are listed too, and
+// only leave the project with that update: an Undo before it does not bring them back. This empties both lists as the update does;
+// due before one of the commands can be freed or undone.
+void forgetReplaced();
 int inProgress();
 
 // Boundaries where a group a mod left open is committed under the mod's name (logged as an error):
@@ -52,5 +58,28 @@ void afterStopMods();
 // --- Step 2 colour service helper (custom-step2) ---
 // True when any mod currently has an open Edit History group (used to refuse nested paletteDelete / deleteSlot).
 bool hasOpenGroup();
+
+// For cubays.exp.arrange, on the active project's Edit History (UI thread). A row is named by its GAction, which is only
+// compared, never read: it may be gone.
+bool        groupOpenNow();                           // a mod's or one of Cubase's own
+bool        groupOpenOf(const std::string& modId);    // that mod's, in whichever project it opened it
+const void* openGroupAction();                        // the row the open group becomes; nullptr: none open
+const void* nextRow(bool redo, std::string* titleUtf8 = nullptr);   // what Undo / Redo takes next; nullptr: nothing
+bool        undoNextRow(const void* row);             // Cubase's own undo of `row`, only while that is what Undo takes next. After mixer_jobs::runWaiting()
+// Cubase's own undo of these, the next one first, as a click in its Edit History window does it. goOn: asked between two of them. `busy`: it
+// has stopped because that said no or because a change of the mixer still waits (mixer_jobs.h). How many were done.
+int         undoRows(const std::vector<const void*>& rows, bool& busy, bool (*goOn)() = nullptr);
+struct HistoryRow {
+    const void* action = nullptr;
+    std::string title;
+    int         secondOfDay = 0;
+    bool        done = true;        // false: undone, Redo takes it
+    std::string pushedBy;           // the mod whose undoPush is in it, "": none
+};
+void*                   activeManager();              // the IUndoManager of the active project's Edit History; nullptr: none, or not recognised
+std::vector<HistoryRow> historyRows();                // the newest first
+HistoryRow              rowOf(const void* command);   // the one a command of Cubase's (MCommand*, only compared) is in, wherever it stands by now; no action: none
+std::vector<HistoryRow> historyRowsOf(void* iundoManager);   // of another GUndoManager, checked by the caller (the MixConsole History's)
+std::vector<HistoryRow> historyEndsOf(void* iundoManager);   // of these only the last one Redo could take, the one it takes next and the one Undo takes: no others are read
 
 } // namespace cucu::undo

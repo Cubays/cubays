@@ -18,6 +18,7 @@
 #include "log.h"
 #include "mods.h"
 #include "notice.h"
+#include "replacefile.h"
 #include "runtime.h"
 #include "symbols.h"
 #include "textinput.h"
@@ -255,7 +256,7 @@ bool saveShadow()
     std::wstring p = shadowPath(), tmp = p + L".tmp";
     if (!writeDurable(tmp, shadowToJson(g_shadow, &g_marks))) { DeleteFileW(tmp.c_str()); CU_LOGW("key commands: cannot write keycommands.json"); return false; }
     if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) CopyFileW(p.c_str(), (p + L".bak").c_str(), FALSE);   // the last good copy
-    if (!MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    if (!replaceFile(tmp, p)) {
         CU_LOGW("key commands: keycommands.json not replaced (%lu)", GetLastError());
         return false;
     }

@@ -10,9 +10,17 @@ body:
         [MODS.md](https://github.com/Cubays/cubays/blob/main/docs/MODS.md#proposing-a-core-service), and the open
         proposals ([label `service-proposal`](https://github.com/Cubays/cubays/issues?q=label%3Aservice-proposal)).
 
+        This form is for a category that another mod needs too, or that held across two Cubase builds. **If neither is true, do not write an interface draft:** open a post in [Discussions > Ideas](https://github.com/Cubays/cubays/discussions/categories/ideas). One topic per proposal.
+
+        You do not need a version for the core yet: a split, working implementation in your own mod is enough. If we accept the proposal, we agree the interface with you here; then you build it in your fork of Cubays and send a pull request.
+
         **Do not paste decompiled code, reverse-engineering notes or dumps of Cubase symbols.** List only what your code uses. Do not use leaked Steinberg source code or material under a confidentiality agreement, not even as a reference.
 
         提交前请先查看 MODS.md 里的服务列表和「核心已 hook 的 Cubase 函数」，以及已有提案。**不要贴反编译代码、逆向笔记或 Cubase 符号转储**，只列出你的代码实际用到的内容。不要使用泄露的 Steinberg 源码或保密协议下的资料，参考也不行。
+
+        此表单用于另一个 mod 也需要、或已在两个 Cubase 版本上成立的类别。**两条都不满足时，不要写接口草案**，请到 [Discussions > Ideas](https://github.com/Cubays/cubays/discussions/categories/ideas) 发帖。一个提案只谈一个主题。
+
+        现在还不用做核心版本：在你自己的 mod 里拆好并跑通就够了。提案被采纳时，我们会在这里和你谈好接口，之后由你在自己的 Cubays fork 里做出来，再提 PR。
   - type: textarea
     id: purpose
     attributes:
@@ -23,14 +31,28 @@ body:
         中文：一句话到几句话说明它的用途，涉及哪个 Cubase 功能，用户能看到什么。
     validations:
       required: true
+  - type: dropdown
+    id: bar
+    attributes:
+      label: Which bar is met
+      description: |
+        Tick every one that is true.
+
+        中文：符合哪一条就勾哪一条，可多选。
+      multiple: true
+      options:
+        - Another mod needs it too
+        - It held across two Cubase builds
+    validations:
+      required: true
   - type: textarea
     id: mods
     attributes:
       label: Which mods need it
       description: |
-        Links to the mods (yours and others) that need this. A category qualifies when another mod needs it too, or when it held across two Cubase builds.
+        Links to the mods (yours and others) that need this.
 
-        中文：需要它的 mod 的链接（你的和别人的）。当另一个 mod 也需要它，或它在两个 Cubase 版本上都成立时，该类别才符合条件。
+        中文：需要它的 mod 的链接（你的和别人的）。
     validations:
       required: true
   - type: dropdown
@@ -45,6 +67,7 @@ body:
         - internals
         - plugins
         - mixer_history
+        - project
         - color
         - color_popup
         - skin
@@ -90,15 +113,33 @@ body:
     validations:
       required: true
   - type: input
-    id: builds
+    id: implementation
     attributes:
-      label: Cubase build(s) verified
+      label: Implementation in your own mod
       description: |
-        The exact builds you checked it on, for example `16.0.10.208`.
+        A link to the code in your mod that does this today.
 
-        中文：你验证过的 Cubase 版本，写完整版本号，例如 `16.0.10.208`。
+        中文：你自己的 mod 中目前实现此功能的代码链接。
     validations:
       required: true
+  - type: input
+    id: builds
+    attributes:
+      label: Cubase build(s) your implementation ran on
+      description: |
+        The exact builds, for example `16.0.10.208`; list both if you ticked two builds above. This is about your mod's own implementation, not about calling the proposed service, which does not exist yet.
+
+        中文：完整版本号，例如 `16.0.10.208`；上面勾了两个版本的，两个都写。这里问的是你自己 mod 里的实现，不是调用所提议的服务（它还不存在）。
+    validations:
+      required: true
+  - type: textarea
+    id: demo
+    attributes:
+      label: Something to look at (recommended)
+      description: |
+        Screenshots, a recording, or a link to an HTML page. Say which parts of it show the real Cubase.
+
+        中文：（建议）截图、录屏或 HTML 页面链接，并说明其中哪些部分是真实的 Cubase。
   - type: checkboxes
     id: licence
     attributes:

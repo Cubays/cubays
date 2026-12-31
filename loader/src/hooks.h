@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "symbols_scan.h"
 
 struct CuRepatchItem;
 
@@ -22,8 +23,8 @@ bool init();
 void shutdown();
 
 // "48 8B ?? ?? E8" style signature, '?' or '??' = wildcard.
-// Returns all matches inside .text (or the whole image if wholeImage).
-std::vector<uintptr_t> scan(const char* sig, bool wholeImage = false);
+// Counts the matches inside .text (or the whole image if wholeImage).
+sym::logic::Found scan(const char* sig, bool wholeImage = false);
 uintptr_t scanUnique(const char* sig, const char* what);
 
 // Resolve a rel32 operand found at insn+opOffset (insn length insnLen).
@@ -31,11 +32,10 @@ uintptr_t rel32(uintptr_t insn, int opOffset, int insnLen);
 
 // Find vtable of an MSVC RTTI class by its decorated TypeDescriptor name,
 // e.g. ".?AVModulatorsZoneTabComponent@GUI@Modulators@Automation@Steinberg@@".
-// colOffset selects the sub-object vtable (0 = primary).
+// colOffset selects the sub-object vtable (0 = primary). 0: no such class or sub-object. Any thread, a lookup (rtti_index.h).
 uintptr_t vtableOf(const char* rttiName, uint32_t colOffset = 0);
 
-// Primary or secondary vtables of several RTTI classes in one pass over the image (vtableOf walks the
-// whole image per call). Result[i] is 0 when specs[i] has no matching vtable.
+// The same for several: result[i] is 0 when specs[i] has no matching vtable.
 std::vector<uintptr_t> vtablesOf(const std::vector<std::string>& rttiNames);
 std::vector<uintptr_t> vtablesOf(const std::vector<std::pair<std::string, uint32_t>>& specs);
 
@@ -61,12 +61,24 @@ void holdCoreHooksFrom(size_t mark);
 // Enables one core hook (install) now instead of at enableAll: for a hook that must be live while lateStart still
 // runs (zonetab.cpp's channel column path check, used while the mods start). Already enabled counts as done.
 bool enableNow(uintptr_t target);
+// Whether a core hook (install) is in force: enabled, not held and not taken down at exit. enableAll's answer does not say so.
+bool coreHookEnabled(uintptr_t target);
 
 // Chained hook for mods: several detours may target the same function. A second
 // detour on the same target is installed on the previous detour, so every mod's
-// `original` still reaches the next one in line. Enabled immediately.
+// `original` still reaches the next one in line. Enabled at once, except in the owner's start (beginModStart).
 bool hookChained(uintptr_t target, void* detour, void** orig,
                  const char* what, const char* owner = nullptr, bool keepOnExit = false);
+// The hooks a mod installs during its start (CubaysModMain) are enabled together, in one MinHook freeze: between these
+// two calls a hookChained of `owner` on the same thread creates the hook (*orig works) and leaves it disabled. The waiting
+// ones are enabled by enableStartHooks, by any hook created or enabled that does not wait itself (its chain may run
+// through them), by a code patch about to be written, by a start inside this one, or by endModStart(true). When that
+// fails, none of them is enabled, the start has failed and creates no more hooks. endModStart removes the ones not
+// enabled by then (*orig = null) and answers false, with the reason, only when enabling failed; ok = the start returned 0.
+// Calls nest, last begun ends first.
+void beginModStart(const std::string& owner);
+bool enableStartHooks(const std::string& owner);   // any thread; true = none of the owner's hooks is waiting
+bool endModStart(bool ok, std::string& why);
 void clearKeepOnExit(const std::string& owner);
 
 // Several chained hooks created and enabled together (one MinHook freeze for all, under the lock hookChained takes), all or nothing: when
@@ -84,8 +96,8 @@ bool hookChainedBatch(const HookSpec* specs, size_t count, const char* owner, bo
 //   copy taken earlier): at exit the relink rewrites that variable to skip the non-kept hooks below it, and a copy
 //   would jump into a detour that is gone.
 // - A target must not be a function the core hooks with install() (not chained: MH_CreateHook answers "already
-//   created" and the whole batch is rolled back). Those are the `hooks::install(` calls: grep loader/src (today 15,
-//   in embed, i18n, projectdata, runtime, settings, skinext, topbar, zonetab). Move such a function's core hook to a
+//   created" and the whole batch is rolled back). Those are the `hooks::install(` calls: grep loader/src (today 17,
+//   in embed, i18n, modulated_setting, projectdata, runtime, settings, skinext, topbar, zonetab). Move such a function's core hook to a
 //   chain (hookChained) before hooking it here.
 bool installCoreBatch(const HookSpec* specs, size_t count, const char* serviceName, bool keepOnExit);
 

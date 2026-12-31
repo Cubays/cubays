@@ -1826,6 +1826,21 @@ bool readState(void* effect, CuInsertTopbarState* out, const PollContext* ctx)
     return true;
 }
 
+bool readAutomation(void* effect, bool& read, bool& write, bool& writeActive)
+{
+    if (!onUiThread() || !available() || !effect) return false;
+    void* ic = effectICtrl(effect);
+    if (!ic || !icCheckCond(ic, "automation")) return false;
+    void* r = icLookupVal(ic, "readEnable");
+    void* w = icLookupVal(ic, "writeEnable");
+    void* a = icLookupVal(ic, "automationWriteActive");
+    if (!r || !w || !a) return false;
+    read = cb::valueGetInt(r) != 0;
+    write = cb::valueGetInt(w) != 0;
+    writeActive = cb::valueGetInt(a) != 0;
+    return true;
+}
+
 std::string presetName(void* effect)
 {
     if (!onUiThread() || !available() || !effect || !cb::isTypeOfCached(effect, "VstCtrlInternalEffect")) return {};

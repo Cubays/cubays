@@ -15,6 +15,7 @@
 #include "hooks.h"
 #include "log.h"
 #include "runtime.h"
+#include "service_checks.h"
 #include "service_logic.h"
 #include "service_mixer_history_logic.h"
 #include "service_plugins_internal.h"
@@ -180,27 +181,8 @@ ChangeIdTable&    g_ids  = *new ChangeIdTable;          // heap-allocated: lives
 SubTable&         g_subs = *new SubTable;               // UI thread only, heap-allocated
 std::atomic<bool> g_shuttingDown{ false };              // checked at top of hkChangeDtor (R2-L2)
 void*             g_lastTracker = nullptr;              // UI thread: last TrackedCallListener* seen in commitIdle
+KeepApart         g_keepApart;                          // UI thread
 bool              g_inCommit = false;                   // UI thread: 1 during hkCommitIdle pre + orig, 0 in post
-
-bool checkVtable(uintptr_t vt, int32_t slot, const char* cls, std::string& why)
-{
-    if (!vt || slot < 0 || hooks::vtableSlots(vt) <= static_cast<size_t>(slot)) {
-        why = std::string("vtable check failed for ") + cls + " slot " + std::to_string(slot);
-        return false;
-    }
-    return true;
-}
-
-bool requireOff(const char* name, int32_t& dst, std::string& why, bool allowZero = false)
-{
-    int32_t v = sym::off(name, -1);
-    if (v < 0 || (!allowZero && v == 0)) {
-        why = std::string("missing offset ") + name;
-        return false;
-    }
-    dst = v;
-    return true;
-}
 
 std::wstring utf8ToUtf16(const char* s)
 {
@@ -626,6 +608,34 @@ __declspec(noinline) void __fastcall hkInitFromInstanceId(void* change, uint64_t
     }
 }
 
+CuMixerKeyStatus statusOf(const CuMixerValueKey& key)
+{
+    CuMixerKeyStatus status{};
+    if (void* val = g_mh.resolveValueKey(&key)) {
+        status.alive = 1;
+        status.isEditing = cb::vcall<uint8_t>(val, g_mh.vslotIsEditing) != 0 ? 1 : 0;
+    }
+    return status;
+}
+
+// Just before Cubase looks at its list: nothing to do while it still waits for quiet.
+void dropKeysInTheWay(void* tracker)
+{
+    CuMixerTrackerState st{};
+    char* pd = nullptr;
+    if (!readTrackerStateFrom(tracker, st, &pd) || st.pendingCount < 2) return;
+    if (!st.hasHostClock || st.hostClockSec - st.lastChangeSec <= st.quietPeriodSec) return;
+    std::vector<CuMixerValueKey> pending;
+    collectTreeKeys(*reinterpret_cast<void**>(pd + g_mh.offProjPendingHead), st.pendingCount, pending);
+    for (const CuMixerValueKey& k : keysInTheWay(pending, statusOf)) {
+        g_mh.erasePendingKey(pd + g_mh.offProjPendingHead, &k);
+        CU_LOGI("mixer_history: value %x of device %llx was waiting for its row, but the device is gone: dropped", k.tag, static_cast<unsigned long long>(k.deviceId));
+    }
+}
+
+// Ends the 10 seconds in which Cubase joins the next move of the same values to the newest row.
+void forgetLastCommit(char* pd) { *reinterpret_cast<double*>(pd + g_mh.offProjLastCommitSec) = -1.0e12; }
+
 __declspec(noinline) void __fastcall hkCommitIdle(void* tracker)
 {
     bool ui = onUiThread();
@@ -649,8 +659,22 @@ __declspec(noinline) void __fastcall hkCommitIdle(void* tracker)
         ctx.pd = nullptr;
     }
 
+    if (ui && tracker) dropKeysInTheWay(tracker);
+
+    CuMixerTrackerState before{};
+    const bool keepApart = ui && g_keepApart.armed();
+    if (keepApart) readTrackerStateFrom(tracker, before);
+
     g_mh.origCommitIdle(tracker);
     g_inCommit = false;
+
+    if (keepApart) {
+        CuMixerTrackerState after{};
+        char* pd = nullptr;
+        if (readTrackerStateFrom(tracker, after, &pd) &&
+            g_keepApart.afterIdle(after.projectToken, before.pendingCount || before.stagedCount, after.pendingCount || after.stagedCount))
+            forgetLastCommit(pd);
+    }
 
     if (ui && tracker && !g_shuttingDown.load(std::memory_order_acquire) && !g_subs.empty()) {
         CuMixerTrackerState st{};
@@ -800,7 +824,18 @@ int svcResetMergeWindow()
     if (!onUiThread() || !g_lastTracker || !g_mh.getProjectData) return 0;
     auto* pd = static_cast<char*>(g_mh.getProjectData(g_lastTracker));
     if (!pd) return 0;
-    *reinterpret_cast<double*>(pd + g_mh.offProjLastCommitSec) = -1.0e12;
+    forgetLastCommit(pd);
+    return 1;
+}
+
+int svcKeepApart()
+{
+    if (!onUiThread() || !g_lastTracker) return 0;
+    CuMixerTrackerState st{};
+    char* pd = nullptr;
+    if (!readTrackerStateFrom(g_lastTracker, st, &pd)) return 0;
+    if (!st.pendingCount && !st.stagedCount) forgetLastCommit(pd);
+    g_keepApart.arm(st.projectToken);
     return 1;
 }
 
@@ -836,13 +871,7 @@ int svcProbeKey(const CuMixerValueKey* key, CuMixerKeyStatus* out)
 {
     if (!onUiThread() || !key || !abi::sizeOk(out, kKeyStatusV1) || !g_mh.resolveValueKey) return 0;
     CuMixerValueKey k{ key->deviceId, key->tag, 0 };
-    void* val = g_mh.resolveValueKey(&k);
-    CuMixerKeyStatus status{};
-    if (val) {
-        status.alive = 1;
-        status.isEditing = cb::vcall<uint8_t>(val, g_mh.vslotIsEditing) != 0 ? 1 : 0;
-    }
-    abi::copyOut(out, status);
+    abi::copyOut(out, statusOf(k));
     return 1;
 }
 
@@ -996,6 +1025,7 @@ const CuMixerHistoryApi kTable = {
     svcFlushStaged,
     svcPushValueCarrier,
     svcRetitleChange,
+    svcKeepApart,
 };
 
 const void* initMixerHistory(std::string& whyOut)

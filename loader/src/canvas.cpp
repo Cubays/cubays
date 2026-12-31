@@ -39,9 +39,12 @@ namespace {
 
 constexpr wchar_t kClass[] = L"CubaysCanvas";
 constexpr wchar_t kPopupClass[] = L"CubaysPopup";
+constexpr wchar_t kFlatPopupClass[] = L"CubaysPopupFlat";
 constexpr UINT_PTR kTimerId = 0xCC01;
 constexpr UINT kMsgClosePopup = WM_APP + 0x31;
 constexpr UINT kMsgHostedCheck = WM_APP + 0x32;
+constexpr UINT kMsgPopupKey = WM_APP + 0x33;
+constexpr uint64_t kImageBitmapBytes = 32ull << 20;   // a canvas keeps this much of pictures it did not draw in the last paint
 
 ID2D1Factory* g_d2d = nullptr;
 ID2D1StrokeStyle* g_roundStroke = nullptr;
@@ -100,6 +103,9 @@ void initFactories()
         RegisterClassExW(&wc);
         wc.style = CS_DBLCLKS | CS_DROPSHADOW;      // popups: menus, 设置标签
         wc.lpszClassName = kPopupClass;
+        RegisterClassExW(&wc);
+        wc.style = CS_DBLCLKS;
+        wc.lpszClassName = kFlatPopupClass;
         RegisterClassExW(&wc);
     });
 }
@@ -741,7 +747,7 @@ void Canvas::setInitialSize(int w, int h)
     h_ = (float)h;
 }
 
-bool Canvas::attachPopup(HWND owner, RECT s, std::function<void()> onClose, bool passive)
+bool Canvas::attachPopup(HWND owner, RECT s, std::function<void()> onClose, bool passive, bool shadow)
 {
     if (hwnd_) return false;
     ModCall mc(&b_->owner);
@@ -752,7 +758,7 @@ bool Canvas::attachPopup(HWND owner, RECT s, std::function<void()> onClose, bool
     deferredPaint_ = false;
     rect_ = ViewRect(s.left, s.top, s.right, s.bottom);
     HWND root = owner ? GetAncestor(owner, GA_ROOT) : nullptr;
-    hwnd_ = CreateWindowExW(WS_EX_TOOLWINDOW | (passive ? WS_EX_NOACTIVATE : 0), kPopupClass, L"", WS_POPUP | WS_CLIPCHILDREN,
+    hwnd_ = CreateWindowExW(WS_EX_TOOLWINDOW | (passive ? WS_EX_NOACTIVATE : 0), shadow ? kPopupClass : kFlatPopupClass, L"", WS_POPUP | WS_CLIPCHILDREN,
                             s.left, s.top, s.right - s.left, s.bottom - s.top, root, nullptr, selfModule(), this);
     if (!hwnd_) { popup_ = false; passive_ = false; CU_LOGE("canvas: popup CreateWindow failed %lu", GetLastError()); return false; }
     UINT dpi = GetDpiForWindow(hwnd_);
@@ -778,6 +784,9 @@ void Canvas::closePopup()
     removed();
     if (cb) cb();
 }
+
+void Canvas::postKey(uint32_t vk) { if (hwnd_) PostMessageW(hwnd_, kMsgPopupKey, vk, 0); }
+void Canvas::postClose() { if (hwnd_) PostMessageW(hwnd_, kMsgClosePopup, 0, 0); }
 
 tresult PLUGIN_API Canvas::onWheel(float distance)
 {
@@ -964,6 +973,9 @@ LRESULT Canvas::handle(UINT msg, WPARAM wp, LPARAM lp)
             syncVisibility();
         }
         break;
+    case WM_DPICHANGED:                                  // a popup of its own moved to a monitor of another scale; who moved it sets the size
+        if (!popup_) break;
+        [[fallthrough]];
     case WM_DPICHANGED_AFTERPARENT: {
         LayoutBatchScope batch(this);
         float oldScale = scale_;
@@ -1005,13 +1017,13 @@ LRESULT Canvas::handle(UINT msg, WPARAM wp, LPARAM lp)
     case WM_MOUSEACTIVATE: if (passive_) return MA_NOACTIVATE; break;
     // While the canvas's text input holds the focus, a press leaves it on the sink: the class keeps or ends input.
     case WM_LBUTTONDOWN: tooltip::dismiss(this); if (!passive_ && !textinput::holdsFocus(this)) SetFocus(h); mouse(CU_MOUSE_DOWN, lp, wp, CU_BUTTON_LEFT); return 0;
-    case WM_RBUTTONDOWN: tooltip::dismiss(this); if (!textinput::holdsFocus(this)) SetFocus(h); mouse(CU_MOUSE_DOWN, lp, wp, CU_BUTTON_RIGHT); return 0;
+    case WM_RBUTTONDOWN: tooltip::dismiss(this); if (!passive_ && !textinput::holdsFocus(this)) SetFocus(h); mouse(CU_MOUSE_DOWN, lp, wp, CU_BUTTON_RIGHT); return 0;
     case WM_MBUTTONDOWN: tooltip::dismiss(this); mouse(CU_MOUSE_DOWN, lp, wp, CU_BUTTON_MIDDLE); return 0;
     case WM_LBUTTONUP: mouse(CU_MOUSE_UP, lp, wp, CU_BUTTON_LEFT); return 0;
     case WM_RBUTTONUP: mouse(CU_MOUSE_UP, lp, wp, CU_BUTTON_RIGHT); return 0;
     case WM_MBUTTONUP: mouse(CU_MOUSE_UP, lp, wp, CU_BUTTON_MIDDLE); return 0;
-    case WM_LBUTTONDBLCLK: tooltip::dismiss(this); if (!textinput::holdsFocus(this)) SetFocus(h); mouse(CU_MOUSE_DOUBLE, lp, wp, CU_BUTTON_LEFT); return 0;
-    case WM_RBUTTONDBLCLK: tooltip::dismiss(this); if (!textinput::holdsFocus(this)) SetFocus(h); mouse(CU_MOUSE_DOWN, lp, wp, CU_BUTTON_RIGHT); return 0;
+    case WM_LBUTTONDBLCLK: tooltip::dismiss(this); if (!passive_ && !textinput::holdsFocus(this)) SetFocus(h); mouse(CU_MOUSE_DOUBLE, lp, wp, CU_BUTTON_LEFT); return 0;
+    case WM_RBUTTONDBLCLK: tooltip::dismiss(this); if (!passive_ && !textinput::holdsFocus(this)) SetFocus(h); mouse(CU_MOUSE_DOWN, lp, wp, CU_BUTTON_RIGHT); return 0;
     case WM_MBUTTONDBLCLK: tooltip::dismiss(this); mouse(CU_MOUSE_DOWN, lp, wp, CU_BUTTON_MIDDLE); return 0;
     case WM_CAPTURECHANGED:
         if ((HWND)lp != h && !releasing_) mouse(CU_MOUSE_CAPTURE_LOST, 0, 0, 0);
@@ -1045,11 +1057,12 @@ LRESULT Canvas::handle(UINT msg, WPARAM wp, LPARAM lp)
             // a sub-popup losing to anything but its parent popup closes the parent too
             HWND own = GetWindow(h, GW_OWNER);
             wchar_t cn[32]{};
-            if (own && own != to && GetClassNameW(own, cn, 32) && !wcscmp(cn, kPopupClass))
+            if (own && own != to && GetClassNameW(own, cn, 32) && isPopupClass(cn))
                 PostMessageW(own, kMsgClosePopup, 0, 0);
         }
         break;
     case kMsgClosePopup: closePopup(); return 0;
+    case kMsgPopupKey: sendKey({ 1, (uint32_t)wp, 0, 0 }); return 0;
     case kMsgHostedCheck:
         if (auto hook = b_->hostedCheck ? b_->hostedCheck : g_hostedHook; hwnd_ && frame_ && hostedChecks_ && hook) hook(this, true);
         return 0;
@@ -1131,6 +1144,8 @@ void Canvas::releaseTarget()
     // Only clear active rt_/brush_ when they point at the window target so a
     // re-entrant release during renderOffscreen() keeps the offscreen target alive.
     bool active = (rt_ == hwndRt_);
+    for (ImageBitmap& b : images_) b.bmp->Release();
+    images_.clear();
     if (hwndBrush_) { hwndBrush_->Release(); hwndBrush_ = nullptr; }
     if (hwndRt_) { hwndRt_->Release(); hwndRt_ = nullptr; }
     if (active) { rt_ = nullptr; brush_ = nullptr; }
@@ -1184,8 +1199,10 @@ void Canvas::paint()
     if (rt_) {
         drawing_ = true;
         rt_->BeginDraw();
+        ++paintNo_;
         HRESULT hr = drawFrame();
         drawing_ = false;
+        trimImages();
         QueryPerformanceCounter(&p2);
         double targetMs = (double)(p1.QuadPart - p0.QuadPart) * 1000.0 / (double)fq.QuadPart;
         double drawMs = (double)(p2.QuadPart - p1.QuadPart) * 1000.0 / (double)fq.QuadPart;
@@ -1504,6 +1521,55 @@ void Canvas::icon(CuRect r, uint32_t glyph, CuColor c, float size)
     if (!fmt) return;
     std::wstring s = glyphString(glyph);
     rt_->DrawText(s.c_str(), (UINT32)s.size(), fmt, rf(r), brush(c), D2D1_DRAW_TEXT_OPTIONS_NONE);
+}
+
+bool Canvas::image(const CanvasImage& im, CuRect dst, float opacity)
+{
+    if (!painting()) return false;
+    const bool keep = rt_ == hwndRt_;
+    ID2D1Bitmap* bmp = nullptr;
+    if (keep) {
+        for (ImageBitmap& b : images_) {
+            if (b.id != im.id || b.frame != im.frame || b.level != im.level) continue;
+            b.lastPaint = paintNo_;
+            bmp = b.bmp;
+            break;
+        }
+    }
+    const bool cached = bmp != nullptr;
+    if (!cached && FAILED(rt_->CreateBitmap(D2D1::SizeU(im.w, im.h), im.px, im.w * 4,
+                          D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)), &bmp)))
+        return false;
+    if (keep && !cached) images_.push_back({ im.id, im.frame, im.level, bmp, (uint64_t)im.w * im.h * 4, paintNo_ });
+    const D2D1_RECT_F to = rf(dst), from = D2D1::RectF(0, 0, im.srcW, im.srcH);
+    // Averages when the picture gets smaller; with premultiplied pixels no edge gets darker or lighter than its two sides.
+    ID2D1DeviceContext* dc = nullptr;
+    if (SUCCEEDED(rt_->QueryInterface(__uuidof(ID2D1DeviceContext), (void**)&dc))) {
+        dc->DrawBitmap(bmp, &to, opacity, D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR, &from);
+        dc->Release();
+    } else rt_->DrawBitmap(bmp, to, opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, from);
+    if (!keep) bmp->Release();                          // Direct2D holds it until the frame is drawn
+    return true;
+}
+
+// After a paint: the bitmaps it did not draw go, the oldest first, until the rest is small.
+void Canvas::trimImages()
+{
+    uint64_t idle = 0;
+    for (const ImageBitmap& b : images_) if (b.lastPaint != paintNo_) idle += b.bytes;
+    while (idle > kImageBitmapBytes) {
+        auto old = std::min_element(images_.begin(), images_.end(),
+                                    [](const ImageBitmap& a, const ImageBitmap& b) { return a.lastPaint < b.lastPaint; });
+        idle -= old->bytes;
+        old->bmp->Release();
+        images_.erase(old);
+    }
+}
+
+void Canvas::dropImage(uint64_t id)
+{
+    for (Canvas* c : g_all)
+        std::erase_if(c->images_, [&](const ImageBitmap& b) { if (b.id == id) b.bmp->Release(); return b.id == id; });
 }
 
 float Canvas::measure(const char* utf8, CuFontRole f)

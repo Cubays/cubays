@@ -2,6 +2,7 @@
 #include <psapi.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -11,7 +12,9 @@
 #include "minhook/src/hde/hde64.h"
 #include "hooks.h"
 #include "log.h"
+#include "rtti_index.h"
 #include "runtime.h"
+#include "thread_context.h"
 #include "watchdog.h"
 
 #pragma comment(lib, "version.lib")
@@ -24,6 +27,7 @@ constexpr size_t kMaxPatchSize = 64;
 constexpr size_t kMaxBatchSize = 64;
 constexpr LONG kStatusNoMoreEntries = static_cast<LONG>(0x8000001A);
 constexpr ULONG kThreadBasicInformation = 0;
+constexpr ULONG kThreadIsTerminated = 20;
 
 using NtGetNextThreadFn = LONG(NTAPI*)(HANDLE processHandle, HANDLE threadHandle,
                                        ACCESS_MASK desiredAccess, ULONG handleAttributes,
@@ -78,6 +82,15 @@ struct HookRange {
     bool chained = false;       // on the chain of its function (hookChained*, installCoreBatch); install() hooks are not
     void** origVar = nullptr;   // the mod's `original` variable (its detour calls through it)
     void*  tramp = nullptr;     // what MinHook stored there: the trampoline into the hooked function
+    uint32_t start = 0;         // the open mod start (ModStart::id) it was created in and is not enabled for yet; 0 = none
+};
+
+// A mod's start (CubaysModMain) that is running. Its hooks wait for one freeze (enableWaitingLocked).
+struct ModStart {
+    uint32_t    id = 0;
+    std::string owner;
+    DWORD       thread = 0;     // only hooks from this thread wait
+    std::string failed;         // why its hooks could not be enabled; it creates no more, none of the waiting ones is enabled
 };
 
 struct PatchRecord {
@@ -94,8 +107,11 @@ LoaderMutex g_patchMx;     // a LoaderMutex: a fault while it is held (threads f
 std::vector<HookRange> g_hookRanges;
 std::vector<PatchRecord> g_patches;
 std::map<uintptr_t, uintptr_t> g_outermost;   // original target -> last chained detour
-struct CoreHook { uintptr_t target; bool held; };
+struct CoreHook { uintptr_t target; bool held; bool enabled; };
 std::vector<CoreHook> g_coreHooks;            // install() targets, in order; held: never enabled (holdCoreHooksFrom)
+std::vector<ModStart> g_starts;               // innermost last: the only one with hooks still to be enabled
+uint32_t g_nextStart = 1;
+std::atomic<size_t> g_waiting{ 0 };           // g_hookRanges rows with a start; written under g_patchMx
 int g_nextPatchHandle = 1;
 
 bool rangesOverlap(uintptr_t a0, uintptr_t a1, uintptr_t b0, uintptr_t b1)
@@ -236,6 +252,24 @@ bool isThreadExited(HANDLE h)
 {
     DWORD ec = 0;
     return GetExitCodeThread(h, &ec) && ec != STILL_ACTIVE;
+}
+
+// A thread that refuses to be suspended because it is being ended (TerminateThread, or its own exit) but has not had the
+// CPU to finish: it counts as alive until its exit code is final, and at a low priority on a busy machine that takes
+// seconds. The mark alone does not make it safe to ignore: right after it is set the thread can still run its own code
+// for some microseconds. So it is raised to finish now, and the caller waits for it. The new priority is not taken back:
+// the thread ends. Null when the thread is not marked, or cannot be opened for this. No allocation, no lock.
+HANDLE openEndingThread(HANDLE h)
+{
+    HANDLE own = OpenThread(SYNCHRONIZE | THREAD_QUERY_INFORMATION | THREAD_SET_LIMITED_INFORMATION, FALSE, GetThreadId(h));
+    if (!own) return nullptr;
+    ULONG terminated = 0;
+    if (ntApi().queryThread(own, kThreadIsTerminated, &terminated, sizeof terminated, nullptr) < 0 || !terminated) {
+        CloseHandle(own);
+        return nullptr;
+    }
+    if (GetThreadPriority(own) <= THREAD_PRIORITY_NORMAL) SetThreadPriority(own, THREAD_PRIORITY_TIME_CRITICAL);
+    return own;
 }
 
 struct FrozenWriteItem {
@@ -400,13 +434,157 @@ int applyFrozenBatchGuarded(const FrozenWriteItem* items, size_t count, size_t p
     return rc;
 }
 
+// Why a freeze attempt was given up, and how long its slowest system call took. Filled while threads are suspended
+// (plain data, no allocation); logged by logFreezeDiag once they run again, and only for a freeze that failed or was slow.
+enum FreezeStep : uint8_t {
+    kStepEnum, kStepSuspend, kStepGrow, kStepRounds, kStepContext, kStepRip, kStepTeb, kStepStack, kStepReturn, kStepCount
+};
+const char* const kFreezeStepNames[kStepCount] = {
+    "thread list", "suspend", "list full", "new threads", "context", "instruction pointer", "stack bounds", "stack read", "return address"
+};
+
+struct FreezeDiag {
+    struct Row { DWORD tid; uint8_t step; DWORD code; uint32_t hits; uintptr_t at; };
+    Row      rows[8]{};
+    size_t   nRows = 0;
+    uint32_t attempts = 0;
+    uint32_t steps[kStepCount]{};
+    size_t   threads = 0;            // suspended in the last attempt
+    double   slowMs = 0;             // the slowest single call
+    DWORD    slowTid = 0;
+    uint8_t  slowStep = 0;
+
+    void fail(FreezeStep step, DWORD tid, DWORD code, uintptr_t at = 0)
+    {
+        ++steps[step];
+        for (size_t i = 0; i < nRows; ++i)
+            if (rows[i].tid == tid && rows[i].step == step) { ++rows[i].hits; rows[i].code = code; rows[i].at = at; return; }
+        if (nRows < std::size(rows)) rows[nRows++] = { tid, step, code, 1, at };
+    }
+    void timed(FreezeStep step, DWORD tid, double ms)
+    {
+        if (ms > slowMs) { slowMs = ms; slowTid = tid; slowStep = step; }
+    }
+};
+
+double msSince(LARGE_INTEGER t0)
+{
+    LARGE_INTEGER now{}, freq{};
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    return 1000.0 * (double)(now.QuadPart - t0.QuadPart) / (double)freq.QuadPart;
+}
+
+std::string moduleOffset(uintptr_t at)
+{
+    char buf[MAX_PATH + 32];
+    HMODULE mod = nullptr;
+    wchar_t path[MAX_PATH]{};
+    if (at && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)at, &mod) &&
+        GetModuleFileNameW(mod, path, MAX_PATH)) {
+        const wchar_t* name = wcsrchr(path, L'\\');
+        snprintf(buf, sizeof buf, "%ls+0x%llx", name ? name + 1 : path, (unsigned long long)(at - (uintptr_t)mod));
+    } else {
+        snprintf(buf, sizeof buf, "0x%llx", (unsigned long long)at);
+    }
+    return buf;
+}
+
+// The scheduler's state and wait reason of one of our threads (SystemProcessInformation); false when it is not listed.
+bool threadState(DWORD tid, ULONG& state, ULONG& waitReason)
+{
+    using Fn = LONG(NTAPI*)(ULONG, PVOID, ULONG, PULONG);
+    static const Fn query = reinterpret_cast<Fn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQuerySystemInformation"));
+    if (!query) return false;
+    struct ThreadRow { LARGE_INTEGER t[3]; ULONG waitTime; PVOID start; HANDLE pid, tid; LONG prio, basePrio; ULONG switches, state, reason; };
+    struct ProcessRow { ULONG next, threads; uint8_t pad[0x48]; HANDLE pid; uint8_t pad2[0xA8]; };
+    static_assert(sizeof(ThreadRow) == 0x50 && offsetof(ProcessRow, pid) == 0x50 && sizeof(ProcessRow) == 0x100, "SYSTEM_PROCESS_INFORMATION x64 layout");   // cubase-number-ok: Windows structure sizes
+    std::vector<uint8_t> buf(1u << 20);
+    ULONG need = 0;
+    LONG st = query(5, buf.data(), (ULONG)buf.size(), &need);
+    for (int i = 0; st == (LONG)0xC0000004 && i < 4; ++i) {
+        buf.resize((size_t)need + (1u << 18));
+        st = query(5, buf.data(), (ULONG)buf.size(), &need);
+    }
+    if (st < 0) return false;
+    for (size_t off = 0;;) {
+        const auto* p = reinterpret_cast<const ProcessRow*>(buf.data() + off);
+        if ((DWORD)(uintptr_t)p->pid == GetCurrentProcessId()) {
+            const auto* t = reinterpret_cast<const ThreadRow*>(p + 1);
+            for (ULONG i = 0; i < p->threads; ++i)
+                if ((DWORD)(uintptr_t)t[i].tid == tid) { state = t[i].state; waitReason = t[i].reason; return true; }
+            return false;
+        }
+        if (!p->next) return false;
+        off += p->next;
+    }
+}
+
+std::string describeThread(DWORD tid)
+{
+    std::string out;
+    char buf[160];
+    ULONG state = 0, reason = 0;
+    if (threadState(tid, state, reason)) snprintf(buf, sizeof buf, "state %lu wait %lu", state, reason);
+    else snprintf(buf, sizeof buf, "no longer listed");
+    out = buf;
+    HANDLE h = OpenThread(THREAD_QUERY_INFORMATION | THREAD_GET_CONTEXT, FALSE, tid);   // the last call needs the second right
+    if (!h) h = OpenThread(THREAD_QUERY_INFORMATION, FALSE, tid);
+    if (!h) {
+        snprintf(buf, sizeof buf, ", not opened (%lu)", GetLastError());
+        return out + buf;
+    }
+    const auto query = ntApi().queryThread;
+    uintptr_t start = 0;
+    ULONG terminated = 0, ioPending = 0;
+    struct { PVOID arg; USHORT number; } last{};
+    ThreadBasicInfo tbi{};
+    query(h, 9 /* ThreadQuerySetWin32StartAddress */, &start, sizeof start, nullptr);
+    query(h, kThreadIsTerminated, &terminated, sizeof terminated, nullptr);
+    query(h, 16 /* ThreadIsIoPending */, &ioPending, sizeof ioPending, nullptr);
+    const LONG lastSt = query(h, 21 /* ThreadLastSystemCall */, &last, sizeof last, nullptr);
+    query(h, kThreadBasicInformation, &tbi, sizeof tbi, nullptr);
+    out += ", start " + moduleOffset(start);
+    snprintf(buf, sizeof buf, ", exit code 0x%lx, terminated %lu, I/O pending %lu, last call ", (unsigned long)tbi.exitStatus, terminated, ioPending);
+    out += buf;
+    if (lastSt >= 0) snprintf(buf, sizeof buf, "0x%x", last.number);
+    else snprintf(buf, sizeof buf, "unknown (0x%lx)", (unsigned long)lastSt);
+    out += buf;
+    PWSTR name = nullptr;
+    if (SUCCEEDED(GetThreadDescription(h, &name)) && name) {
+        if (*name) { snprintf(buf, sizeof buf, ", name '%ls'", name); out += buf; }
+        LocalFree(name);
+    }
+    CloseHandle(h);
+    return out;
+}
+
+void logFreezeDiag(const FreezeDiag& d, bool failed, double totalMs)
+{
+    if (!failed && totalMs < 100.0) return;
+    std::string steps;
+    for (size_t i = 0; i < kStepCount; ++i)
+        if (d.steps[i]) steps += std::string(steps.empty() ? "" : ", ") + kFreezeStepNames[i] + " x" + std::to_string(d.steps[i]);
+    CU_LOGW("code freeze: %s after %u attempt(s) in %.1f ms, %zu threads; given up at: %s; slowest call %.1f ms (%s, thread %lu)",
+            failed ? "failed" : "done", d.attempts, totalMs, d.threads, steps.empty() ? "-" : steps.c_str(),
+            d.slowMs, kFreezeStepNames[d.slowStep], d.slowTid);
+    for (size_t i = 0; i < d.nRows; ++i) {
+        const auto& r = d.rows[i];
+        CU_LOGW("code freeze: thread %lu, %s x%u, code 0x%lx%s%s: %s", r.tid, kFreezeStepNames[r.step], r.hits, r.code,
+                r.at ? ", at " : "", r.at ? moduleOffset(r.at).c_str() : "", r.tid ? describeThread(r.tid).c_str() : "-");
+    }
+    if (d.slowMs >= 100.0 && d.slowTid) CU_LOGW("code freeze: slow thread %lu: %s", d.slowTid, describeThread(d.slowTid).c_str());
+}
+
 // Atomically writes `items[0..count-1]` iff EVERY site's current bytes equal its `expected`
 // bytes, inside ONE lock-free NtGetNextThread fixpoint thread freeze. Verifies every live
 // thread's RIP is outside [item.addr-15, item.addr+item.size) and stack has no return address
 // inside (item.addr, item.addr+item.size) for ALL items in the batch. Zero heap allocations or
 // logging while any thread is suspended; SEH guarantees all suspended threads are resumed.
-int writeCodeBatchFrozen(const FrozenWriteItem* items, size_t count)
+// `outNotFrozen` (optional): set when it failed because the threads could not all be stopped, whatever the items are.
+int writeCodeBatchFrozen(const FrozenWriteItem* items, size_t count, bool* outNotFrozen = nullptr)
 {
+    if (outNotFrozen) *outNotFrozen = false;
     if (!items || count == 0 || count > kMaxBatchSize) return CU_PATCH_ERR_INVALID;
 
     const NtApi& nt = ntApi();
@@ -414,6 +592,10 @@ int writeCodeBatchFrozen(const FrozenWriteItem* items, size_t count)
 
     constexpr int kMaxAttempts = 16;
     constexpr int kMaxFixpointRounds = 6;
+    // How long one freeze waits, over all its attempts, for threads that are ending. Raised, such a thread needs one turn
+    // on the CPU (measured: under 1 ms on full cores). 100 ms is three full time slices, for a machine where even that
+    // turn has to wait; a thread that is not gone by then hangs in a driver, and waiting longer does not help.
+    constexpr double kMaxEndingWaitMs = 100.0;
     constexpr ACCESS_MASK kThreadAccess =
         THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION;
 
@@ -427,11 +609,18 @@ int writeCodeBatchFrozen(const FrozenWriteItem* items, size_t count)
     struct SuspendedThread { DWORD tid; HANDLE handle; };
     std::vector<SuspendedThread> suspended;
     suspended.reserve(1024);
+    FreezeDiag diag;
+    LARGE_INTEGER t0{}, tCall{};
+    QueryPerformanceCounter(&t0);
 
+    double endingWaitMs = 0;
+    bool stopped = false;              // the last attempt had every thread suspended
     for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
         suspended.clear();
+        HANDLE ending = nullptr;
         bool busy = false;
         bool needGrow = false;
+        ++diag.attempts;
 
         // Fixpoint freeze: keep enumerating via NtGetNextThread (pure syscall, no user locks)
         // until a full pass discovers zero new live threads.
@@ -450,7 +639,7 @@ int writeCodeBatchFrozen(const FrozenWriteItem* items, size_t count)
                 prevOwned = false;
 
                 if (st == kStatusNoMoreEntries) break;
-                if (st < 0 || !next) { enumFailed = true; break; }
+                if (st < 0 || !next) { diag.fail(kStepEnum, 0, (DWORD)st); enumFailed = true; break; }
 
                 DWORD tid = GetThreadId(next);
                 if (tid == 0 || tid == selfTid) {
@@ -468,13 +657,22 @@ int writeCodeBatchFrozen(const FrozenWriteItem* items, size_t count)
                     continue;
                 }
                 if (suspended.size() >= suspended.capacity()) {
+                    diag.fail(kStepGrow, 0, 0);
                     needGrow = true;
                     prev = next;
                     prevOwned = true;
                     break;
                 }
-                if (SuspendThread(next) == (DWORD)-1) {
-                    if (!isThreadExited(next)) enumFailed = true;
+                QueryPerformanceCounter(&tCall);
+                const DWORD prevCount = SuspendThread(next);
+                const DWORD suspendErr = prevCount == (DWORD)-1 ? GetLastError() : 0;
+                diag.timed(kStepSuspend, tid, msSince(tCall));
+                if (prevCount == (DWORD)-1) {
+                    if (!isThreadExited(next)) {
+                        diag.fail(kStepSuspend, tid, suspendErr);
+                        enumFailed = true;
+                        ending = openEndingThread(next);
+                    }
                     prev = next;
                     prevOwned = true;
                     if (enumFailed) break;
@@ -490,7 +688,9 @@ int writeCodeBatchFrozen(const FrozenWriteItem* items, size_t count)
             if (needGrow || enumFailed) { busy = true; break; }
             if (!foundNew) { fixpoint = true; break; }
         }
-        if (!fixpoint) busy = true;
+        if (!fixpoint && !busy) { diag.fail(kStepRounds, 0, 0); busy = true; }
+        diag.threads = suspended.size();
+        stopped = !busy;
 
         // Verify every suspended thread is actually parked (GetThreadContext acts as a
         // kernel barrier for SuspendThread) and has neither RIP nor a stack return address
@@ -499,8 +699,14 @@ int writeCodeBatchFrozen(const FrozenWriteItem* items, size_t count)
             for (const auto& s : suspended) {
                 CONTEXT ctx{};
                 ctx.ContextFlags = CONTEXT_CONTROL;
-                if (!GetThreadContext(s.handle, &ctx)) {
+                QueryPerformanceCounter(&tCall);
+                const BOOL gotContext = cuGetSuspendedContext(s.handle, &ctx);
+                const DWORD contextErr = gotContext ? 0 : GetLastError();
+                diag.timed(kStepContext, s.tid, msSince(tCall));
+                if (!gotContext) {
                     if (isThreadExited(s.handle)) continue;
+                    diag.fail(kStepContext, s.tid, contextErr);
+                    ending = openEndingThread(s.handle);   // ended by another program after we suspended it
                     busy = true;
                     break;
                 }
@@ -508,6 +714,7 @@ int writeCodeBatchFrozen(const FrozenWriteItem* items, size_t count)
                     uintptr_t guardLo = items[i].addr > 15 ? items[i].addr - 15 : 0;
                     uintptr_t guardHi = items[i].addr + items[i].size;
                     if (ctx.Rip >= guardLo && ctx.Rip < guardHi) {
+                        diag.fail(kStepRip, s.tid, 0, ctx.Rip);
                         busy = true;
                         break;
                     }
@@ -519,11 +726,13 @@ int writeCodeBatchFrozen(const FrozenWriteItem* items, size_t count)
                     LONG qst = nt.queryThread(s.handle, kThreadBasicInformation, &tbi, sizeof tbi, nullptr);
                     if (qst < 0) {
                         if (isThreadExited(s.handle)) continue;
+                        diag.fail(kStepTeb, s.tid, (DWORD)qst);
                         busy = true;
                         break;
                     }
                     bool stackHit = false;
                     if (!stackHitsAnyRangeGuarded(tbi.tebBase, ctx.Rsp, items, count, &stackHit) || stackHit) {
+                        diag.fail(stackHit ? kStepReturn : kStepStack, s.tid, 0, ctx.Rip);
                         busy = true;
                         break;
                     }
@@ -542,10 +751,20 @@ int writeCodeBatchFrozen(const FrozenWriteItem* items, size_t count)
         }
         suspended.clear();
 
-        if (!busy) return rc;
+        if (!busy) {
+            logFreezeDiag(diag, rc != CU_PATCH_OK, msSince(t0));
+            return rc;
+        }
         if (needGrow) suspended.reserve(suspended.capacity() * 2);
-        else Sleep(1);
+        else if (ending && endingWaitMs < kMaxEndingWaitMs) {
+            QueryPerformanceCounter(&tCall);
+            WaitForSingleObject(ending, (DWORD)(kMaxEndingWaitMs - endingWaitMs) + 1);
+            endingWaitMs += msSince(tCall);
+        } else Sleep(1);
+        if (ending) CloseHandle(ending);
     }
+    if (outNotFrozen) *outNotFrozen = !stopped;
+    logFreezeDiag(diag, true, msSince(t0));
     return CU_PATCH_ERR_FAILED;
 }
 
@@ -569,6 +788,7 @@ std::string formatTarget(uintptr_t addr, const Image& img, const char* label)
 } // namespace
 
 static Image g_img;
+static const RttiIndex& rttiIndex();
 static bool g_mhInit = false;
 static bool g_down = false;      // set by shutdown(): MinHook stays initialised, but no new hook or code patch is accepted
 static std::vector<std::pair<uintptr_t, uintptr_t>> g_code;   // every executable section
@@ -618,6 +838,7 @@ bool init()
     }
     CU_LOGI("host %s version %s base=%p size=%zx", narrow(g_img.path).c_str(), g_img.version.c_str(),
             (void*)g_img.base, g_img.size);
+    if (HANDLE t = CreateThread(nullptr, 0, [](void*) -> DWORD { rttiIndex(); return 0; }, nullptr, 0, nullptr)) CloseHandle(t);
 
     if (MH_Initialize() != MH_OK) { CU_LOGE("MH_Initialize failed"); return false; }
     g_mhInit = true;
@@ -703,14 +924,79 @@ size_t relinkKeptChains(std::vector<char>& linked, size_t& running)
     return skipped;
 }
 
+// Takes a hook that is not enabled off its chain. Later hooks of the chain first: they were created on its detour.
+void unchainLocked(HookRange& h)
+{
+    if (!h.chained) return;
+    if (h.target == h.origTarget) g_outermost.erase(h.origTarget);
+    else g_outermost[h.origTarget] = h.target;
+    h.chained = false;
+    h.keepOnExit = false;
+}
+
+// The hooks of start `s` still waiting are never enabled. They stay created, so that `original` works until the start
+// returns (endModStart removes them).
+void failStartLocked(ModStart& s, const std::string& why)
+{
+    s.failed = why;
+    for (size_t i = g_hookRanges.size(); i-- > 0;) if (g_hookRanges[i].start == s.id) unchainLocked(g_hookRanges[i]);
+}
+
+// Enables the hooks that wait in the innermost start, in one MinHook freeze, all or nothing (caller holds g_patchMx with
+// the watchdog paused). True when none is left waiting.
+bool enableWaitingLocked()
+{
+    if (g_starts.empty()) return true;
+    ModStart& s = g_starts.back();
+    if (!s.failed.empty()) return false;
+    LARGE_INTEGER freq{}, t0{}, t1{};
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&t0);
+    size_t n = 0;
+    MH_STATUS st = MH_OK;
+    for (const auto& h : g_hookRanges) {
+        if (h.start != s.id) continue;
+        ++n;
+        if (st == MH_OK) st = MH_QueueEnableHook((void*)h.target);
+    }
+    if (!n) return true;
+    if (st == MH_OK) st = MH_ApplyQueued();
+    if (st != MH_OK) {
+        for (const auto& h : g_hookRanges) if (h.start == s.id) MH_QueueDisableHook((void*)h.target);
+        MH_ApplyQueued();                              // freezes only when the failed apply had enabled some
+        failStartLocked(s, std::string("its hooks could not be enabled (") + MH_StatusToString(st) + ")");
+        CU_LOGE("hooks: %zu hook(s) of '%s' not enabled: %s", n, s.owner.c_str(), MH_StatusToString(st));
+        return false;
+    }
+    QueryPerformanceCounter(&t1);
+    for (auto& h : g_hookRanges) if (h.start == s.id) h.start = 0;
+    g_waiting.fetch_sub(n, std::memory_order_release);
+    CU_LOGI("hooks: enabled %zu hook(s) of '%s' in one freeze (%.1f ms)", n, s.owner.c_str(),
+            1000.0 * (double)(t1.QuadPart - t0.QuadPart) / (double)freq.QuadPart);
+    return true;
+}
+
+// Whether the bytes MinHook will write for `h` can be made writable (EnableHookLL in hook.c, the same calls): the one
+// reason of the hook's own for which an enable can fail.
+bool canBePatched(const HookRange& h)
+{
+    const bool above = h.begin < h.target;             // hot patch area: a jump before the target, a short jump at it
+    void* at = (void*)(above ? h.target - 5 : h.target);
+    const size_t size = above ? 7 : 5;
+    DWORD prot = 0;
+    if (!VirtualProtect(at, size, PAGE_EXECUTE_READWRITE, &prot)) return false;
+    VirtualProtect(at, size, prot, &prot);
+    return true;
+}
+
 } // namespace
 
 void shutdown()
 {
-    revertAllPatches();
     watchdog::PauseGuard pause;
     std::lock_guard<LoaderMutex> lk(g_patchMx);
     g_down = true;
+    for (auto& s : g_starts) if (s.failed.empty()) failStartLocked(s, "its hooks could not be enabled (Cubays is shut down)");
     if (g_mhInit) {
         // CubaysCoreStop runs inside PSequencerApplication::~PSequencerApplication (0x1D34B6A)
         // BEFORE Cubase tears down Lego::Context (0x1D34BE6), PBaiosManager (0x1D34BF4) and
@@ -745,68 +1031,22 @@ void shutdown()
     }
 }
 
-struct Pat { std::vector<uint8_t> b; std::vector<uint8_t> m; };
-
-static Pat parse(const char* sig)
+sym::logic::Found scan(const char* sig, bool wholeImage)
 {
-    Pat p;
-    for (const char* s = sig; *s;) {
-        if (*s == ' ') { ++s; continue; }
-        if (*s == '?') { p.b.push_back(0); p.m.push_back(0); ++s; if (*s == '?') ++s; continue; }
-        char hx[3] = { s[0], s[1], 0 };
-        p.b.push_back((uint8_t)strtoul(hx, nullptr, 16)); p.m.push_back(0xFF);
-        s += 2;
-    }
-    return p;
-}
-
-std::vector<uintptr_t> scan(const char* sig, bool wholeImage)
-{
-    Pat p = parse(sig);
-    std::vector<uintptr_t> out;
-    uintptr_t b = wholeImage ? g_img.base : g_img.textBegin;
-    uintptr_t e = wholeImage ? g_img.base + g_img.size : g_img.textEnd;
-    if (p.b.empty() || e - b < p.b.size()) return out;
-    // longest run of fixed bytes = search anchor
-    size_t bestOff = 0, bestLen = 0;
-    for (size_t i = 0; i < p.b.size();) {
-        if (!p.m[i]) { ++i; continue; }
-        size_t j = i;
-        while (j < p.b.size() && p.m[j]) ++j;
-        if (j - i > bestLen) { bestOff = i; bestLen = j - i; }
-        i = j;
-    }
-    auto matchAt = [&](const uint8_t* x) {
-        for (size_t i = 0; i < p.b.size(); ++i) if ((x[i] & p.m[i]) != p.b[i]) return false;
-        return true;
-    };
-    if (bestLen == 0) {                     // all wildcards: every position matches
-        for (uintptr_t a = b; a + p.b.size() <= e; ++a) out.push_back(a);
-        return out;
-    }
-    const uint8_t* hay = (const uint8_t*)b;
-    const uint8_t* end = (const uint8_t*)e;
-    const uint8_t* anchor = p.b.data() + bestOff;
-    std::boyer_moore_horspool_searcher<const uint8_t*> bmh(anchor, anchor + bestLen);
-    for (const uint8_t* it = hay + bestOff; it < end;) {
-        auto [hit, hitEnd] = bmh(it, end);
-        if (hit == end) break;
-        const uint8_t* start = hit - bestOff;
-        if (start >= hay && start + p.b.size() <= end && matchAt(start)) out.push_back((uintptr_t)start);
-        it = hit + 1;
-    }
-    return out;
+    const uintptr_t b = wholeImage ? g_img.base : g_img.textBegin;
+    const uintptr_t e = wholeImage ? g_img.base + g_img.size : g_img.textEnd;
+    return sym::logic::findOne((const uint8_t*)b, (const uint8_t*)e, sig);
 }
 
 uintptr_t scanUnique(const char* sig, const char* what)
 {
     auto r = scan(sig);
-    if (r.size() != 1) {
-        CU_LOGE("signature '%s' matched %zu times (need 1)", what, r.size());
+    if (r.count != 1) {
+        CU_LOGE("signature '%s' matched %zu times (need 1)", what, r.count);
         return 0;
     }
-    CU_LOGD("signature '%s' -> rva %llx", what, (unsigned long long)(r[0] - g_img.base));
-    return r[0];
+    CU_LOGD("signature '%s' -> rva %llx", what, (unsigned long long)((uintptr_t)r.first - g_img.base));
+    return (uintptr_t)r.first;
 }
 
 uintptr_t rel32(uintptr_t insn, int opOffset, int insnLen)
@@ -815,57 +1055,31 @@ uintptr_t rel32(uintptr_t insn, int opOffset, int insnLen)
     return insn + insnLen + d;
 }
 
+// Made once, in 25 to 300 ms: init() has a thread of its own begin with it, and whoever asks before it is ready, on any thread,
+// waits here (or makes it, when he is the first). Only read afterwards.
+static const RttiIndex& rttiIndex()
+{
+    static const RttiIndex index = [] {
+        const ULONGLONG begin = GetTickCount64();
+        RttiIndex made({ reinterpret_cast<const uint8_t*>(g_img.base), g_img.base, g_img.size,
+                         g_img.rdataBegin - g_img.base, g_img.rdataEnd - g_img.base });
+        CU_LOGI("vtable index: %zu vtables in %llu ms", made.all().size(), GetTickCount64() - begin);
+        return made;
+    }();
+    return index;
+}
+
 uintptr_t vtableOf(const char* rttiName, uint32_t colOffset)
 {
-    // TypeDescriptor: { void* pVFTable; void* spare; char name[]; } lives in .data
-    size_t nlen = strlen(rttiName);
-    uintptr_t td = 0;
-    for (uintptr_t a = g_img.base; a + nlen + 1 < g_img.base + g_img.size; ++a) {
-        const char* s = (const char*)a;
-        if (s[0] == '.' && s[1] == '?' && !memcmp(s, rttiName, nlen + 1)) { td = a - 16; break; }
-    }
-    if (!td) return 0;
-    uint32_t tdRva = (uint32_t)(td - g_img.base);
-    // CompleteObjectLocator (x64): sig=1, offset, cdOffset, tdRva, chdRva, selfRva
-    for (uintptr_t a = g_img.rdataBegin; a + 24 <= g_img.rdataEnd; a += 4) {
-        const uint32_t* c = (const uint32_t*)a;
-        if (c[0] == 1 && c[3] == tdRva && c[1] == colOffset && c[5] == (uint32_t)(a - g_img.base)) {
-            uintptr_t colVa = a;
-            for (uintptr_t q = g_img.rdataBegin; q + 8 <= g_img.rdataEnd; q += 8)
-                if (*(const uintptr_t*)q == colVa) return q + 8;
-        }
-    }
-    return 0;
+    const uint32_t rva = rttiIndex().vtable(rttiName, colOffset);
+    return rva ? g_img.base + rva : 0;
 }
 
 std::vector<uintptr_t> vtablesOf(const std::vector<std::pair<std::string, uint32_t>>& specs)
 {
-    std::vector<uintptr_t> out(specs.size(), 0);
-    // Pass 1: TypeDescriptor of each wanted name (name string sits 16 bytes into it).
-    std::vector<uint32_t> tdRva(specs.size(), 0);
-    const uint8_t* b = (const uint8_t*)g_img.base;
-    for (size_t o = 0; o + 8 < g_img.size; ++o) {
-        if (b[o] != '.' || b[o + 1] != '?') continue;
-        for (size_t i = 0; i < specs.size(); ++i)
-            if (!tdRva[i] && o >= 16 && o + specs[i].first.size() < g_img.size &&
-                !memcmp(b + o, specs[i].first.c_str(), specs[i].first.size() + 1))
-                tdRva[i] = (uint32_t)(o - 16);
-    }
-    // Pass 2: CompleteObjectLocators (x64: sig=1, offset, cdOffset, tdRva, chdRva, selfRva).
-    std::vector<uint32_t> colRva(specs.size(), 0);
-    for (uintptr_t a = g_img.rdataBegin; a + 24 <= g_img.rdataEnd; a += 4) {
-        const uint32_t* c = (const uint32_t*)a;
-        if (c[0] != 1 || c[5] != (uint32_t)(a - g_img.base)) continue;
-        for (size_t i = 0; i < specs.size(); ++i)
-            if (tdRva[i] && c[3] == tdRva[i] && c[1] == specs[i].second && !colRva[i]) colRva[i] = c[5];
-    }
-    // Pass 3: the qword that points at a COL sits right before the vtable.
-    for (uintptr_t q = g_img.rdataBegin; q + 8 <= g_img.rdataEnd; q += 8) {
-        uintptr_t v = *(const uintptr_t*)q;
-        if (v < g_img.base || v >= g_img.base + g_img.size) continue;
-        for (size_t i = 0; i < specs.size(); ++i)
-            if (colRva[i] && !out[i] && v == g_img.base + colRva[i]) out[i] = q + 8;
-    }
+    std::vector<uintptr_t> out;
+    out.reserve(specs.size());
+    for (const auto& [name, offset] : specs) out.push_back(vtableOf(name.c_str(), offset));
     return out;
 }
 
@@ -937,9 +1151,11 @@ bool installLocked(uintptr_t target, uintptr_t origTarget, void* detour, void** 
 
 bool install(uintptr_t target, void* detour, void** orig, const char* what)
 {
+    watchdog::PauseGuard pause;
     std::lock_guard<LoaderMutex> lk(g_patchMx);
+    enableWaitingLocked();
     if (!installLocked(target, target, detour, orig, what, nullptr, false, false, nullptr, false)) return false;
-    g_coreHooks.push_back({ target, false });
+    g_coreHooks.push_back({ target, false, false });
     return true;
 }
 
@@ -959,28 +1175,41 @@ bool enableNow(uintptr_t target)
 {
     watchdog::PauseGuard pause;
     std::lock_guard<LoaderMutex> lk(g_patchMx);
+    enableWaitingLocked();
     MH_STATUS s = MH_EnableHook((void*)target);
     if (s != MH_OK && s != MH_ERROR_ENABLED) { CU_LOGE("MH_EnableHook(rva %llx): %s",
         (unsigned long long)(target - g_img.base), MH_StatusToString(s)); return false; }
+    for (auto& h : g_coreHooks) if (h.target == target) h.enabled = true;
     return true;
+}
+
+bool coreHookEnabled(uintptr_t target)
+{
+    std::lock_guard<LoaderMutex> lk(g_patchMx);
+    return !g_down && std::any_of(g_coreHooks.begin(), g_coreHooks.end(),
+                                  [&](const CoreHook& h) { return h.target == target && h.enabled; });
 }
 
 bool enableAll()
 {
     watchdog::PauseGuard pause;
     std::lock_guard<LoaderMutex> lk(g_patchMx);
+    enableWaitingLocked();
     size_t held = 0;
     for (auto& h : g_coreHooks) held += h.held;
-    if (!held) {
+    if (!held && !g_waiting) {                         // a failed start's hooks are created too: MH_ALL_HOOKS would enable them
         MH_STATUS s = MH_EnableHook(MH_ALL_HOOKS);
         if (s != MH_OK) { CU_LOGE("MH_EnableHook: %s", MH_StatusToString(s)); return false; }
+        for (auto& h : g_coreHooks) h.enabled = true;
         return true;
     }
-    // Some held: the others one by one, in one freeze (mod hooks are enabled when they are created).
-    for (auto& h : g_coreHooks) if (!h.held) MH_QueueEnableHook((void*)h.target);
+    // Some held: the others one by one, in one freeze (mod hooks are never enabled here).
+    std::vector<CoreHook*> queued;
+    for (auto& h : g_coreHooks) if (!h.held && MH_QueueEnableHook((void*)h.target) == MH_OK) queued.push_back(&h);
     MH_STATUS s = held < g_coreHooks.size() ? MH_ApplyQueued() : MH_OK;
-    CU_LOGW("hooks: %zu core hook(s) held disabled (their lateStart step faulted)", held);
+    if (held) CU_LOGW("hooks: %zu core hook(s) held disabled (their lateStart step faulted)", held);
     if (s != MH_OK) { CU_LOGE("MH_ApplyQueued: %s", MH_StatusToString(s)); return false; }
+    for (CoreHook* h : queued) h->enabled = true;
     return true;
 }
 
@@ -989,12 +1218,21 @@ bool hookChained(uintptr_t target, void* detour, void** orig,
 {
     watchdog::PauseGuard pause;
     std::lock_guard<LoaderMutex> lk(g_patchMx);
+    // During its owner's start, on the thread that runs it, the hook waits for the start's one freeze. Any other hook may
+    // be created on the detour of a waiting one: those are enabled first.
+    const ModStart* start = g_starts.empty() ? nullptr : &g_starts.back();
+    if (start && (!owner || start->owner != owner || start->thread != GetCurrentThreadId())) start = nullptr;
+    if (!start) enableWaitingLocked();
+    else if (!start->failed.empty()) {
+        CU_LOGE("hook %s refused: the start of '%s' has failed, %s", what, owner, start->failed.c_str());
+        return false;
+    }
     uintptr_t at = target;
     auto it = g_outermost.find(target);
     if (it != g_outermost.end()) at = it->second;
     size_t rangeIdx = 0;
     if (!installLocked(at, target, detour, orig, what, owner, true, keepOnExit, &rangeIdx)) return false;
-    MH_STATUS s = MH_EnableHook((void*)at);
+    MH_STATUS s = !start ? MH_EnableHook((void*)at) : canBePatched(g_hookRanges[rangeIdx]) ? MH_OK : MH_ERROR_MEMORY_PROTECT;
     if (s != MH_OK) {
         CU_LOGE("hook %s: enable %s", what, MH_StatusToString(s));
         MH_RemoveHook((void*)at);
@@ -1003,7 +1241,63 @@ bool hookChained(uintptr_t target, void* detour, void** orig,
         return false;
     }
     g_outermost[target] = (uintptr_t)detour;
+    if (start) {
+        g_hookRanges[rangeIdx].start = start->id;
+        g_waiting.fetch_add(1, std::memory_order_release);
+    }
     return true;
+}
+
+void beginModStart(const std::string& owner)
+{
+    watchdog::PauseGuard pause;
+    std::lock_guard<LoaderMutex> lk(g_patchMx);
+    enableWaitingLocked();                             // of a start this one runs inside
+    g_starts.push_back({ g_nextStart++, owner, GetCurrentThreadId(), {} });
+}
+
+bool enableStartHooks(const std::string& owner)
+{
+    if (!g_waiting.load(std::memory_order_acquire)) return true;
+    watchdog::PauseGuard pause;
+    std::lock_guard<LoaderMutex> lk(g_patchMx);
+    for (size_t i = g_starts.size(); i-- > 0;) {
+        if (g_starts[i].owner != owner) continue;
+        return i + 1 == g_starts.size() ? enableWaitingLocked() : g_starts[i].failed.empty();
+    }
+    return true;
+}
+
+bool endModStart(bool ok, std::string& why)
+{
+    watchdog::PauseGuard pause;
+    std::lock_guard<LoaderMutex> lk(g_patchMx);
+    if (g_starts.empty()) return true;
+    if (ok) enableWaitingLocked();
+    ModStart s = std::move(g_starts.back());
+    g_starts.pop_back();
+    size_t removed = 0;
+    for (size_t i = g_hookRanges.size(); i-- > 0;) {   // last first: a later hook may sit on the detour of an earlier one
+        HookRange& h = g_hookRanges[i];
+        if (h.start != s.id) continue;
+        unchainLocked(h);
+        h.start = 0;
+        g_waiting.fetch_sub(1, std::memory_order_release);
+        MH_STATUS rs = MH_RemoveHook((void*)h.target);
+        if (rs != MH_OK) {
+            // it may be enabled after all: its range and its `original` stay, shutdown disables it
+            CU_LOGE("hook %s: MH_RemoveHook %s; hook and range kept", h.what.c_str(), MH_StatusToString(rs));
+            continue;
+        }
+        void* cur = nullptr;                           // the variable may be gone and its memory used for something else
+        if (h.origVar && loadPtrGuarded(h.origVar, &cur) && cur == h.tramp) storePtrGuarded(h.origVar, nullptr);
+        g_hookRanges.erase(g_hookRanges.begin() + i);
+        ++removed;
+    }
+    if (removed) CU_LOGI("hooks: removed %zu hook(s) of '%s' that were not enabled (its start failed)", removed, s.owner.c_str());
+    if (s.failed.empty()) return true;
+    why = s.failed;
+    return false;
 }
 
 // Several chained hooks, enabled together. MH_ApplyQueued acts on every hook that is queued at that moment, so the queueing and the apply
@@ -1059,6 +1353,7 @@ bool hookChainedBatch(const HookSpec* specs, size_t count, const char* owner, bo
     if (!specs || count == 0) return false;
     watchdog::PauseGuard pause;
     std::lock_guard<LoaderMutex> lk(g_patchMx);
+    enableWaitingLocked();
     return chainedBatchLocked(specs, count, owner, true, keepOnExit);
 }
 
@@ -1067,6 +1362,7 @@ bool installCoreBatch(const HookSpec* specs, size_t count, const char* serviceNa
     if (!specs || count == 0) return false;
     watchdog::PauseGuard pause;
     std::lock_guard<LoaderMutex> lk(g_patchMx);
+    enableWaitingLocked();
     std::string owner = std::string("service:") + (serviceName ? serviceName : "?");
     bool ok = chainedBatchLocked(specs, count, owner.c_str(), false, keepOnExit);
     CU_LOGI("hooks: %s %zu hook(s) for %s%s", ok ? "installed and enabled" : "rolled back", count, owner.c_str(),
@@ -1134,6 +1430,7 @@ int patchCode(uintptr_t target, const void* expected, const void* replacement, s
         }
     }
 
+    enableWaitingLocked();                             // the patched code may need a hook that waits
     int rc = writeCodeFrozen(target, exp, rep, size);
     if (rc != CU_PATCH_OK) {
         CU_LOGE("[%s] patchCode %s failed (%d)", owner.c_str(), desc.c_str(), rc);
@@ -1219,6 +1516,7 @@ int repatchCodeBatch(const CuRepatchItem* items, size_t count, const std::string
                      static_cast<const uint8_t*>(items[i].replacement), rec.size };
     }
 
+    enableWaitingLocked();                             // as in patchCode
     int rc = writeCodeBatchFrozen(batch, count);
     if (rc != CU_PATCH_OK) {
         CU_LOGE("[%s] repatchCodeBatch (%zu sites) failed (%d) - all sites left unchanged",
@@ -1262,7 +1560,7 @@ static int revertRecordLocked(size_t idx, bool* outVanished = nullptr)
 // Fast-path batched revert (1 freeze for up to kMaxBatchSize records). Returns true if every
 // requested record was reverted cleanly; false leaves g_patches untouched so caller can fall
 // back to per-record revert.
-static bool tryRevertBatchLocked(const std::vector<size_t>& indices)
+static bool tryRevertBatchLocked(const std::vector<size_t>& indices, bool* outNotFrozen = nullptr)
 {
     if (indices.empty() || indices.size() > kMaxBatchSize) return false;
     FrozenWriteItem batch[kMaxBatchSize]{};
@@ -1271,7 +1569,7 @@ static bool tryRevertBatchLocked(const std::vector<size_t>& indices)
         if (!isExecutableRange(rec.target, rec.size)) return false;
         batch[i] = { rec.target, rec.replacement.data(), rec.original.data(), rec.size };
     }
-    if (writeCodeBatchFrozen(batch, indices.size()) != CU_PATCH_OK) return false;
+    if (writeCodeBatchFrozen(batch, indices.size(), outNotFrozen) != CU_PATCH_OK) return false;
 
     std::vector<size_t> sorted = indices;
     std::sort(sorted.begin(), sorted.end(), std::greater<size_t>());
@@ -1324,31 +1622,25 @@ bool revertPatchesOf(const std::string& owner)
     return allClean;
 }
 
+// Cubase is closing: one pass. The mods' DLLs stay mapped until the process ends, so a patch that cannot be taken back
+// stays in, and trying again would only make Cubase close later. A patch that needs one of its mod's hooks is safe then only
+// with keepHooksOnExit: the other hooks are disabled right after this.
 void revertAllPatches()
 {
-    {
-        std::lock_guard<LoaderMutex> lk(g_patchMx);
-        if (g_patches.empty()) return;
+    watchdog::PauseGuard pause;
+    std::lock_guard<LoaderMutex> lk(g_patchMx);
+    if (g_patches.empty()) return;
+    const size_t n = g_patches.size();
+    std::vector<size_t> all(n);
+    for (size_t i = 0; i < n; ++i) all[i] = i;
+    bool notFrozen = false;
+    if (n > kMaxBatchSize || !tryRevertBatchLocked(all, &notFrozen)) {
+        // One by one only when the batch failed over a patch of its own, not when the threads could not be stopped at all.
+        if (!notFrozen) for (size_t i = n; i-- > 0;) revertRecordLocked(i);
     }
-    constexpr int kMaxPasses = 3;
-    for (int pass = 0; pass < kMaxPasses; ++pass) {
-        bool remaining = false;
-        {
-            watchdog::PauseGuard pause;
-            std::lock_guard<LoaderMutex> lk(g_patchMx);
-            std::vector<size_t> allIdx;
-            allIdx.reserve(g_patches.size());
-            for (size_t i = 0; i < g_patches.size(); ++i) allIdx.push_back(i);
-            if (!tryRevertBatchLocked(allIdx)) {
-                for (size_t i = g_patches.size(); i-- > 0;) {
-                    revertRecordLocked(i);
-                }
-            }
-            remaining = !g_patches.empty();
-        }
-        if (!remaining) return;
-        if (pass + 1 < kMaxPasses) Sleep(5);
-    }
+    if (!g_patches.empty())
+        CU_LOGW("patches: %zu of %zu could not be taken back and stay in until Cubase has closed%s", g_patches.size(), n,
+                notFrozen ? " (its threads could not all be stopped)" : "");
 }
 
 bool hasActivePatches(const std::string& owner)

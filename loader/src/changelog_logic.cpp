@@ -127,13 +127,16 @@ bool sameVersion(const std::string& a, const std::string& b)
     return manager::compareModVersions(a, b) == VersionOrder::Same;
 }
 
-// A section is part of the installed history unless the installed version is known and the section is above it.
-bool atMostInstalled(const std::string& version, const std::string& installed)
+// A section is part of the installed history unless the installed version is known and the section is above it. A
+// pre-release (1.3.0-pre.1) ships its changes under the version it leads to (1.3.0), unless that one is out (`latest`).
+bool atMostInstalled(const std::string& version, const std::string& installed, const std::string& latest)
 {
     using manager::VersionOrder;
     if (installed.empty()) return true;
     VersionOrder o = manager::compareModVersions(version, installed);
-    return o != VersionOrder::Newer;      // Older, Same, or Unknown (a heading that cannot be ranked stays)
+    if (o != VersionOrder::Newer) return true;      // Older, Same, or Unknown (a heading that cannot be ranked stays)
+    const size_t pre = installed.substr(0, installed.find('+')).find('-');
+    return pre != std::string::npos && sameVersion(version, installed.substr(0, pre)) && !sameVersion(version, latest);
 }
 
 void emit(std::string& out, const Section& s, char kind)
@@ -180,7 +183,7 @@ std::string viewText(std::string_view local, const std::string& installedVersion
 {
     std::vector<Section> installed;
     for (Section& s : parse(local))
-        if (atMostInstalled(s.version, installedVersion)) installed.push_back(std::move(s));
+        if (atMostInstalled(s.version, installedVersion, latestVersion))installed.push_back(std::move(s));
 
     std::vector<Section> fresh;
     std::vector<Section> remote = parse(remoteNotes);

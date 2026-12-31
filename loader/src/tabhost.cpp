@@ -15,11 +15,13 @@
 #include "cubase.h"
 #include "json.h"
 #include "log.h"
+#include "replacefile.h"
 #include "runtime.h"
 #include "style.h"
 #include "tabhost.h"
 #include "zone_logic.h"
 #include "zonetab.h"
+#include <cubays/tab_light.h>
 
 namespace cucu::tabhost {
 
@@ -181,16 +183,16 @@ void savePrefs()
         if (h != &g_lower) o << ",\n  \"" << zone::prefsKey(h->zone) << "\": {\n" << writePrefsBody(h->p, "    ") << "\n  }";
     o << "\n}\n";
     // write next to it, then swap in: a crash mid-write never leaves a half file
-    std::wstring tmp = prefsPath() + L".tmp";
+    const std::wstring path = prefsPath(), tmp = path + L".tmp";
     bool ok;
     { std::ofstream f(tmp, std::ios::binary | std::ios::trunc); f << o.str(); f.flush(); ok = f.good(); }
     if (!ok) { DeleteFileW(tmp.c_str()); CU_LOGW("tabs.json: write failed, previous file kept"); return; }
-    if (!MoveFileExW(tmp.c_str(), prefsPath().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    if (!replaceFile(tmp, path))
         CU_LOGW("tabs.json: replace failed (%lu)", GetLastError());
 }
 
 // ------------------------------------------------------------------ tab list
-struct Item { std::string id, title; bool native, bound; };
+struct Item { std::string id, title; bool native, bound; int32_t light = 0; };
 
 // Every canvas tab in `zh.zone` in the user's order; tabs seen for the first time
 // join the order after the known ones, by priority.
@@ -205,7 +207,7 @@ std::vector<Item> allItems(ZoneHost& zh)
     std::vector<Item> v;
     for (auto& id : zh.p.l.order)
         for (auto& t : ts)
-            if (t.id == id && t.canvas) v.push_back({ t.id, t.title, t.native, t.bound });
+            if (t.id == id && t.canvas) v.push_back({ t.id, t.title, t.native, t.bound, t.light });
     return v;
 }
 
@@ -335,7 +337,7 @@ void openMenu(HWND owner, POINT at, std::vector<MenuItem> items, bool rightAlign
 // button group, the step arrows as a two-cell group, the overflow menu button at the far right.
 constexpr float kStripH = 25, kBand = 6, kSbH = 12, kOvH = 4, kStepW = 25, kMoreW = 25, kGap = 5, kTabPad = 12, kTabPadNarrow = 8, kRad = 3;
 
-struct TabBox { std::string id, title; float x = 0, w = 0; bool bound = true; };
+struct TabBox { std::string id, title; float x = 0, w = 0; bool bound = true; int32_t light = 0; };
 
 struct HostView {
     ZoneHost* host = nullptr;
@@ -481,7 +483,7 @@ void layout(HostView& v)
             if (w > cap) w = cap;
         }
         w = std::ceil(std::max(36.f, w));
-        v.tabs.push_back({ i.id, i.title, x, w, i.bound });
+        v.tabs.push_back({ i.id, i.title, x, w, i.bound, i.light });
         x += w;
     }
     v.total = v.tabs.empty() ? 0 : x + 1;                   // + the group's right outline
@@ -624,7 +626,14 @@ void drawTab(Canvas* k, const TabBox& t, float x, bool first, bool last, bool se
     groupCell(k, { x, 0, t.w + (last ? 1 : 0), kStripH }, first, last, fill,
               on ? col(CU_COL_SELECTION_BORDER) : col(CU_COL_DIVIDER));
     CuColor tc = !t.bound ? col(CU_COL_WARNING) : ink(fill, .8f);
-    k->text({ x + 4, 0, std::max(0.f, t.w - 8), kStripH }, t.title.c_str(), CU_FONT_LABEL, tc, CU_ALIGN_CENTER);
+    const bool lit = t.bound && t.light != CU_LIGHT_NONE;
+    if (lit) {
+        const CuColor lamp = cuTabLightColor(t.light, GetTickCount64(), col(CU_COL_BACKGROUND), col(CU_COL_ACCENT),
+                                             col(CU_COL_BYPASS), col(CU_COL_WARNING));
+        k->fillRect({ x + 3, 9, 7, 7 }, lamp, 3.5f);
+    }
+    const float pad = lit ? 12.f : 4.f;
+    k->text({ x + pad, 0, std::max(0.f, t.w - pad - 4), kStripH }, t.title.c_str(), CU_FONT_LABEL, tc, CU_ALIGN_CENTER);
 }
 
 void hostPaint(void*, CuCanvas c)
@@ -693,8 +702,7 @@ void hostPaint(void*, CuCanvas c)
 
     if (v->tabs.empty()) {
         bool any = !allItems(zh).empty();
-        const char* msg = any ? T("Every mod tab is hidden or popped out - right-click here to set up tabs",
-                                  "所有 mod 标签都已隐藏或独立 - 在这里右键打开「设置标签」")
+        const char* msg = any ? T("Every mod tab is hidden or popped out", "所有 mod 标签都已隐藏或独立")
                               : T("No mod has a tab yet", "还没有 mod 提供标签");
         k->text({ 16, v->contentR.y, b.w - 32, v->contentR.h }, msg, CU_FONT_LABEL, col(CU_COL_TEXT_DIM), CU_ALIGN_CENTER);
     }
@@ -920,6 +928,11 @@ void hostTimer(void*, CuCanvas c)
     auto* k = reinterpret_cast<Canvas*>(c);
     auto* v = static_cast<HostView*>(k->data());
     if (!v) return;
+    for (const TabBox& t : v->tabs)
+        if (t.light == CU_LIGHT_WORKING && t.x + t.w > v->scroll && t.x < v->scroll + v->viewR.w) {
+            k->invalidate();
+            break;
+        }
     if (v->dragging) {                                   // auto-scroll near the strip ends
         float sp = v->mouseX < v->viewR.x + 30 ? -8.f : v->mouseX > v->viewR.x + v->viewR.w - 30 ? 8.f : 0.f;
         if (sp) { v->target = std::clamp(v->scroll + sp, 0.f, maxScroll(*v)); v->scroll = v->target; v->dropAt = dropIndex(*v, dragLeft(*v)); layout(*v); k->invalidate(); }
@@ -1507,6 +1520,18 @@ void start()
 void shutdown()
 {
     for (ZoneHost* h : g_hosts) shutdownHost(*h);
+}
+
+// A light never changes the width, current tab or scroll position.
+void lightChanged(uint32_t zone, const std::string& id, int32_t light)
+{
+    for (HostView* v : hostFor(zone).views)
+        for (TabBox& t : v->tabs)
+            if (t.id == id) {
+                t.light = light;
+                v->self->invalidate();
+                break;
+            }
 }
 
 void changed(uint32_t zone)

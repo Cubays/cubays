@@ -6,7 +6,10 @@
 #include <string>
 #include <vector>
 #include <cubays/cubays.h>
+#include <cubays/service_popup.h>
 #include "scene.h"
+
+namespace cucu { class Canvas; }
 
 namespace preview {
 
@@ -26,6 +29,13 @@ public:
     void setPostTarget(HWND hwnd, UINT msg);
     void drainPostQueue();
 
+    void setOwnerHwnd(HWND hwnd) { ownerHwnd_ = hwnd; }
+    void setViewportSize(float w, float h) { viewportW_ = w; viewportH_ = h; }
+    CuView mockView() const;
+    const CuHost* initStandalone(HWND ownerHwnd, const std::string& modId = "standalone",
+                                 const std::string& lang = "en", float viewW = 1280.f, float viewH = 800.f);
+    const CuHost* host() const;
+
     // Virtualize mouse capture & focus in scripted shot mode so OS focus does not
     // interrupt drags on the hidden canvas window.
     void setVirtualInput(bool on) { virtualInput_ = on; }
@@ -34,6 +44,15 @@ public:
                  bool* sharingViolation = nullptr);
     void beginExit();
     void freeModule();
+
+    void closeAllPopups();
+    std::vector<CuCanvas> openPopups(bool shownOnly = false) const;
+    bool sendPopupMouse(CuCanvas c, CuMouseKind kind, CuPoint posDip, int button = 0,
+                        int modifiers = 0, float wheelY = 0.f, float wheelX = 0.f);
+    bool renderPopupPng(CuCanvas c, const std::wstring& outPath,
+                        unsigned int* outW = nullptr, unsigned int* outH = nullptr);
+    bool renderPopupsComposited(const std::wstring& outPath, int pad = 0,
+                                unsigned int* outW = nullptr, unsigned int* outH = nullptr);
 
     void notifyEvent(CuEvent ev);
     void scheduleEvent(CuEvent ev);
@@ -60,6 +79,15 @@ private:
         CuRect vp{};
         CuEmbedEventFn onEvent = nullptr;
         void* user = nullptr;
+    };
+    struct PopupEntry {
+        cucu::Canvas* canvas = nullptr;
+        std::string modId;
+        uint32_t flags = 0;
+        CuRect rect{};
+        RECT screenRect{};
+        bool shown = false;
+        std::vector<uint32_t> keys;
     };
 
     static PreviewHost* instance_;
@@ -101,12 +129,19 @@ private:
 
     HWND postTarget_ = nullptr;
     UINT postMsg_ = 0;
+    HWND ownerHwnd_ = nullptr;
+    float viewportW_ = 1280.f;
+    float viewportH_ = 800.f;
+    std::vector<PopupEntry> popups_;
     CRITICAL_SECTION postCs_{};
     std::vector<PostTask> postQueue_;
     std::vector<CuEvent> pendingEvents_;
     std::map<CuInsert, bool> pendingActive_;
     std::map<CuInsert, bool> pendingBypassed_;
 
+    void populateHostTable(HostTable* t);
+    bool computePopupScreenRect(const CuRect& rect, RECT& outScreen) const;
+    void onPopupClosed(cucu::Canvas* c);
     void assignHandles(const Scene& next, bool keep, CuTrack& track, std::vector<CuInsert>& inserts);
     void commitStagedScene();
     bool commitPendingInserts();
@@ -212,6 +247,12 @@ private:
 
     static void apiCanvasSetTooltip(CuCanvas c, const char* utf8, const CuRect* anchorDip);
     static int  apiCubaseTranslate(const char* englishKey, char* buf, int cap);
+    static const void* apiService(const CuHost* self, const char* name, uint32_t version);
+
+    static int apiPopupOpen(const CuHost* self, const CuPopupDesc* desc, CuCanvas* out);
+    static int apiPopupPlace(const CuHost* self, CuCanvas popup, CuView view, const CuRect* rect);
+    static int apiPopupClose(const CuHost* self, CuCanvas popup);
+    static int apiPopupSpace(CuView view, CuRect* shown, CuRect* window);
 };
 
 } // namespace preview

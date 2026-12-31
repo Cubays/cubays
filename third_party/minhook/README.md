@@ -6,6 +6,11 @@ The Minimalistic x86/x64 API Hooking Library for Windows
 
 [https://www.codeproject.com/articles/MinHook-The-Minimalistic-x-x-API-Hooking-Libra](https://web.archive.org/web/20260130063806/https://www.codeproject.com/articles/MinHook-The-Minimalistic-x-x-API-Hooking-Libra#comments-section)
 
+### Changes in Cubays
+
+- `src/hook.c`, `ProcessThreadIPs`: `GetThreadContext` is replaced by `cuGetSuspendedContext` (Cubays `loader/src/thread_context.h`), so that a low-priority thread on a busy machine does not hold up `Freeze` for seconds. Two lines, marked `Cubays:`.
+- Known limit, unchanged: a thread that `Freeze` cannot open, suspend or read is skipped without a word, and threads are listed only once.
+
 ### Version history
 
 - **v1.3.4 - 28 Mar 2025**

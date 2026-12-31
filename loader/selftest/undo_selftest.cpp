@@ -306,6 +306,15 @@ static void testUtf8()
     CHECK(!utf8ToUtf16("abcde", 4, o));                  // longer than the limit
 }
 
+static void testRowTime()
+{
+    constexpr long kEast8 = -8 * 3600, kWest5 = 5 * 3600;
+    const auto kept = [](int local, long timezone) { return int32_t(local + timezone); };       // as Cubase does it
+    CHECK(kept(30 * 60, kEast8) == -27000 && localSecondOfDay(-27000, kEast8) == 30 * 60);      // 00:30
+    for (int local : { 0, 1, 3 * 3600 + 7, 8 * 3600 - 1, 8 * 3600, 15 * 3600, 24 * 3600 - 1 })
+        for (long timezone : { kEast8, kWest5, 0L, -(5 * 3600L + 1800), -14 * 3600L }) CHECK(localSecondOfDay(kept(local, timezone), timezone) == local);
+}
+
 int main()
 {
     testTable();
@@ -313,6 +322,7 @@ int main()
     testPlans();
     testPdata();
     testUtf8();
+    testRowTime();
     std::printf("undo selftest: %d checks, %d failed\n", g_run, g_fail);
     return g_fail ? 1 : 0;
 }

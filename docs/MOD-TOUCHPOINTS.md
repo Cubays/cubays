@@ -13,18 +13,27 @@ Mods covered: `cuantify`, `currentern`. Cubase build: `16.0.10.208`.
 
 | Mod | Functions | Code patches | Vtable slots | Classes | Other numbers |
 |---|---|---|---|---|---|
-| `cuantify` | 68 | 0 | 82 | 21 | 123 |
+| `cuantify` | 135 | 0 | 95 | 26 | 169 |
 | `currentern` | 147 | 22 | 3 | 7 | 237 |
 
 **Shared functions** (touched by two or more mods)
 
 | Cubase function | Mods: how | Core |
 |---|---|---|
+| `DrawDevice::destroyFont` | cuantify: call; currentern: call | map |
+| `DrawDevice::drawText` | cuantify: call; currentern: call | map |
+| `DrawDevice::measureText` | cuantify: call; currentern: call | hooked |
+| `DrawDevice::setFont` | cuantify: call; currentern: call | map |
 | `EditStep::undo` | cuantify: hook; currentern: call | map |
 | `FString::assign` | cuantify: call; currentern: call | map |
+| `FString::dtor` | cuantify: call; currentern: call | map |
+| `gFontManager` | cuantify: read; currentern: read | map |
 | `GSizeManipulator::endManipulation` | cuantify: hook; currentern: hook | map |
 | `GTK::Pen::ctor` | cuantify: call; currentern: call | map |
 | `GTK::PortDevice::frameRect` | cuantify: call; currentern: call | map |
+| `GUndoManager::addDoneAction` | cuantify: hook; currentern: hook | map |
+| `UColorObj::dtor` | cuantify: call; currentern: call | map |
+| `UFont::ctor` | cuantify: call; currentern: call | map |
 
 The same function under different names: `MLengthCommand::doIt` (cuantify) = `MSizeCommand::doUndo` (currentern); `DrawDevice::makeBrush` (currentern) = `GTK::Brush::ctor` (cuantify); `DrawDevice::makePen` (currentern) = `GTK::Pen::ctor` (cuantify, currentern).
 
@@ -39,6 +48,7 @@ The same function under different names: `MLengthCommand::doIt` (cuantify) = `MS
 | `paint` | `cuantify`, `currentern` |
 | `pattern` | `currentern` |
 | `pattern_editor` | `currentern` |
+| `range_tool` | `cuantify` |
 
 **All functions touched**
 
@@ -53,26 +63,26 @@ The same function under different names: `MLengthCommand::doIt` (cuantify) = `MS
 | `Binding::IntValue::setInt` | cuantify: hook | map |
 | `CmDLinkedList::iterNext` | currentern: call | map |
 | `Cubase::operatorNew` | currentern: call | map |
-| `DrawDevice::destroyFont` | currentern: call | map |
-| `DrawDevice::drawText` | currentern: call | map |
+| `DrawDevice::destroyFont` | cuantify: call; currentern: call | map |
+| `DrawDevice::drawText` | cuantify: call; currentern: call | map |
 | `DrawDevice::fillRect` | currentern: call | map |
 | `DrawDevice::lineTo` | currentern: call | map |
 | `DrawDevice::makeBrush` | currentern: call | map |
 | `DrawDevice::makeColor` | currentern: call | map |
 | `DrawDevice::makePen` | currentern: call | map |
-| `DrawDevice::measureText` | currentern: call | hooked |
+| `DrawDevice::measureText` | cuantify: call; currentern: call | hooked |
 | `DrawDevice::moveTo` | currentern: call | map |
-| `DrawDevice::setFont` | currentern: call | map |
+| `DrawDevice::setFont` | cuantify: call; currentern: call | map |
 | `DrawDevice::strokeRect` | currentern: call | map |
 | `EditStep::redo` | cuantify: hook | map |
 | `EditStep::undo` | cuantify: hook; currentern: call | map |
 | `FObject::copyBase` | currentern: call | map |
 | `FString::assign` | cuantify: call; currentern: call | map |
 | `FString::ctor` | currentern: call | map |
-| `FString::dtor` | currentern: call | map |
+| `FString::dtor` | cuantify: call; currentern: call | map |
 | `GAction::addCommand` | currentern: call | map |
 | `GAction::ctor` | currentern: call | map |
-| `gFontManager` | currentern: read | map |
+| `gFontManager` | cuantify: read; currentern: read | map |
 | `gMidiSetup` | cuantify: read | map |
 | `GSizeManipulator::endManipulation` | cuantify: hook; currentern: hook | map |
 | `GTK::Brush::ctor` | cuantify: call | map |
@@ -81,28 +91,64 @@ The same function under different names: `MLengthCommand::doIt` (cuantify) = `MS
 | `GTK::PortDevice::frameRect` | cuantify: call; currentern: call | map |
 | `GTK::PortDevice::getClip` | cuantify: call | map |
 | `GTK::PortDevice::setClip` | cuantify: call | map |
+| `GTool::addOption` | cuantify: call | not in map |
+| `GTool::optionMenu` | cuantify: hook | not in map |
+| `GToolController::loadState` | cuantify: hook | not in map |
+| `GToolController::saveState` | cuantify: hook | not in map |
 | `gTransposeDisplayFlag` | cuantify: read | map |
-| `GUndoManager::addDoneAction` | currentern: hook | map |
+| `GUndoManager::addDoneAction` | cuantify: hook; currentern: hook | map |
 | `GViewer::onKeyDown` | cuantify: hook | map |
 | `GViewer::onKeyUp` | cuantify: hook | map |
 | `GViewer::setTool` | cuantify: hook | map |
+| `KeyAndDrumViewerEventImage::noteLabel` | cuantify: call | not in map |
+| `KeyEditor::buildTools` | cuantify: hook | not in map |
 | `ListenerList::add` | cuantify: call | map |
 | `ListenerList::remove` | cuantify: call | map |
+| `Lyrics::noteOfLyric` | cuantify: call | not in map |
 | `MEditContext::getActive` | cuantify: call | map |
 | `MEditContext::partToProject` | cuantify: call | map |
 | `MEditContext::projectToPart` | cuantify: call | map |
 | `MEvent::getTrack` | currentern: call | map |
 | `MEventInfoController::update` | cuantify: hook | map |
-| `MEventViewer::drawEvent` | currentern: hook, call | map |
+| `MEventIterator::setFilter` | cuantify: hook | not in map |
+| `MEventViewer::drawEvent` | currentern: hook, call | hooked |
+| `MidiEdit::deleteNotes` | cuantify: call | not in map |
+| `MidiEdit::deleteOverlaps` | cuantify: call | not in map |
+| `MidiEdit::fixedLengths` | cuantify: call | not in map |
+| `MidiEdit::fixedVelocity` | cuantify: call | not in map |
+| `MidiEdit::freezeLength` | cuantify: call | not in map |
+| `MidiEdit::freezeQuantize` | cuantify: call | not in map |
+| `MidiEdit::legato` | cuantify: call | not in map |
+| `MidiEdit::legatoSliding` | cuantify: call | not in map |
+| `MidiEdit::logicalPreset` | cuantify: call | not in map |
+| `MidiEdit::mapToChordTrack` | cuantify: call | not in map |
+| `MidiEdit::mirror` | cuantify: call | not in map |
+| `MidiEdit::oNoteConversion` | cuantify: call | not in map |
+| `MidiEdit::quantize` | cuantify: call | not in map |
+| `MidiEdit::quantizeEnds` | cuantify: call | not in map |
+| `MidiEdit::quantizeLengths` | cuantify: call | not in map |
+| `MidiEdit::restrictPolyphony` | cuantify: call | not in map |
+| `MidiEdit::reverse` | cuantify: call | not in map |
+| `MidiEdit::transpose` | cuantify: call | not in map |
+| `MidiEdit::undoQuantize` | cuantify: call | not in map |
+| `MidiEdit::velocity` | cuantify: call | not in map |
+| `MidiEventGroups::add` | cuantify: hook | not in map |
+| `MidiEventGroups::filterFor` | cuantify: hook | not in map |
 | `MidiNoteInsertionManipulator::Adapter::run` | cuantify: hook | map |
 | `MidiNoteInsertionManipulator::computePitch` | cuantify: hook | map |
 | `MidiNoteInsertionManipulator::insertNote` | cuantify: call | map |
 | `MidiNoteInsertionManipulator::onDragLength` | cuantify: hook | map |
 | `MidiNoteInsertionManipulator::onMove` | cuantify: hook | map |
 | `MidiNoteInsertionManipulator::onStart` | cuantify: hook | map |
+| `MidiRangeDisplays::press` | cuantify: hook | not in map |
 | `MLengthCommand::doIt` | cuantify: hook | map |
 | `MMidiCVerticalCommand::doIt` | cuantify: hook | map |
+| `MMidiEditMethods::perform` | cuantify: hook | not in map |
 | `MMidiNote::ctor` | cuantify: call | map |
+| `MMidiPartEditMethods::deleteTime` | cuantify: hook | not in map |
+| `MMidiPartEditMethods::insertTime` | cuantify: hook | not in map |
+| `MMidiPartEditMethods::removeEvents` | cuantify: hook | not in map |
+| `MPart::newEventIterator` | cuantify: hook | not in map |
 | `MSelection::listeners` | cuantify: call | map |
 | `MSizeCommand::doUndo` | currentern: call | map |
 | `MSwitchPatternCommand::ctor` | currentern: call | map |
@@ -110,6 +156,7 @@ The same function under different names: `MLengthCommand::doIt` (cuantify) = `MS
 | `MTimePos::dtor` | cuantify: call | map |
 | `MTimeScale::pixelToTime` | cuantify: call | map |
 | `MTimeScale::timeToPixel` | cuantify: call | map |
+| `MTimeView::onToolConfigure` | cuantify: hook | not in map |
 | `MTimeView::postSelChange` | cuantify: hook | map |
 | `Pattern::canDoubleLength` | currentern: patch | map |
 | `Pattern::canDoubleResolution` | currentern: patch | map |
@@ -170,7 +217,7 @@ The same function under different names: `MLengthCommand::doIt` (cuantify) = `MS
 | `PDirectSizeEventManipulator::onDirectManipulation` | cuantify: hook | map |
 | `PKeyEditViewer::doCurveManipulation` | cuantify: hook | map |
 | `PKeyEditViewer::drawEvents` | cuantify: hook | map |
-| `PKeyEditViewer::dtor` | cuantify: hook | map |
+| `PKeyEditViewer::dtor` | cuantify: hook | hooked |
 | `PKeyEditViewer::onPaintMove` | cuantify: hook | map |
 | `PlayheadState::getGlobalStep` | currentern: call | map |
 | `PlayheadState::getLaneStep` | currentern: call | map |
@@ -188,12 +235,32 @@ The same function under different names: `MLengthCommand::doIt` (cuantify) = `MS
 | `PMidiSetup::write` | cuantify: hook | map |
 | `PMidiSetup::writePrefs` | cuantify: hook | map |
 | `PMidiSetup::writeProject` | cuantify: hook | map |
+| `PMidiViewer::buildRangeFilter` | cuantify: hook | not in map |
+| `PMidiViewer::createRangeTransfer` | cuantify: hook | not in map |
+| `PMidiViewer::drawEvent` | cuantify: hook | not in map |
+| `PMidiViewer::drawRangeShade` | cuantify: hook | not in map |
 | `PMidiViewer::getEventColor` | cuantify: call | map |
 | `PMidiViewer::getInsertLength` | cuantify: hook | map |
 | `PMidiViewer::getInsertVelocity` | cuantify: hook | map |
+| `PMidiViewer::onManipulatorMove` | cuantify: hook | not in map |
 | `PMidiViewer::onMouseDown` | cuantify: hook | map |
 | `PMidiViewer::onMouseLeave` | cuantify: hook | map |
 | `PMidiViewer::onMouseMove` | cuantify: hook | map |
+| `PMidiViewer::rangeExcludesNotes` | cuantify: hook | not in map |
+| `PRangeSelection::assign` | cuantify: hook | not in map |
+| `PRangeSelection::changed` | cuantify: hook | not in map |
+| `PRangeSelection::clone` | cuantify: hook | not in map |
+| `PRangeSelection::dtor` | cuantify: hook | not in map |
+| `PRangeSelection::fullVertical` | cuantify: call | not in map |
+| `PRangeSelection::repaint` | cuantify: call | not in map |
+| `PRangeSelection::screenRect` | cuantify: call | not in map |
+| `PRangeSelection::setSpan` | cuantify: call | not in map |
+| `PRangeSelection::toViewTime` | cuantify: call | not in map |
+| `PRangeSelectManipulator::ctor` | cuantify: call | not in map |
+| `PRangeSelectTool::clone` | cuantify: hook | not in map |
+| `PRangeSelectTool::ctor` | cuantify: hook | not in map |
+| `PRangeSelectTool::dtor` | cuantify: hook | not in map |
+| `PRangeSelectTool::updateHover` | cuantify: hook | not in map |
 | `PropertyView::getStepRectSimple` | currentern: call | map |
 | `PropertyView::getStepRectTied` | currentern: call | map |
 | `PropertyViewRenderer::draw` | currentern: hook | map |
@@ -241,8 +308,9 @@ The same function under different names: `MLengthCommand::doIt` (cuantify) = `MS
 | `UBrush::ctorTheme` | currentern: call | map |
 | `UBrush::dtor` | currentern: call | map |
 | `UBrush::vftable` | currentern: read | map |
-| `UColorObj::dtor` | currentern: call | map |
-| `UFont::ctor` | currentern: call | map |
+| `UColorObj::dtor` | cuantify: call; currentern: call | map |
+| `UFont::ctor` | cuantify: call; currentern: call | map |
+| `UMenu::popup` | cuantify: hook | map |
 | `UPen::ctor` | currentern: call | map |
 | `UPen::destroySimple` | currentern: call | map |
 | `UPen::dtor` | currentern: call | map |
@@ -262,9 +330,12 @@ The same function under different names: `MLengthCommand::doIt` (cuantify) = `MS
 | `Binding::IntValue` | cuantify: type check |
 | `Binding::Value` | cuantify: type check |
 | `CmDLinkedList` | cuantify: vtable |
+| `CmLinkedList` | cuantify: vtable |
 | `GDrawTool` | cuantify: type check |
 | `GSelectTool` | cuantify: type check |
+| `Lyrics::LyricMEventFilter` | cuantify: vtable |
 | `MEditContext` | cuantify: type check, vtable |
+| `MEventClassFilter` | cuantify: vtable |
 | `MidiViewerAdapter` | cuantify: vtable |
 | `MInsertCommand` | cuantify: type check, vtable |
 | `MMacroCommand` | currentern: type check |
@@ -283,10 +354,12 @@ The same function under different names: `MLengthCommand::doIt` (cuantify) = `MS
 | `PMidiControllerView` | cuantify: type check, vtable |
 | `PMidiViewer` | cuantify: type check, vtable |
 | `PNewListViewer` | cuantify: vtable |
+| `PRangeSelection` | cuantify: type check, vtable |
+| `PRangeSelectManipulator` | cuantify: type check |
 | `PSizeEventManipulator` | currentern: vtable |
 | `PSizingStringFeedback` | currentern: vtable |
 | `PSNAEditLayer` | cuantify: vtable |
 | `PTrackViewList` | currentern: vtable |
 
-Core: *hooked* = the core hooks the function (see above), *map* = it is in the core's symbol map, *not in map* = the mod brings its own address. Field offsets, sizes, flags and slot numbers are not listed here; the scanner's text report lists the ones several mods use (3 now).
+Core: *hooked* = the core hooks the function (see above), *map* = it is in the core's symbol map, *not in map* = the mod brings its own address. Field offsets, sizes, flags and slot numbers are not listed here; the scanner's text report lists the ones several mods use (5 now).
 <!-- reuse-scan:end -->

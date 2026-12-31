@@ -64,6 +64,7 @@ using OwnerZonesChangedFn = void (*)(const std::string& ownerMod, uint32_t suppo
 void setModHooks(PreferredZoneFn prefFn, OwnerZonesChangedFn changedFn);
 
 // ---- for the Cubays host tabs ----
+bool setLight(const std::string& owner, const std::string& id, int32_t light);
 struct TabInfo {
     std::string id, owner, title;   // title UTF-8
     int priority = 0;
@@ -71,6 +72,7 @@ struct TabInfo {
     uint32_t supportedZones = CU_ZONE_LOWER;
     bool canvas = false;            // can sit in the sub-tab strip
     bool native = false;            // registered in Cubase's tab bar right now
+    int32_t light = 0;
     bool bound = false;             // the owning mod is loaded
 };
 std::vector<TabInfo> tabs(uint32_t zone = CU_ZONE_LOWER);          // mod tabs in `zone` (not host tabs)

@@ -434,6 +434,19 @@ bool runShotScript(preview::PreviewHost& host, cucu::Canvas* canvas, const CuCan
         }
         shots.push_back({ rawName, file, w, h, how });
         printf("Shot '%s' (%s, %ux%u) -> %s\n", rawName.c_str(), how, w, h, cucu::narrow(full).c_str());
+
+        auto popups = host.openPopups(/*shownOnly=*/true);
+        for (size_t i = 0; i < popups.size(); ++i) {
+            std::string pFile = safe + "-popup-" + std::to_string(i) + ".png";
+            std::wstring pFull = (std::filesystem::path(outDir) / cucu::widen(pFile)).wstring();
+            UINT pw = 0, ph = 0;
+            if (!host.renderPopupPng(popups[i], pFull, &pw, &ph)) {
+                fprintf(stderr, "Shot '%s' popup %zu failed\n", rawName.c_str(), i);
+                ok = false;
+            } else {
+                printf("Shot '%s' popup %zu (%ux%u) -> %s\n", rawName.c_str(), i, pw, ph, cucu::narrow(pFull).c_str());
+            }
+        }
     };
 
     for (const auto& st : steps) {
@@ -661,6 +674,8 @@ int wmain(int argc, wchar_t** argv)
     }
 
     host.setPostTarget(topHwnd, kMsgPostUi);
+    host.setOwnerHwnd(topHwnd);
+    host.setViewportSize(scene.width, scene.height);
 
     UINT actualDpi = GetDpiForWindow(topHwnd);
     float actualScale = actualDpi ? actualDpi / 96.f : 1.f;

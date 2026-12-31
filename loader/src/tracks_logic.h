@@ -19,6 +19,10 @@ const char* kindName(Kind k);
 // channel (switched off) keeps `last`, the kind it had when it had one (Other when never seen with one).
 Kind classify(std::string_view eventClass, std::string_view deviceClass, Kind last = Kind::Other);
 
+// A row of the Track List that is no track but shows a part of the track above it: an automation lane, or a lane of a
+// Track Version or of a track's takes. Tempo, signature, marker and the other special tracks are tracks.
+bool isLane(std::string_view eventClass);
+
 // A watched track after a refresh.
 enum class Life {
     Listed,     // in the Track List walk: alive (with or without a channel: Disable Track keeps it listed)

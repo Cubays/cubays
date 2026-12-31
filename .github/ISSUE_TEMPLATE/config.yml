@@ -2,4 +2,10 @@ blank_issues_enabled: false
 contact_links:
   - name: How to propose a core service
     url: https://github.com/Cubays/cubays/blob/main/docs/MODS.md#proposing-a-core-service
-    about: Read this first. Proposals are issues made with the Service proposal form; pull requests are read as proposals.
+    about: Read this first. A proposal is an issue made with the Service proposal form, not a pull request.
+  - name: Ideas and votes
+    url: https://github.com/Cubays/cubays/discussions/categories/ideas
+    about: Suggest something Cubays could do. Look for it first and upvote it.
+  - name: Questions
+    url: https://github.com/Cubays/cubays/discussions/categories/q-a
+    about: Ask a question, or ask before you start something big.

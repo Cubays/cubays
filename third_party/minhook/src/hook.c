@@ -33,6 +33,7 @@
 #include "../include/MinHook.h"
 #include "buffer.h"
 #include "trampoline.h"
+#include "thread_context.h" // Cubays: cuGetSuspendedContext (loader/src)
 
 #ifndef ARRAYSIZE
     #define ARRAYSIZE(A) (sizeof(A)/sizeof((A)[0]))
@@ -210,7 +211,7 @@ static VOID ProcessThreadIPs(HANDLE hThread, UINT pos, UINT action)
     UINT count;
 
     c.ContextFlags = CONTEXT_CONTROL;
-    if (!GetThreadContext(hThread, &c))
+    if (!cuGetSuspendedContext(hThread, &c)) // Cubays: was GetThreadContext
         return;
 
     if (pos == ALL_HOOKS_POS)

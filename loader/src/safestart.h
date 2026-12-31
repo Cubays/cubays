@@ -4,9 +4,11 @@
 // Crash sentinel, guard prompt and deliberate safe start.
 //
 // %APPDATA%\Cubays\session.dat is a small memory-mapped file the core opens in runtimeStart and deletes last in
-// runtimeStop. The innermost real mod callback on the UI thread (callGuarded) writes its mod id into the mapping (a memory write,
-// no I/O; the page survives a process crash). Found at the next start, it means the last session ended without
-// Cubays stopping: with a mod id, that mod's callback was running; without one, an unclean exit is counted.
+// runtimeStop; while another process holds that name (an older Cubase that hung while closing) the session records into
+// session.<pid>.dat (sentinel_logic.h). The innermost real mod callback on the UI thread (callGuarded) writes its mod id
+// into the mapping (a memory write, no I/O; the page survives a process crash). Found at the next start with its Cubase
+// gone, it means the last session ended without Cubays stopping: with a mod id, that mod's callback was running; without
+// one, an unclean exit is counted.
 // Then, before any mod loads, the guard prompt names the mod (or the count) and offers: start without that mod (it
 // goes onto mods.json "crashed", switched on again by hand on the Mods page), start without mods (this session only),
 // start normally. Closing it takes the default: the thresholds above.

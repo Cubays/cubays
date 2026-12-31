@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <map>
 #include <mutex>
 #include <new>
@@ -15,6 +16,7 @@
 #include "cubase.h"
 #include "hooks.h"
 #include "log.h"
+#include "mixer_jobs.h"
 #include "mods.h"
 #include "runtime.h"
 #include "symbols.h"
@@ -52,6 +54,8 @@ struct Api {
     int32_t grpBegin = -1, grpEnd = -1;
     uintptr_t imageBase = 0;
     size_t imageSize = 0;
+    uintptr_t vtBatch = 0;        // of the bracket around several undos; 0: left out
+    int32_t iumBatch = -1, batchRun = -1;
     std::vector<Span> spans;      // .pdata chunks of GUndoManager::undo / redo and GAction::undo / redo
 };
 Api g_api;
@@ -789,6 +793,16 @@ bool init(std::string& why)
     a.sysScopeDtor = reinterpret_cast<decltype(a.sysScopeDtor)>(slotOf(a.vtSysScope, 1));
     if (!a.sysScopeDtor) { why = "ChangeFollower::SystemCallScope dtor slot missing"; return false; }
 
+    // Without it several rows are undone all the same, and Cubase's windows follow each one.
+    a.vtBatch = sym::get("GUndoManager::vftableBatch");
+    a.iumBatch = sym::off("IUndoManager.vslot.batch");
+    a.batchRun = sym::off("IUndoBatch.vslot.run");
+    if (!a.vtBatch || a.iumBatch < 0 || a.batchRun < 0 || hooks::vtableSlots(a.vtIum) <= (size_t)a.iumBatch ||
+        hooks::vtableSlots(a.vtBatch) <= (size_t)a.batchRun || !rttiIs(a.vtBatch, (uint32_t)sym::off("GUndoManager.batch"), kMgr)) {
+        CU_LOGW("Edit History: the bracket around several undos is not as expected on this build, left out");
+        a.vtBatch = 0;
+    }
+
     // .pdata chunks of Cubase's four undo / redo functions (GUndoManager::undo/redo and EditStep::undo/redo; each is split in three chained chunks).
     auto* nt = (const IMAGE_NT_HEADERS64*)(a.imageBase + ((const IMAGE_DOS_HEADER*)a.imageBase)->e_lfanew);
     const IMAGE_DATA_DIRECTORY& ex = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
@@ -892,6 +906,7 @@ int push(const CuHost* self, const char* nameUtf8, const void* data, size_t size
     void* ium = activeIum();
     if (!ium) return CU_UNDO_NO_PROJECT;
     bool inGroup = openAction(ium) != nullptr;            // absorbed: the outermost endGroup titles the step
+    if (!inGroup) forgetReplaced();                       // the new row frees the ones of Redo
     std::u16string title;
     if (!inGroup && (!nameUtf8 || !utf8ToUtf16(nameUtf8, 4096, title) || title.empty())) return CU_UNDO_BAD_ARG;
 
@@ -961,6 +976,7 @@ int groupBegin(const CuHost* self)
     }
     void* grp = groupingOf(ium);
     if (!grp) return CU_UNDO_FAILED;
+    if (!openAction(ium)) forgetReplaced();               // the new row frees the ones of Redo
     if (!beginGroup(grp) || !openAction(ium)) {
         CU_LOGE("[%s] Edit History: Cubase did not open the group", c.id.c_str());
         return CU_UNDO_FAILED;
@@ -1021,6 +1037,11 @@ int groupEnd(const CuHost* self, const char* nameUtf8)
     return rc;
 }
 
+void forgetReplaced()
+{
+    if (auto forget = sym::fn<void(__fastcall*)()>("MReplaceCommand::forgetAll")) forget();
+}
+
 int groupAbort(const CuHost* self, int rollback)
 {
     Caller c;
@@ -1075,6 +1096,14 @@ int groupAbort(const CuHost* self, int rollback)
         rc = CU_UNDO_FAILED;
         break;
     case AbortPlan::Rollback: {
+        // A track made in the group goes now, and a job that still waits would fault on its channel.
+        if (!mixer_jobs::runWaiting()) {
+            CU_LOGE("[%s] undoGroupAbort: Cubase is still in a change of the MixConsole - committed under the mod's name", c.id.c_str());
+            p = popLevel(ms);
+            endGroup(grp, fb.c_str());
+            rc = CU_UNDO_FAILED;
+            break;
+        }
         // A throwaway group takes whatever the undo of the targets records (never origOpen's list mid-iteration, never
         // the tree); depth stays, so Ctrl+Z stays blocked.
         void* tmp = newAction();
@@ -1088,6 +1117,7 @@ int groupAbort(const CuHost* self, int rollback)
         objAddRef(tmp);                                   // ours, besides the open-group slot's
         int saved = groupDepth(ium);
         wr<void*>(mgr, g_api.mgrOpen, tmp);
+        forgetReplaced();
         uint8_t undone = undoInSwap(mgr, open, saved);    // GAction::undo: reverse order, rolls a failed pass back
         // A rule-breaking callback or ticker during the rollback may have force-closed or orphaned the group; never
         // pop an empty level or call clearTargets / endGroup on a closed or dead manager (N1).
@@ -1116,6 +1146,7 @@ int groupAbort(const CuHost* self, int rollback)
         wr<void*>(mgr, g_api.mgrOpen, open);
         wr<int32_t>(mgr, g_api.mgrDepth, saved);
         if (undone) {
+            forgetReplaced();
             clearTargets(open);                           // freeFn of the absorbed entries runs here
             endGroup(grp, nullptr);
         } else {
@@ -1204,5 +1235,138 @@ bool hasOpenGroup()
     if (!onUiThread()) return false;
     return g_st->openLevels > 0;
 }
+
+// ------------------------------------------------------------------ cubays.exp.arrange
+bool groupOpenNow()
+{
+    void* ium = onUiThread() && g_avail == 1 ? activeIum() : nullptr;
+    return ium && openAction(ium);
+}
+
+bool groupOpenOf(const std::string& modId)
+{
+    if (!onUiThread()) return false;
+    auto it = g_st->mods.find(modId);
+    return it != g_st->mods.end() && !it->second.levels.empty();
+}
+
+const void* openGroupAction()
+{
+    void* ium = onUiThread() && g_avail == 1 ? activeIum() : nullptr;
+    return ium ? openAction(ium) : nullptr;
+}
+
+const void* nextRow(bool redo, std::string* titleUtf8)
+{
+    void* ium = onUiThread() && g_avail == 1 ? activeIum() : nullptr;
+    int32_t slot = sym::off(redo ? "IUndoManager.vslot.getTopRedo" : "IUndoManager.vslot.getTopAction", -1);
+    if (!ium || slot < 0) return nullptr;
+    void* action = cb::vcall<void*>(ium, slot);
+    if (action && titleUtf8) {
+        int32_t title = sym::off("GAction.title", -1);
+        *titleUtf8 = title > 0 ? cb::fstringText((char*)action + title) : std::string();
+    }
+    return action;
+}
+
+bool undoNextRow(const void* row)
+{
+    void* ium = onUiThread() && g_avail == 1 ? activeIum() : nullptr;
+    int32_t blocked = sym::off("IUndoManager.vslot.isBlocked", -1);
+    if (!row || !ium || blocked < 0 || cb::vcall<uint8_t>(ium, blocked) || nextRow(false) != row) return false;
+    forgetReplaced();
+    return cb::vcall<uint8_t>(ium, g_api.iumUndo) != 0;
+}
+
+static void* batchOf(void* ium)
+{
+    void* batch = g_api.vtBatch ? cb::vcall<void*>(ium, g_api.iumBatch) : nullptr;
+    return batch && rd<uintptr_t>(batch, 0) == g_api.vtBatch ? batch : nullptr;
+}
+
+// Stops where the next row is not the one that is meant.
+static int undoTimes(void* ium, void* batch, const void* const* rows, int count, bool& busy, bool (*goOn)())
+{
+    int done = 0;
+    if (batch) cb::vcall<void>(batch, g_api.batchRun, uint8_t(1));
+    __try {
+        while (done < count) {
+            busy = (done && goOn && !goOn()) || !mixer_jobs::runWaiting();      // each time: the row can take a track away
+            if (busy || nextRow(false) != rows[done]) break;
+            forgetReplaced();
+            if (!cb::vcall<uint8_t>(ium, g_api.iumUndo)) break;
+            ++done;
+        }
+    }
+    __finally {
+        if (batch) cb::vcall<void>(batch, g_api.batchRun, uint8_t(0));
+    }
+    return done;
+}
+
+int undoRows(const std::vector<const void*>& rows, bool& busy, bool (*goOn)())
+{
+    void* ium = onUiThread() && g_avail == 1 ? activeIum() : nullptr;
+    const int32_t blocked = sym::off("IUndoManager.vslot.isBlocked", -1);
+    busy = false;
+    if (rows.empty() || !ium || blocked < 0 || cb::vcall<uint8_t>(ium, blocked)) return 0;
+    return undoTimes(ium, rows.size() > 1 ? batchOf(ium) : nullptr, rows.data(), (int)rows.size(), busy, goOn);
+}
+
+static HistoryRow historyRow(void* action, bool done, long timezone)
+{
+    HistoryRow r;
+    r.action = action;
+    r.done = done;
+    r.secondOfDay = undologic::localSecondOfDay(rd<int32_t>(action, sym::off("GAction.secondOfDay")), timezone);
+    const int32_t title = sym::off("GAction.title", -1);
+    if (title > 0) r.title = cb::fstringText((char*)action + title);
+    for (int i = 0, n = targetCount(action); i < n && r.pushedBy.empty(); ++i) {
+        void* target = targetAt(action, i);
+        if (!isOurs(target)) continue;
+        std::lock_guard<LoaderMutex> lk(g_undoMx);
+        if (const undologic::Entry* e = g_st->table.find(targetOf(target)->entry); e && e->alive) r.pushedBy = e->modId;
+    }
+    return r;
+}
+
+void* activeManager() { return onUiThread() && g_avail == 1 ? activeIum() : nullptr; }
+std::vector<HistoryRow> historyRows() { return historyRowsOf(activeManager()); }
+
+static std::vector<HistoryRow> readRows(void* ium, bool endsOnly)
+{
+    const int32_t at = sym::off("GUndoManager.currentNode"), below = sym::off("GActionNode.parent"), above = sym::off("GActionNode.activeChild");
+    const int32_t action = sym::off("GActionNode.action");
+    std::vector<HistoryRow> rows;
+    if (!ium || at < 0 || below < 0 || above < 0 || action < 0) return rows;
+    void* const now = rd<void*>(mgrOf(ium), at);
+    long timezone = 0;                   // Cubase's own: it uses the same C library
+    _tzset();
+    _get_timezone(&timezone);
+    std::vector<void*> undone;
+    for (void* node = rd<void*>(now, above); node; node = rd<void*>(node, above))
+        if (void* a = rd<void*>(node, action)) undone.push_back(a);
+    if (endsOnly && undone.size() > 2) undone.erase(undone.begin() + 1, undone.end() - 1);
+    for (auto a = undone.rbegin(); a != undone.rend(); ++a) rows.push_back(historyRow(*a, false, timezone));
+    for (void* node = now; node; node = rd<void*>(node, below)) {        // the last node, without a row, is the project as it was opened
+        void* a = rd<void*>(node, action);
+        if (!a) continue;
+        rows.push_back(historyRow(a, true, timezone));
+        if (endsOnly) break;
+    }
+    return rows;
+}
+
+HistoryRow rowOf(const void* command)
+{
+    const void* const target = static_cast<const char*>(command) + offsetof(Target, vt10);       // as GAction::addCommand takes it
+    for (HistoryRow& r : historyRows())
+        for (int i = 0, n = command ? targetCount(const_cast<void*>(r.action)) : 0; i < n; ++i)
+            if (targetAt(const_cast<void*>(r.action), i) == target) return std::move(r);
+    return {};
+}
+
+std::vector<HistoryRow> historyRowsOf(void* ium) { return readRows(ium, false); }
+std::vector<HistoryRow> historyEndsOf(void* ium) { return readRows(ium, true); }
 
 } // namespace cucu::undo

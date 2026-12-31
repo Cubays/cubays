@@ -68,4 +68,11 @@ inline size_t copyUtf8Z(char* dst, size_t dstCap, const std::string& src)
     return n;
 }
 
+// The answer of a function that gives text to a mod: the bytes written, or without a buffer the bytes of all of it.
+inline int textOut(const std::string& s, char* buf, int cap)
+{
+    if (!buf || cap <= 0) return static_cast<int>(s.size());
+    return static_cast<int>(copyUtf8Z(buf, static_cast<size_t>(cap), s));
+}
+
 } // namespace cucu::service::abi

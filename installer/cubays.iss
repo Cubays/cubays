@@ -18,6 +18,10 @@
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
+; AppVersion without its pre-release suffix, for the version resource
+#ifndef AppNumbers
+  #define AppNumbers AppVersion
+#endif
 #ifndef DistDir
   #define DistDir "..\dist"
 #endif
@@ -54,7 +58,7 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayName=Cubays {#AppVersion}
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#AppNumbers}
 VersionInfoCompany=Cubays
 VersionInfoDescription=Cubays setup
 MinVersion=10.0
@@ -191,9 +195,7 @@ begin
   if Found = '' then Found := ExpandConstant('{autopf64}') + '\Steinberg\Cubase 16';   // not found: the user browses, or confirms
   CubasePage := CreateInputDirPage(wpLicense, 'Cubase 16',
     'Where is Cubase 16 installed?',
-    'Cubays works with Cubase 16. Setup only looks at this folder to check the version; it does not write there. ' +
-    'The one program file Cubays adds to the system goes to the Steinberg Shared Components folder, which is why ' +
-    'setup needs administrator rights.' + #13#10 + #13#10 + 'Select the Cubase 16 folder (the one that contains "Cubase 16.exe"), then click Next.',
+    'Select the Cubase 16 folder (the one that contains "Cubase 16.exe"), then click Next.',
     False, '');
   CubasePage.Add('');
   CubasePage.Values[0] := Found;
@@ -277,7 +279,7 @@ begin
   end;
   Btn := MsgBox('Cubays itself (the Cubase component, the core and the Settings page) will be removed.' + #13#10 + #13#10 +
     'Do you want to KEEP your Cubays data?' + #13#10 +
-    'It is: settings, installed mods, logs and per-project records in ' + UPaths[1] + ', and the Terminal browser data in ' +
+    'It is: settings, installed mods, the pictures imported into Custom, logs and per-project records in ' + UPaths[1] + ', and the Terminal browser data in ' +
     UPaths[2] + '.' + #13#10 + #13#10 +
     'Yes = keep it (if you may use Cubays again)' + #13#10 +
     'No = remove it as well (a clean slate)' + #13#10 +

@@ -13,6 +13,8 @@ licensed as described in LICENSE.
 ================================================================================
 1. MinHook - third_party/minhook/LICENSE.txt
    https://github.com/TsudaKageyu/minhook
+   Changed by Cubays: src/hook.c reads a suspended thread's context through
+   loader/src/thread_context.h (two lines, marked "Cubays:").
 
 ================================================================================
 
